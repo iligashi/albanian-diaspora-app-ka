@@ -1,0 +1,121 @@
+import type { Metadata } from "next"
+import { notFound } from "next/navigation"
+import { ProofGallery, VoiceNote } from "@/components/shared/proof"
+import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
+import { TransitionButtons } from "@/components/shared/transition-buttons"
+import { requireUser } from "@/lib/auth/session"
+import { availableActions, giftMachine } from "@/lib/domain/workflow"
+import { formatMoney } from "@/lib/money"
+import { giftOrderDetail } from "@/lib/services/admin-orders"
+import { formatDate, formatDateTime, humanize } from "@/lib/utils"
+import { adminGiftAction } from "../../actions"
+import { AttentionBadge } from "../attention"
+
+export const metadata: Metadata = { title: "Gift order" }
+
+export default async function AdminOrderPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireUser("admin")
+  const { id } = await params
+  const detail = await giftOrderDetail(id)
+  if (!detail) notFound()
+  const { order, customer, vendor, transactions, attention, events } = detail
+  const actions = availableActions(giftMachine, order.status, "admin")
+
+  return (
+    <>
+      <PageHeader
+        title={order.reference}
+        description={`Placed ${formatDateTime(order.createdAt)} · deliver by ${formatDate(order.deliveryDate)}`}
+        back={{ href: "/admin/orders", label: "Gift orders" }}
+        actions={
+          <div className="flex items-center gap-2">
+            {attention && <AttentionBadge reason={attention} />}
+            <StatusBadge status={order.status} className="text-sm" />
+          </div>
+        }
+      />
+      <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+        <div className="space-y-6">
+          {actions.length > 0 && (
+            <Section title="Support actions">
+              <div className="space-y-3 p-5">
+                <p className="text-sm text-muted-foreground">Cancelling refunds the customer in full and tells them your reason.</p>
+                <TransitionButtons actions={actions} run={adminGiftAction.bind(null, order._id.toString())} withNote />
+              </div>
+            </Section>
+          )}
+          <Section title="People">
+            <DetailList
+              items={[
+                ["Customer", customer ? `${customer.firstName} ${customer.lastName} · ${customer.email}` : "Deleted account"],
+                ["Customer phone", customer?.phone || "Not given"],
+                ["Shop", vendor ? `${vendor.businessName} (${humanize(vendor.status)})` : "Deleted shop"],
+                ["Shop phone", vendor?.phone ?? "Not given"],
+                ["Recipient", `${order.recipient.fullName} · ${order.recipient.phone}`],
+                ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
+              ]}
+            />
+          </Section>
+          <Section title="Items and payment">
+            <ul className="divide-y">
+              {order.items.map((i) => (
+                <li key={i.product.toString()} className="flex justify-between px-5 py-3 text-sm">
+                  <span>
+                    {i.name} <span className="text-muted-foreground">× {i.quantity}</span>
+                  </span>
+                  <span className="tabular">{formatMoney(i.unitPriceCents * i.quantity)}</span>
+                </li>
+              ))}
+              <li className="flex justify-between px-5 py-3 text-sm text-muted-foreground">
+                <span>Service fee</span>
+                <span className="tabular">{formatMoney(order.feeCents)}</span>
+              </li>
+              <li className="flex justify-between px-5 py-3 text-sm font-semibold">
+                <span>Total charged</span>
+                <span className="tabular">{formatMoney(order.totalCents)}</span>
+              </li>
+            </ul>
+            <div className="border-t">
+              <p className="px-5 pt-3 text-xs font-medium text-muted-foreground">Money movements</p>
+              {transactions.length === 0 ? (
+                <p className="px-5 py-3 text-sm text-muted-foreground">None recorded.</p>
+              ) : (
+                <ul className="divide-y">
+                  {transactions.map((t) => (
+                    <li key={t._id.toString()} className="flex flex-wrap justify-between gap-2 px-5 py-3 text-sm">
+                      <span>
+                        {humanize(t.type)} · {t.provider}
+                        {t.providerReference && <span className="ml-1 font-mono text-xs text-muted-foreground">{t.providerReference}</span>}
+                        <span className="block text-xs text-muted-foreground">
+                          {formatDateTime(t.createdAt)}
+                          {t.status === "failed" ? ` · failed${t.failureReason ? `: ${t.failureReason}` : ""}` : ""}
+                        </span>
+                      </span>
+                      <span className="tabular font-medium">{t.type === "refund" ? "−" : ""}{formatMoney(t.amountCents)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Section>
+          <Section title="Delivery proof">
+            <ProofGallery photos={order.proofPhotos ?? []} emptyText="The shop hasn't added a photo yet." />
+          </Section>
+          {order.voiceNote && (
+            <Section title="Voice message">
+              <VoiceNote id={order.voiceNote} caption="Recorded by the customer for the recipient." />
+            </Section>
+          )}
+          {order.message && (
+            <Section title="Card message">
+              <p className="whitespace-pre-line px-5 py-4 text-sm italic">“{order.message}”</p>
+            </Section>
+          )}
+        </div>
+        <Section title="Timeline" className="h-fit">
+          <Timeline events={events} />
+        </Section>
+      </div>
+    </>
+  )
+}

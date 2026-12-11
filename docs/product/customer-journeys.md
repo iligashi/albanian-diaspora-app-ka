@@ -60,11 +60,11 @@ sequenceDiagram
 | **Shop doesn't accept in time** | After the acceptance deadline the order is flagged to support, who call the shop, reassign it or cancel and refund. It is never cancelled automatically. | Support, then the customer | **Gap:** no deadline job |
 | **Shop rejects** | A reason is required. A full refund goes back to the original method. | Customer | Done (#8) |
 | **Customer cancels before acceptance** | Allowed. Full refund. The shop is told. | Shop | Done |
-| **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Reason required (#8). **Gap:** free text, not a reason code; no admin gift view |
+| **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Reason required (#8); support cancels from /admin/orders. **Gap:** free text, not a reason code |
 | **Recipient unreachable or wrong address** | The shop raises an exception with a note. Support contacts the customer and agrees on a new date or a refund. | Support, customer | **Gap:** no exception state |
 | **Gift damaged or wrong** | The customer opens a support case from the order, with photos. Support decides on a refund or replacement. | Support | **Gap:** no support cases |
 | **Refund fails at the provider** | The order stays `cancelled_refund_pending`, a support case is created, and the refund retries with the same idempotency key. The customer isn't told "refunded" until it succeeds. | Support | **Gap (R6)** |
-| **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | Done (#7). Listed under suspended vendors in /admin/vendors. |
+| **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | Done (#7). Listed under suspended vendors in /admin/vendors and flagged in /admin/orders. |
 | **Product price changes after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Recipient deleted after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Delivery late** | If the delivery date passes without *delivered*, the order is flagged to support and the customer is updated proactively. | Support, customer | **Gap** |

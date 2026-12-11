@@ -74,7 +74,7 @@ export default async function AdminHome() {
           <StatCard label="Payment volume" value={formatMoney(charged - refunded)} hint={`${formatMoney(refunded)} refunded`} icon={Wallet} />
           <StatCard label="Service fee revenue" value={formatMoney(fees)} hint="Excludes refunded orders" icon={Wallet} />
           <StatCard label="Customers" value={customers} hint={`${signups} new this month`} icon={Users} href="/admin/users" />
-          <StatCard label="Gift orders open" value={openGifts} icon={Gift} />
+          <StatCard label="Gift orders open" value={openGifts} icon={Gift} href="/admin/orders?view=open" />
           <StatCard label="Bookings open" value={openBookings} icon={CalendarDays} />
         </div>
       </Section>
