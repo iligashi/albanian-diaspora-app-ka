@@ -15,7 +15,10 @@ export type CatalogItem = {
   id: string
   title: string
   category: string
+  /** Price as typed in the form, e.g. "35.00". */
   price: string
+  /** Price for display, e.g. "€35.00". */
+  priceLabel: string
   description: string
   active: boolean
   durationMinutes: string

@@ -208,8 +208,10 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 
 ### Money
 
-- Amounts are **integer cents** in EUR; there is no floating-point money anywhere.
-- A service fee (2.5%, min €0.99, max €9.99) is added on top. Vendors see their payout, customers see the breakdown.
+- Amounts are **integer minor units** (cents for EUR), and every record that holds money stores its **`currency`** next to them. The platform operates in EUR; the supported currencies are listed in one place ([`lib/domain/money.ts`](lib/domain/money.ts)).
+- Arithmetic goes through the **`Money` value object** (same file): add, subtract, multiply by a quantity, and percentages in basis points with explicit half-up rounding, all in integer maths. It refuses fractional amounts and refuses to mix currencies, so mistakes fail loudly. Charges, refunds, wallet movements and the payment provider all take `Money`, so an amount never travels without its currency.
+- A service fee (2.5%, min €0.99, max €9.99) is added on top. The bounds are set per currency, so adding a currency without them is a type error. Vendors see their payout, customers see the breakdown.
+- Records written before the currency was stored are treated as EUR; `npm run backfill:currency -- --apply` writes it onto them (a dry run without `--apply`).
 - Every charge and refund is written to a `Transaction` ledger; wallet movements also go to a `WalletEntry` ledger with the balance after each entry.
 - Wallet debits are a single atomic update guarded by `balanceCents >= amount`, so siblings paying at the same moment can never overdraw it. Refunds of wallet payments return to the wallet.
 - Orders store a **snapshot** of the recipient and line items, so editing a family member or product never rewrites history.

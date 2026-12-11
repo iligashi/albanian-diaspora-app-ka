@@ -1,5 +1,6 @@
 import "server-only"
 import { randomUUID } from "node:crypto"
+import type { Money } from "./domain/money"
 import { CARD_PAYMENTS_UNAVAILABLE, cardPaymentsMode, type CardPayments } from "./domain/card-payments"
 import { env } from "./env"
 
@@ -13,8 +14,9 @@ export type ChargeResult = { ok: true; providerReference: string } | { ok: false
 export interface PaymentProvider {
   readonly name: string
   readonly isTest: boolean
-  charge(input: { amountCents: number; description: string; reference: string; customerId: string }): Promise<ChargeResult>
-  refund(input: { providerReference: string; amountCents: number }): Promise<ChargeResult>
+  /** The amount carries its currency, so a provider can never be asked to charge "3599" of an unknown currency. */
+  charge(input: { amount: Money; description: string; reference: string; customerId: string }): Promise<ChargeResult>
+  refund(input: { providerReference: string; amount: Money }): Promise<ChargeResult>
 }
 
 /** Approves every charge instantly. No money moves. Clearly labelled as test mode in the UI. */

@@ -1,10 +1,10 @@
 import "server-only"
 import { randomBytes } from "node:crypto"
 import { Types } from "mongoose"
-import { formatMoney } from "../money"
+import { DEFAULT_CURRENCY, format, money, negate, type Currency, type Money } from "../domain/money"
 import { User, Wallet, WalletEntry, WalletInvite, type SubjectKind, type WalletDoc, type WalletEntryType } from "../models"
 import { paymentProvider } from "../payments"
-import { AppError, assertCanPay, notify } from "./core"
+import { AppError, assertCanPay, currencyOf, notify } from "./core"
 
 /**
  * Wallets let relatives abroad pool money for the family back home. A wallet is
@@ -15,15 +15,26 @@ import { AppError, assertCanPay, notify } from "./core"
 
 export const MAX_FAMILY_WALLETS = 5
 export const MAX_WALLET_MEMBERS = 12
-export const REFERRAL_BONUS_CENTS = 500
+/** Credit both people get when someone joins with an invite. */
+export const REFERRAL_BONUS = money(500, DEFAULT_CURRENCY)
+/** Below this, members of a family wallet are told to top it up. */
+const LOW_BALANCE = money(2000, DEFAULT_CURRENCY)
 
 const oid = (id: string | Types.ObjectId) => (typeof id === "string" ? new Types.ObjectId(id) : id)
+
+/**
+ * Matches wallets holding `currency`. Wallets created before currencies were stored
+ * have no currency field and hold the default one.
+ */
+const holding = (currency: Currency) => (currency === DEFAULT_CURRENCY ? { $in: [currency, null] } : currency)
+
+const balanceOf = (wallet: WalletDoc) => money(wallet.balanceCents, currencyOf(wallet))
 
 export async function personalWallet(userId: string | Types.ObjectId) {
   const owner = oid(userId)
   const existing = await Wallet.findOne({ owner, kind: "personal" }).lean<WalletDoc>()
   if (existing) return existing
-  const created = await Wallet.create({ kind: "personal", name: "My wallet", owner, members: [{ user: owner }], balanceCents: 0 })
+  const created = await Wallet.create({ kind: "personal", name: "My wallet", owner, members: [{ user: owner }], balanceCents: 0, currency: DEFAULT_CURRENCY })
   return created.toObject() as WalletDoc
 }
 
@@ -43,7 +54,7 @@ export async function memberWallet(userId: string, walletId: string) {
 export async function createFamilyWallet(userId: string, name: string) {
   const count = await Wallet.countDocuments({ owner: oid(userId), kind: "family" })
   if (count >= MAX_FAMILY_WALLETS) throw new AppError(`You can create up to ${MAX_FAMILY_WALLETS} family wallets.`)
-  return Wallet.create({ kind: "family", name, owner: userId, members: [{ user: userId }], balanceCents: 0 })
+  return Wallet.create({ kind: "family", name, owner: userId, members: [{ user: userId }], balanceCents: 0, currency: DEFAULT_CURRENCY })
 }
 
 // ------------------------------------------------------------------ members
@@ -96,61 +107,69 @@ export async function leaveWallet(userId: string, walletId: string) {
 
 // ------------------------------------------------------------------ money
 
-async function entry(walletId: Types.ObjectId, userId: Types.ObjectId, type: WalletEntryType, amountCents: number, balanceAfterCents: number, description: string, extra: Record<string, unknown> = {}) {
-  return WalletEntry.create({ wallet: walletId, user: userId, type, amountCents, balanceAfterCents, description, ...extra })
+async function entry(walletId: Types.ObjectId, userId: Types.ObjectId, type: WalletEntryType, amount: Money, balanceAfter: Money, description: string, extra: Record<string, unknown> = {}) {
+  return WalletEntry.create({ wallet: walletId, user: userId, type, amountCents: amount.amount, balanceAfterCents: balanceAfter.amount, currency: amount.currency, description, ...extra })
+}
+
+function assertWalletCurrency(wallet: WalletDoc, amount: Money) {
+  if (currencyOf(wallet) !== amount.currency) throw new AppError(`This wallet holds ${currencyOf(wallet)}, not ${amount.currency}.`)
 }
 
 /** Adds money to a wallet by charging the member's card. */
-export async function topUp(userId: string, walletId: string, amountCents: number) {
+export async function topUp(userId: string, walletId: string, amount: Money) {
   assertCanPay()
   const wallet = await memberWallet(userId, walletId)
+  assertWalletCurrency(wallet, amount)
   const result = await paymentProvider().charge({
-    amountCents,
+    amount,
     description: `Top-up: ${wallet.name}`,
     reference: `WT-${randomBytes(4).toString("hex").toUpperCase()}`,
     customerId: userId,
   })
   if (!result.ok) throw new AppError(`Your card was declined: ${result.reason}`)
-  const updated = await Wallet.findByIdAndUpdate(wallet._id, { $inc: { balanceCents: amountCents } }, { new: true }).lean<WalletDoc>()
-  await entry(wallet._id, oid(userId), "top_up", amountCents, updated!.balanceCents, "Top-up by card", { providerReference: result.providerReference })
+  const updated = await Wallet.findByIdAndUpdate(wallet._id, { $inc: { balanceCents: amount.amount } }, { new: true }).lean<WalletDoc>()
+  await entry(wallet._id, oid(userId), "top_up", amount, balanceOf(updated!), "Top-up by card", { providerReference: result.providerReference })
   if (wallet.kind === "family") {
     const others = wallet.members.filter((m) => !m.user.equals(oid(userId)))
-    await Promise.all(others.map((m) => notify(m.user, `${formatMoney(amountCents)} added to "${wallet.name}"`, "A family member topped up your shared wallet.", `/wallet/${wallet._id}`)))
+    await Promise.all(others.map((m) => notify(m.user, `${format(amount)} added to "${wallet.name}"`, "A family member topped up your shared wallet.", `/wallet/${wallet._id}`)))
   }
   return updated!
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
 
-/** Spends from a wallet. Fails cleanly (no partial state) when the balance is too low or the user isn't a member. */
-export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amountCents: number, subject: Subject) {
+/**
+ * Spends from a wallet. Fails cleanly (no partial state) when the balance is too low,
+ * the wallet holds another currency, or the user isn't a member.
+ */
+export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, subject: Subject) {
   const updated = await Wallet.findOneAndUpdate(
-    { _id: oid(walletId), "members.user": oid(userId), balanceCents: { $gte: amountCents } },
-    { $inc: { balanceCents: -amountCents } },
+    { _id: oid(walletId), "members.user": oid(userId), currency: holding(amount.currency), balanceCents: { $gte: amount.amount } },
+    { $inc: { balanceCents: -amount.amount } },
     { new: true },
   ).lean<WalletDoc>()
   if (!updated) {
-    const exists = await Wallet.exists({ _id: oid(walletId), "members.user": oid(userId) })
-    return { ok: false as const, reason: exists ? "Not enough money in the wallet" : "Wallet not available" }
+    const wallet = await Wallet.findOne({ _id: oid(walletId), "members.user": oid(userId) }).select("currency").lean()
+    if (!wallet) return { ok: false as const, reason: "Wallet not available" }
+    if (currencyOf(wallet) !== amount.currency) return { ok: false as const, reason: `This wallet holds ${currencyOf(wallet)}, not ${amount.currency}` }
+    return { ok: false as const, reason: "Not enough money in the wallet" }
   }
-  const e = await entry(updated._id, oid(userId), "payment", -amountCents, updated.balanceCents, subject.description, { subjectKind: subject.kind, subjectId: subject.id })
+  const e = await entry(updated._id, oid(userId), "payment", negate(amount), balanceOf(updated), subject.description, { subjectKind: subject.kind, subjectId: subject.id })
   await warnIfLow(updated)
   return { ok: true as const, providerReference: e._id.toString() }
 }
 
-export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amountCents: number, type: "refund" | "bonus", description: string, subject?: Subject) {
-  const updated = await Wallet.findByIdAndUpdate(oid(walletId), { $inc: { balanceCents: amountCents } }, { new: true }).lean<WalletDoc>()
+export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, type: "refund" | "bonus", description: string, subject?: Subject) {
+  const updated = await Wallet.findOneAndUpdate({ _id: oid(walletId), currency: holding(amount.currency) }, { $inc: { balanceCents: amount.amount } }, { new: true }).lean<WalletDoc>()
   if (!updated) return { ok: false as const, reason: "Wallet not found" }
-  const e = await entry(updated._id, oid(userId), type, amountCents, updated.balanceCents, description, subject ? { subjectKind: subject.kind, subjectId: subject.id } : {})
+  const e = await entry(updated._id, oid(userId), type, amount, balanceOf(updated), description, subject ? { subjectKind: subject.kind, subjectId: subject.id } : {})
   return { ok: true as const, providerReference: e._id.toString() }
 }
 
-const LOW_BALANCE_CENTS = 2000
-
 async function warnIfLow(wallet: WalletDoc) {
-  if (wallet.kind !== "family" || wallet.balanceCents >= LOW_BALANCE_CENTS) return
+  if (wallet.kind !== "family" || currencyOf(wallet) !== LOW_BALANCE.currency || wallet.balanceCents >= LOW_BALANCE.amount) return
   await Promise.all(
-    wallet.members.map((m) => notify(m.user, `"${wallet.name}" is running low`, `Only ${formatMoney(wallet.balanceCents)} left. Top it up so family payments keep going.`, `/wallet/${wallet._id}`)),
+    wallet.members.map((m) => notify(m.user, `"${wallet.name}" is running low`, `Only ${format(balanceOf(wallet))} left. Top it up so family payments keep going.`, `/wallet/${wallet._id}`)),
   )
 }
 
@@ -195,8 +214,8 @@ export async function rewardReferral(customerId: Types.ObjectId) {
   ).lean()
   if (!user?.referredBy) return
   const [mine, theirs] = await Promise.all([personalWallet(user._id), personalWallet(user.referredBy)])
-  await creditWallet(mine._id, user._id, REFERRAL_BONUS_CENTS, "bonus", "Welcome bonus for joining with an invite")
-  await creditWallet(theirs._id, user.referredBy, REFERRAL_BONUS_CENTS, "bonus", `Thank you: ${user.firstName} joined with your invite`)
-  await notify(user.referredBy, `You earned ${formatMoney(REFERRAL_BONUS_CENTS)}`, `${user.firstName} made their first payment. The credit is in your wallet.`, "/wallet")
-  await notify(user._id, `${formatMoney(REFERRAL_BONUS_CENTS)} welcome credit`, "Thanks for joining with an invite. The credit is in your wallet.", "/wallet")
+  await creditWallet(mine._id, user._id, REFERRAL_BONUS, "bonus", "Welcome bonus for joining with an invite")
+  await creditWallet(theirs._id, user.referredBy, REFERRAL_BONUS, "bonus", `Thank you: ${user.firstName} joined with your invite`)
+  await notify(user.referredBy, `You earned ${format(REFERRAL_BONUS)}`, `${user.firstName} made their first payment. The credit is in your wallet.`, "/wallet")
+  await notify(user._id, `${format(REFERRAL_BONUS)} welcome credit`, "Thanks for joining with an invite. The credit is in your wallet.", "/wallet")
 }

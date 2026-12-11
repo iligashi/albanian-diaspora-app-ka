@@ -3,13 +3,17 @@ import { redirect } from "next/navigation"
 import { Store } from "lucide-react"
 import { EmptyState, PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
-import { formatMoney } from "@/lib/money"
+import { format, money, toDecimalString, type Money } from "@/lib/domain/money"
 import { Offering, Product } from "@/lib/models"
+import { currencyOf } from "@/lib/services/core"
 import { getVendorForUser } from "@/lib/services/vendor"
 import { cn, humanize } from "@/lib/utils"
 import { CatalogItemDialog, type CatalogItem } from "./catalog-item-dialog"
 
 export const metadata: Metadata = { title: "Catalog" }
+
+/** The price for the edit form and for display, both built from minor units without floats. */
+const prices = (price: Money) => ({ price: toDecimalString(price), priceLabel: format(price) })
 
 export default async function CatalogPage() {
   const user = await requireUser("vendor")
@@ -24,7 +28,7 @@ export default async function CatalogPage() {
           id: p._id.toString(),
           title: p.name,
           category: p.category,
-          price: (p.priceCents / 100).toFixed(2),
+          ...prices(money(p.priceCents, currencyOf(p))),
           description: p.description ?? "",
           active: p.active,
           durationMinutes: "",
@@ -33,7 +37,7 @@ export default async function CatalogPage() {
           id: o._id.toString(),
           title: o.title,
           category: o.category,
-          price: (o.priceCents / 100).toFixed(2),
+          ...prices(money(o.priceCents, currencyOf(o))),
           description: o.description ?? "",
           active: o.active,
           durationMinutes: o.durationMinutes ? String(o.durationMinutes) : "",
@@ -77,7 +81,7 @@ export default async function CatalogPage() {
                   <td className="px-5 py-3">
                     <span className={cn("text-xs font-medium", item.active ? "text-emerald-700" : "text-muted-foreground")}>{item.active ? "Listed" : "Hidden"}</span>
                   </td>
-                  <td className="tabular px-5 py-3 text-right font-medium">{formatMoney(Math.round(Number(item.price) * 100))}</td>
+                  <td className="tabular px-5 py-3 text-right font-medium">{item.priceLabel}</td>
                   <td className="px-5 py-3 text-right">{canEdit && <CatalogItemDialog kind={kind} item={item} />}</td>
                 </tr>
               ))}

@@ -19,7 +19,7 @@ that module's application contract or react to its events.
 | `giftorders` | orders (+ fulfilment) | `orders.placeGiftOrder`, `updateGiftOrder` via `core.transition`, `media.addProof`, `media.attachVoiceNote` | `reference` unique; `customer`; `vendor`; `status` | recipient snapshot (name, phone, address), gift message, voice note | Payment state and fulfilment state share one `status`. Events are embedded. |
 | `bookings` | orders (+ scheduling, fulfilment, reviews) | `orders.requestBooking`, `updateBooking`, `reviewBooking`, `media.addProof` | `reference` unique; `customer`; `vendor`; `status` | recipient snapshot, notes, report note | **No unique `{vendor, date, timeSlot}` constraint (R1).** |
 | `bills` | bills (deferred) | `orders.payBill`, `admin.settleBill`, `admin.refundBill` | `reference` unique; `customer`; `status` | recipient snapshot, **utility account number** | Account numbers should be classified as financial identifiers. |
-| `transactions` | payments | `core.charge`, `core.refund` | `customer`; `{subjectKind, subjectId}` | none beyond the description | Currently both the charge log and the refund log. There is no idempotency key, no unique `providerReference`, and no currency field. |
+| `transactions` | payments | `core.charge`, `core.refund` | `customer`; `{subjectKind, subjectId}` | none beyond the description | Currently both the charge log and the refund log. Stores `currency` with every amount (task 12). There is no idempotency key and no unique `providerReference`. |
 | `wallets` | wallet (deferred) | `wallet.*` | `members.user`; `{owner, kind}` | none | `balanceCents` is mutable and not derived from the ledger (R5). |
 | `walletentries` | wallet (deferred) | `wallet.entry` (topUp, debit, credit) | `{wallet, createdAt}` | none | Append-only by convention, not enforced. Written separately from the balance `$inc`. |
 | `walletinvites` | wallet (deferred) | `wallet.inviteToWallet`, `respondToInvite` | `{email, status}`; `{wallet, email}` | invitee email | No expiry. |
@@ -33,8 +33,8 @@ that module's application contract or react to its events.
 - **`bookings`:** a unique partial index on `{vendor, date, timeSlot}` for active statuses, or a separate reservation collection. Fixes R1.
 - **`transactions`:**
   - a unique `idempotencyKey`;
-  - a unique `{provider, providerReference}` once a real provider exists;
-  - a `currency` field.
+  - a unique `{provider, providerReference}` once a real provider exists.
+- **Currency:** every money record now stores `currency` (task 12). Reports and dashboard totals (`lib/report.ts`, `lib/queries.ts`, the admin overview) still add amounts without grouping by currency, which is only correct while EUR is the one supported currency. Group them by `currency` before adding a second one.
 - **Orders:** a unique `idempotencyKey` per customer, so a double submit can't create two orders (R2).
 - **`walletentries`:** if wallets are kept, a unique `{wallet, sequence}` or an equivalent, plus a balance-equals-sum-of-entries reconciliation.
 - **`media`:** an index on `{subjectKind, subjectId}`.

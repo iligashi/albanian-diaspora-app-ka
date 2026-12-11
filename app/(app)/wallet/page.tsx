@@ -5,7 +5,7 @@ import { PageHeader, Section } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { connectDB } from "@/lib/db"
 import { formatMoney } from "@/lib/money"
-import { pendingInvitesFor, REFERRAL_BONUS_CENTS, walletsFor } from "@/lib/services/wallet"
+import { pendingInvitesFor, REFERRAL_BONUS, walletsFor } from "@/lib/services/wallet"
 import { CreateWalletForm, InviteResponse } from "./wallet-forms"
 
 export const metadata: Metadata = { title: "Wallets" }
@@ -95,7 +95,7 @@ export default async function WalletsPage() {
           <Link href="/settings#invite" className="flex items-start gap-3 rounded-xl border bg-card p-5 text-sm transition-colors hover:border-foreground/20">
             <Gift className="mt-0.5 size-5 shrink-0 text-primary" />
             <span>
-              <span className="block font-semibold">Invite a cousin, both get {formatMoney(REFERRAL_BONUS_CENTS)}</span>
+              <span className="block font-semibold">Invite a cousin, both get {formatMoney(REFERRAL_BONUS.amount, REFERRAL_BONUS.currency)}</span>
               <span className="block text-muted-foreground">Share your invite link from Settings.</span>
             </span>
           </Link>

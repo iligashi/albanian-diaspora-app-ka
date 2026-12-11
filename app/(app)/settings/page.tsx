@@ -4,7 +4,7 @@ import { requireUser } from "@/lib/auth/session"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { formatMoney } from "@/lib/money"
-import { ensureReferralCode, REFERRAL_BONUS_CENTS } from "@/lib/services/wallet"
+import { ensureReferralCode, REFERRAL_BONUS } from "@/lib/services/wallet"
 import { InviteLink } from "./invite-link"
 import { PasswordForm, ProfileForm } from "./settings-forms"
 
@@ -34,7 +34,7 @@ export default async function SettingsPage() {
             </header>
             <div className="space-y-3 p-5 text-sm">
               <p className="text-muted-foreground">
-                When someone joins with your link and makes their first payment, you both get {formatMoney(REFERRAL_BONUS_CENTS)} in your wallet.
+                When someone joins with your link and makes their first payment, you both get {formatMoney(REFERRAL_BONUS.amount, REFERRAL_BONUS.currency)} in your wallet.
               </p>
               <InviteLink code={code} />
             </div>
