@@ -103,4 +103,4 @@ Rules for new code:
 - Missing and forbidden ids get the same answer.
 - Every new entry point gets a cross-account test in `authorization.itest.ts`.
 
-Task 11 extends this into a policy test matrix covering every role against every action.
+Task 11 extends this into a test matrix of every role against every action: see the [permission policy](permission-policy.md).

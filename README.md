@@ -231,7 +231,8 @@ npm run check
 ```
 
 - **Unit tests** (`*.test.ts`, `node:test`) cover the order state machines, money maths, occasion dates (including 29 February and moving holidays), plan scheduling and the login redirect guard.
-- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, permission checks, double-booking, concurrent status changes, concurrent wallet debits, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards and upload validation.
+- **Permission tests** call every server action as every kind of user (signed out, customer, shop, admin, disabled) with features on and off, and send every page through the middleware as every role; see the [permission policy](docs/architecture/permission-policy.md).
+- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, cross-account access, double-booking, concurrent status changes, concurrent wallet debits, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards and upload validation.
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, typecheck, both test suites and a production build on every pull request and every push to `main`.
 
 ## Deployment
@@ -257,7 +258,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
 
-Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md).
+Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
 
 Found a vulnerability? Please email the maintainer rather than opening a public issue.
 

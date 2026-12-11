@@ -10,7 +10,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test \"lib/**/*.test.ts\"",
-    "test:integration": "node --conditions=react-server --import tsx --test \"lib/**/*.itest.ts\"",
+    "test:integration": "node --experimental-test-module-mocks --conditions=react-server --import tsx --test \"lib/**/*.itest.ts\"",
     "check": "npm run lint && npm run typecheck && npm test && npm run test:integration",
     "seed": "tsx scripts/seed.ts"
   },
