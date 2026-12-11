@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
 import { findGiftOrders, GIFT_ORDER_VIEWS, type GiftOrderView } from "@/lib/services/admin-orders"
 import { formatKosovoTime } from "@/lib/domain/deadlines"
-import { formatDate } from "@/lib/utils"
+import { formatDate, singleParam } from "@/lib/utils"
 import { AttentionBadge } from "./attention"
 
 export const metadata: Metadata = { title: "Gift orders" }
@@ -19,11 +19,11 @@ const EMPTY: Record<GiftOrderView, string> = {
   all: "No gift orders yet.",
 }
 
-export default async function AdminOrdersPage({ searchParams }: { searchParams: Promise<{ view?: string; q?: string }> }) {
+export default async function AdminOrdersPage({ searchParams }: { searchParams: Promise<{ view?: string | string[]; q?: string | string[] }> }) {
   await requireUser("admin")
   const params = await searchParams
   const view: GiftOrderView = GIFT_ORDER_VIEWS.find((v) => v === params.view) ?? "attention"
-  const q = params.q?.trim() || undefined
+  const q = singleParam(params.q)?.trim() || undefined
   const { orders, truncated } = await findGiftOrders({ view, q })
   const href = (v: GiftOrderView) => `/admin/orders?view=${v}${q ? `&q=${encodeURIComponent(q)}` : ""}`
 

@@ -166,7 +166,7 @@ const GIFT_MESSAGES: Partial<Record<GiftStatus, string>> = {
 /** Moves a gift order. `actor` decides which transitions are allowed; ownership is checked here. */
 export async function updateGiftOrder(user: { id: string; role: Actor }, orderId: string, to: GiftStatus, note?: string) {
   const order = await GiftOrder.findById(orderId).lean<GiftOrderDoc>()
-  if (!order) throw new AppError("Order not found.")
+  if (!order) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, order)
   // Delivery proof is what customers pay us for: no photo, no "delivered". Photos are
   // only ever added, so checking before the status update can't be raced.
@@ -257,7 +257,7 @@ const BOOKING_MESSAGES: Partial<Record<BookingStatus, string>> = {
 
 export async function updateBooking(user: { id: string; role: Actor }, bookingId: string, to: BookingStatus, note?: string) {
   const booking = await Booking.findById(bookingId).lean<BookingDoc>()
-  if (!booking) throw new AppError("Booking not found.")
+  if (!booking) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, booking)
 
   const { updated, refunds } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
@@ -295,17 +295,23 @@ export async function reviewBooking(customerId: string, input: z.infer<typeof re
 
 // ------------------------------------------------------------------ access
 
-export async function assertOrderAccess(user: { id: string; role: Actor }, order: { customer: Types.ObjectId; vendor: Types.ObjectId }) {
+/** Shown for missing ids and for other people's ids alike, so ids can't be probed. */
+export const NOT_FOUND = "Not found."
+
+/**
+ * Who may see or act on an order: the customer who placed it, the shop it was placed
+ * with, and admins. A shop that isn't approved keeps read access to its history but
+ * can't act on orders ("write"); support takes them over.
+ */
+export async function assertOrderAccess(user: { id: string; role: Actor }, order: { customer: Types.ObjectId; vendor: Types.ObjectId }, mode: "read" | "write" = "write") {
   if (user.role === "admin") return
   if (user.role === "customer" && order.customer.equals(oid(user.id))) return
   if (user.role === "vendor") {
     const vendor = await Vendor.findOne({ user: user.id }).select("_id status").lean()
     if (vendor && order.vendor.equals(vendor._id)) {
-      // A suspended shop keeps read access to its history but can't act on orders; support takes them over.
-      if (vendor.status !== "approved") throw new AppError("Your business is suspended, so you can't update orders. Contact support.")
+      if (mode === "write" && vendor.status !== "approved") throw new AppError("Your business is suspended, so you can't update orders. Contact support.")
       return
     }
   }
-  // Same message as "not found" so ids can't be probed.
-  throw new AppError("Not found.")
+  throw new AppError(NOT_FOUND)
 }

@@ -3,16 +3,18 @@ import { SubNav } from "@/components/shared/filters"
 import { PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { User } from "@/lib/models"
-import { formatDate, humanize } from "@/lib/utils"
+import { formatDate, humanize, singleParam } from "@/lib/utils"
 import { UserStatusButton } from "./user-status-button"
 
 export const metadata: Metadata = { title: "Users" }
 
 const ROLES = ["customer", "vendor", "admin"] as const
 
-export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ role?: string; q?: string }> }) {
+export default async function AdminUsersPage({ searchParams }: { searchParams: Promise<{ role?: string | string[]; q?: string | string[] }> }) {
   const admin = await requireUser("admin")
-  const { role: raw, q } = await searchParams
+  const params = await searchParams
+  const raw = singleParam(params.role)
+  const q = singleParam(params.q)
   const role = ROLES.includes(raw as (typeof ROLES)[number]) ? (raw as (typeof ROLES)[number]) : "customer"
   const search = q?.trim().slice(0, 60)
   const escaped = search?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")

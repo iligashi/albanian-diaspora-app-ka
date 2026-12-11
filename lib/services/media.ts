@@ -4,7 +4,7 @@ import mongoose, { Types } from "mongoose"
 import type { Actor } from "../domain/workflow"
 import { Booking, GiftOrder, Media, Vendor, type BookingDoc, type GiftOrderDoc, type MediaDoc } from "../models"
 import { AppError, notify } from "./core"
-import { assertOrderAccess } from "./orders"
+import { assertOrderAccess, NOT_FOUND } from "./orders"
 
 /**
  * Delivery photos and voice notes, stored in MongoDB GridFS so they work with
@@ -65,7 +65,7 @@ export async function attachVoiceNote(customerId: string, orderId: Types.ObjectI
 export async function addProof(user: { id: string; role: Actor }, kind: "gift" | "booking", orderId: string, upload: NonNullable<Awaited<ReturnType<typeof readUpload>>>, note?: string) {
   if (user.role !== "vendor" && user.role !== "admin") throw new AppError("Only the provider can add photos.")
   const order = kind === "gift" ? await GiftOrder.findById(orderId).lean<GiftOrderDoc>() : await Booking.findById(orderId).lean<BookingDoc>()
-  if (!order) throw new AppError("Not found.")
+  if (!order) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, order)
   const allowed = kind === "gift" ? ["accepted", "out_for_delivery", "delivered"] : ["in_progress", "completed"]
   if (!allowed.includes(order.status)) throw new AppError(kind === "gift" ? "Add photos once you've accepted the order." : "Add photos once the job has started.")
@@ -90,7 +90,8 @@ export async function openMedia(user: { id: string; role: Actor }, mediaId: stri
   const order = media.subjectKind === "gift" ? await GiftOrder.findById(media.subjectId).select("customer vendor").lean() : await Booking.findById(media.subjectId).select("customer vendor").lean()
   if (!order) return null
   try {
-    await assertOrderAccess(user, order)
+    // Read access: a suspended shop still sees the photos on its own order pages.
+    await assertOrderAccess(user, order, "read")
   } catch {
     return null
   }
