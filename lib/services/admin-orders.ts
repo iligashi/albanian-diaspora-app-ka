@@ -1,32 +1,35 @@
 import "server-only"
-import { startOfDay, subHours } from "date-fns"
+import { addHours, startOfDay, subHours } from "date-fns"
 import { isValidObjectId, type Types } from "mongoose"
+import { ACCEPT_WITHIN_HOURS, acceptanceDeadline, paidAt } from "../domain/deadlines"
 import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
 import { OPEN_GIFT } from "../queries"
 
 export const GIFT_ORDER_VIEWS = ["attention", "open", "all"] as const
 export type GiftOrderView = (typeof GIFT_ORDER_VIEWS)[number]
 
-/** A shop that hasn't accepted within this many hours is flagged for support. */
-export const ACCEPT_WITHIN_HOURS = 24
 const PAGE_SIZE = 100
 
 export type AttentionReason = "overdue" | "not_accepted" | "shop_suspended"
 
+type AttentionInput = {
+  status: string
+  deliveryDate: Date
+  createdAt: Date
+  vendor: Types.ObjectId
+  events?: Array<{ status: string; at?: Date | null }>
+}
+
 /**
  * Why an open order needs support, or null when it's on track. Checked in order of
  * urgency: a suspended shop can't act at all, a missed date has already failed the
- * family, a slow acceptance is a warning.
+ * family, a missed acceptance deadline (launch scope) is a warning.
  */
-export function attentionReason(
-  order: { status: string; deliveryDate: Date; createdAt: Date; vendor: Types.ObjectId },
-  inactiveVendors: Set<string>,
-  now: Date,
-): AttentionReason | null {
+export function attentionReason(order: AttentionInput, inactiveVendors: Set<string>, now: Date): AttentionReason | null {
   if (!(OPEN_GIFT as readonly string[]).includes(order.status)) return null
   if (inactiveVendors.has(order.vendor.toString())) return "shop_suspended"
   if (order.deliveryDate < startOfDay(now)) return "overdue"
-  if (order.status === "placed" && order.createdAt < subHours(now, ACCEPT_WITHIN_HOURS)) return "not_accepted"
+  if (order.status === "placed" && acceptanceDeadline({ paidAt: paidAt(order), deliveryDate: order.deliveryDate }) <= now) return "not_accepted"
   return null
 }
 
@@ -56,28 +59,35 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   if (opts.view === "open") filter.status = { $in: OPEN_GIFT }
   if (opts.view === "attention") {
     filter.status = { $in: OPEN_GIFT }
+    // A superset of what attentionReason flags: the acceptance deadline is at most
+    // 12h after payment, and 10:00 on the delivery day is before 12:00 UTC that day.
+    // The exact rule is applied below.
     filter.$or = [
       { vendor: { $in: inactive.map((v) => v._id) } },
       { deliveryDate: { $lt: startOfDay(now) } },
       { status: "placed", createdAt: { $lt: subHours(now, ACCEPT_WITHIN_HOURS) } },
+      { status: "placed", deliveryDate: { $lt: addHours(now, 12) } },
     ]
   }
 
   const orders = await GiftOrder.find(filter)
     .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
     .limit(PAGE_SIZE)
-    .select("reference status customer vendor recipient.fullName recipient.city deliveryDate totalCents createdAt")
+    .select("reference status customer vendor recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
     .lean()
+  const rows = orders
+    .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))
+    .filter((r) => opts.view !== "attention" || r.attention)
 
   const [customers, vendors] = await Promise.all([
-    User.find({ _id: { $in: orders.map((o) => o.customer) } }).select("firstName lastName").lean(),
-    Vendor.find({ _id: { $in: orders.map((o) => o.vendor) } }).select("businessName").lean(),
+    User.find({ _id: { $in: rows.map((r) => r.order.customer) } }).select("firstName lastName").lean(),
+    Vendor.find({ _id: { $in: rows.map((r) => r.order.vendor) } }).select("businessName").lean(),
   ])
   const customerNames = new Map(customers.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]))
   const vendorNames = new Map(vendors.map((v) => [v._id.toString(), v.businessName]))
 
   return {
-    orders: orders.map((o) => ({
+    orders: rows.map(({ order: o, attention }) => ({
       id: o._id.toString(),
       reference: o.reference,
       status: o.status,
@@ -86,7 +96,8 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
       recipient: `${o.recipient.fullName}, ${o.recipient.city}`,
       deliveryDate: o.deliveryDate,
       totalCents: o.totalCents,
-      attention: attentionReason(o, inactiveVendors, now),
+      attention,
+      acceptBy: o.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(o), deliveryDate: o.deliveryDate }) : null,
     })),
     truncated: orders.length === PAGE_SIZE,
   }

@@ -175,6 +175,26 @@ describe("gift orders", () => {
 })
 
 describe("bookings", () => {
+  it("lets support cancel and refund a booking a suspended provider can no longer finish", async () => {
+    const offering = await Offering.findOne({ vendor: pastrim.id }).lean()
+    const booking = await orders.requestBooking(customerId, { offeringId: offering!._id.toString(), recipientId: recipientDrenas, date: inDays(6), timeSlot: "14:00–16:00", notes: undefined })
+    const vendor = { id: pastrim.userId, role: "vendor" as const }
+    await orders.updateBooking(vendor, booking._id.toString(), "confirmed")
+    await orders.updateBooking(vendor, booking._id.toString(), "in_progress")
+
+    assert.ok((await admin.setVendorStatus(pastrim.id, "suspended", "Under review")) >= 1)
+    await assert.rejects(orders.updateBooking(vendor, booking._id.toString(), "completed"), /suspended/)
+
+    const adminUser = await User.findOne({ role: "admin" }).lean()
+    const support = { id: adminUser!._id.toString(), role: "admin" as const }
+    await assert.rejects(orders.updateBooking(support, booking._id.toString(), "cancelled"), /reason/)
+    const cancelled = await orders.updateBooking(support, booking._id.toString(), "cancelled", "Provider suspended mid-job")
+    assert.equal(cancelled.status, "cancelled")
+    assert.equal((await Transaction.findOne({ subjectId: booking._id, type: "refund" }).lean())?.amountCents, booking.totalCents)
+
+    await admin.setVendorStatus(pastrim.id, "approved")
+  })
+
   it("goes requested → confirmed → in progress → completed → reviewed, updating the vendor rating", async () => {
     const offering = await Offering.findOne({ vendor: pastrim.id }).lean()
     const booking = await orders.requestBooking(customerId, {
@@ -277,11 +297,16 @@ describe("vendor approval", () => {
     // Regex metacharacters are stripped, not interpreted.
     assert.equal((await adminOrders.findGiftOrders({ view: "all", q: ".*" })).orders.length, 0)
 
-    // On track today; not accepted after a day; overdue after the delivery date.
-    const flagged = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.find((o) => o.reference === ref)?.attention
-    assert.equal(await flagged(new Date()), undefined)
-    assert.equal(await flagged(inDays(2)), "not_accepted")
-    assert.equal(await flagged(inDays(5)), "overdue")
+    // On track until the acceptance deadline (12h after payment here, as delivery is days away),
+    // then "not accepted"; overdue once the delivery date has passed.
+    const hoursFromNow = (h: number) => new Date(Date.now() + h * 3_600_000)
+    const listed = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.find((o) => o.reference === ref)
+    assert.equal(await listed(new Date()), undefined)
+    assert.equal(await listed(hoursFromNow(11)), undefined)
+    assert.equal((await listed(hoursFromNow(13)))?.attention, "not_accepted")
+    assert.equal((await listed(inDays(5)))?.attention, "overdue")
+    const row = (await adminOrders.findGiftOrders({ view: "all", q: ref })).orders[0]
+    assert.ok(row.acceptBy && Math.abs(row.acceptBy.getTime() - hoursFromNow(12).getTime()) < 60_000)
 
     // The detail names the user behind each event and lists the charge.
     await orders.updateGiftOrder({ id: flora.userId, role: "vendor" }, order._id.toString(), "accepted")
