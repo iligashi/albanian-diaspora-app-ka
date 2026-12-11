@@ -23,7 +23,10 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
   if (!isValidObjectId(id)) notFound()
   const order = await GiftOrder.findOne({ _id: id, vendor: vendor._id }).lean()
   if (!order) notFound()
-  const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor") : []
+  const hasProof = (order.proofPhotos?.length ?? 0) > 0
+  // "Mark delivered" only appears once there's a photo; the server enforces the same rule.
+  const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor").filter((a) => a.to !== "delivered" || hasProof) : []
+  const needsProof = vendor.status === "approved" && order.status === "out_for_delivery" && !hasProof
 
   return (
     <>
@@ -35,9 +38,10 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
       />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-6">
-          {actions.length > 0 && (
+          {(actions.length > 0 || needsProof) && (
             <Section title="Next step">
-              <div className="p-5">
+              <div className="space-y-3 p-5">
+                {needsProof && <p className="text-sm text-muted-foreground">Add a photo of the delivery below, then you can mark the order delivered.</p>}
                 <TransitionButtons actions={actions} run={vendorGiftAction.bind(null, order._id.toString())} withNote />
               </div>
             </Section>

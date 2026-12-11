@@ -43,9 +43,9 @@ sequenceDiagram
 | 5 | Review the total | Customer | Server-side quote with item price, quantity, fee and total. The quote is frozen on the order. | Fee and total are snapshotted. **Gap:** no quote id or pricing version |
 | 6 | Pay | Customer, provider | The order is created once per idempotency key. *Paid* is set only by a verified provider event. | **Gap:** synchronous test charge, no idempotency (R2–R4) |
 | 7 | Shop notified | System | Notification goes out after the commit, retried if it fails | Inline notification, no retry (R9) |
-| 8 | Shop accepts | Shop | Compare-and-set transition, recorded with the shop user's id | CAS done. **Gap:** records the role, not the user |
+| 8 | Shop accepts | Shop | Compare-and-set transition, recorded with the shop user's id | Done (#8) |
 | 9 | Out for delivery | Shop | Same as above | Done |
-| 10 | Delivered with photo | Shop | At least one private photo is required before *delivered* | **Gap:** photo optional |
+| 10 | Delivered with photo | Shop | At least one private photo is required before *delivered* | Photo required (#9). Still stored in GridFS; **Gap:** private object storage, EXIF stripping |
 | 11 | Customer sees the result | Customer | Timeline and photo visible only to the customer, the shop and support | Done |
 
 ## Exception paths
@@ -58,13 +58,13 @@ sequenceDiagram
 | **Webhook arrives twice** | The provider event id is unique. The second delivery is acknowledged and ignored. | none | **Gap:** no webhooks |
 | **Webhook never arrives** | A reconciliation job queries the provider for orders stuck in `awaiting_payment` for more than 15 minutes. | Support, if unresolved | **Gap** |
 | **Shop doesn't accept in time** | After the acceptance deadline the order is flagged to support, who call the shop, reassign it or cancel and refund. It is never cancelled automatically. | Support, then the customer | **Gap:** no deadline job |
-| **Shop rejects** | A reason is required. A full refund goes back to the original method. | Customer | Refund on reject works. **Gap:** reason optional |
+| **Shop rejects** | A reason is required. A full refund goes back to the original method. | Customer | Done (#8) |
 | **Customer cancels before acceptance** | Allowed. Full refund. The shop is told. | Shop | Done |
-| **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Admin cancel exists. **Gap:** no reason code, no admin gift view |
+| **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Reason required (#8). **Gap:** free text, not a reason code; no admin gift view |
 | **Recipient unreachable or wrong address** | The shop raises an exception with a note. Support contacts the customer and agrees on a new date or a refund. | Support, customer | **Gap:** no exception state |
 | **Gift damaged or wrong** | The customer opens a support case from the order, with photos. Support decides on a refund or replacement. | Support | **Gap:** no support cases |
 | **Refund fails at the provider** | The order stays `cancelled_refund_pending`, a support case is created, and the refund retries with the same idempotency key. The customer isn't told "refunded" until it succeeds. | Support | **Gap (R6)** |
-| **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | **Gap (R8)** |
+| **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | Done (#7). Listed under suspended vendors in /admin/vendors. |
 | **Product price changes after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Recipient deleted after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Delivery late** | If the delivery date passes without *delivered*, the order is flagged to support and the customer is updated proactively. | Support, customer | **Gap** |

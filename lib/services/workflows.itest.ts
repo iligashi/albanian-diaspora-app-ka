@@ -22,6 +22,7 @@ let User: typeof import("../models").User
 let Vendor: typeof import("../models").Vendor
 let orders: typeof import("./orders")
 let admin: typeof import("./admin")
+let media: typeof import("./media")
 let AppError: typeof import("./core").AppError
 const DEMO_ACCOUNTS = { customer: "arben@demo.test", giftVendor: "flora@demo.test", serviceVendor: "pastrim@demo.test" }
 
@@ -43,6 +44,7 @@ before(async () => {
   ;({ Bill, Booking, Notification, Offering, Product, Recipient, Transaction, User, Vendor } = await import("../models"))
   orders = await import("./orders")
   admin = await import("./admin")
+  media = await import("./media")
   ;({ AppError } = await import("./core"))
   const { seedDemoData } = await import("../seed")
   server = await MongoMemoryServer.create()
@@ -119,6 +121,10 @@ describe("gift orders", () => {
     // Once accepted, the customer can no longer cancel.
     await assert.rejects(orders.updateGiftOrder({ id: customerId, role: "customer" }, order._id.toString(), "cancelled"))
     await orders.updateGiftOrder(vendor, order._id.toString(), "out_for_delivery")
+    // No photo yet: the shop can't claim delivery.
+    await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "delivered"), /delivery photo/)
+    const photo = (await media.readUpload(new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0])], "door.jpg"), "photo"))!
+    await media.addProof(vendor, "gift", order._id.toString(), photo)
     const done = await orders.updateGiftOrder(vendor, order._id.toString(), "delivered")
     assert.equal(done.status, "delivered")
     assert.deepEqual(
