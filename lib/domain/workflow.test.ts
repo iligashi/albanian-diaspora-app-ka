@@ -72,6 +72,12 @@ describe("booking workflow", () => {
     assert.throws(() => assertTransition(bookingMachine, "in_progress", "cancelled", "customer"), TransitionError)
   })
 
+  it("lets only support cancel a job in progress, with a reason", () => {
+    assert.throws(() => assertTransition(bookingMachine, "in_progress", "cancelled", "vendor"), TransitionError)
+    assert.throws(() => assertTransition(bookingMachine, "in_progress", "cancelled", "admin"), /reason/)
+    assert.equal(assertTransition(bookingMachine, "in_progress", "cancelled", "admin", "Provider suspended").refunds, true)
+  })
+
   it("treats completed, declined and cancelled as final", () => {
     for (const s of ["completed", "declined", "cancelled"] as const) {
       assert.equal(isTerminal(bookingMachine, s), true)

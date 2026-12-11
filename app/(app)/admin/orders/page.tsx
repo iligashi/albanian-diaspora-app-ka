@@ -6,6 +6,7 @@ import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primiti
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
 import { findGiftOrders, GIFT_ORDER_VIEWS, type GiftOrderView } from "@/lib/services/admin-orders"
+import { formatKosovoTime } from "@/lib/domain/deadlines"
 import { formatDate } from "@/lib/utils"
 import { AttentionBadge } from "./attention"
 
@@ -69,7 +70,10 @@ export default async function AdminOrdersPage({ searchParams }: { searchParams: 
                     <p className="text-xs text-muted-foreground">{o.recipient}</p>
                   </td>
                   <td className="px-5 py-3">{o.vendorName}</td>
-                  <td className="px-5 py-3 whitespace-nowrap">{formatDate(o.deliveryDate)}</td>
+                  <td className="px-5 py-3">
+                    <p className="whitespace-nowrap">{formatDate(o.deliveryDate)}</p>
+                    {o.acceptBy && <p className="text-xs text-muted-foreground">Accept by {formatKosovoTime(o.acceptBy)}</p>}
+                  </td>
                   <td className="tabular px-5 py-3 text-right">{formatMoney(o.totalCents)}</td>
                   <td className="px-5 py-3">
                     <div className="flex flex-wrap items-center gap-2">

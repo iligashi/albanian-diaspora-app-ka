@@ -4,7 +4,7 @@ import type { AttentionReason } from "@/lib/services/admin-orders"
 const LABELS: Record<AttentionReason, string> = {
   shop_suspended: "Shop suspended",
   overdue: "Past delivery date",
-  not_accepted: "Not accepted in 24h",
+  not_accepted: "Not accepted in time",
 }
 
 export function AttentionBadge({ reason }: { reason: AttentionReason }) {

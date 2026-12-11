@@ -6,7 +6,11 @@ import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { availableActions, billMachine } from "@/lib/domain/workflow"
 import { refundBillAction, settleBillAction } from "../actions"
+
+/** Taken from the workflow so the button carries the same rules the server enforces (refund needs a reason). */
+const REFUND = availableActions(billMachine, "paid", "admin").filter((a) => a.to === "refunded")
 
 export function BillQueueActions({ billId }: { billId: string }) {
   const [open, setOpen] = useState(false)
@@ -24,7 +28,7 @@ export function BillQueueActions({ billId }: { billId: string }) {
           {open && <SettleForm billId={billId} onDone={() => setOpen(false)} />}
         </DialogContent>
       </Dialog>
-      <TransitionButtons actions={[{ to: "refunded", label: "Refund", refunds: true }]} run={refundBillAction.bind(null, billId)} withNote />
+      <TransitionButtons actions={REFUND} run={refundBillAction.bind(null, billId)} withNote />
     </div>
   )
 }

@@ -129,7 +129,11 @@ export const bookingMachine = defineMachine<BookingStatus>({
       { to: "cancelled", actors: ["customer"], label: "Cancel booking", refunds: true },
       { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
     ],
-    in_progress: [{ to: "completed", actors: ["vendor"], label: "Mark completed" }],
+    in_progress: [
+      { to: "completed", actors: ["vendor"], label: "Mark completed" },
+      // Support's way out when the provider can't finish, e.g. after a suspension.
+      { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
+    ],
     completed: [],
     declined: [],
     cancelled: [],

@@ -6,6 +6,7 @@ import { ProofUpload } from "../../proof-upload"
 import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
+import { acceptanceDeadline, formatKosovoTime, paidAt } from "@/lib/domain/deadlines"
 import { availableActions, giftMachine } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { GiftOrder } from "@/lib/models"
@@ -27,6 +28,7 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
   // "Mark delivered" only appears once there's a photo; the server enforces the same rule.
   const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor").filter((a) => a.to !== "delivered" || hasProof) : []
   const needsProof = vendor.status === "approved" && order.status === "out_for_delivery" && !hasProof
+  const acceptBy = order.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(order), deliveryDate: order.deliveryDate }) : null
 
   return (
     <>
@@ -41,6 +43,16 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
           {(actions.length > 0 || needsProof) && (
             <Section title="Next step">
               <div className="space-y-3 p-5">
+                {acceptBy &&
+                  (acceptBy > new Date() ? (
+                    <p className="text-sm text-muted-foreground">
+                      Accept or reject by <span className="font-medium text-foreground">{formatKosovoTime(acceptBy)}</span>. After that, support follows up with you.
+                    </p>
+                  ) : (
+                    <p className="text-sm font-medium text-destructive">
+                      The deadline to accept was {formatKosovoTime(acceptBy)}. Accept or reject now. Support can see it&apos;s late and may call you.
+                    </p>
+                  ))}
                 {needsProof && <p className="text-sm text-muted-foreground">Add a photo of the delivery below, then you can mark the order delivered.</p>}
                 <TransitionButtons actions={actions} run={vendorGiftAction.bind(null, order._id.toString())} withNote />
               </div>

@@ -8,8 +8,8 @@ import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { refundBill, setUserStatus, setVendorStatus, settleBill } from "@/lib/services/admin"
-import { GIFT_STATUSES } from "@/lib/domain/workflow"
-import { updateGiftOrder } from "@/lib/services/orders"
+import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
+import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
 export async function settleBillAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -52,6 +52,19 @@ export async function adminGiftAction(orderId: string, to: string, note?: string
     await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(GIFT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
     return { ok: true, message: "Order updated. The customer has been notified." }
+  })
+}
+
+/**
+ * Support resolves a booking, e.g. when its provider was suspended. Not behind the
+ * bookings flag: support must always be able to refund existing bookings.
+ */
+export async function adminBookingAction(bookingId: string, to: string, note?: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await updateBooking({ id: admin.id, role: "admin" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
+    revalidatePath("/admin", "layout")
+    return { ok: true, message: "Booking updated. The customer has been notified." }
   })
 }
 
