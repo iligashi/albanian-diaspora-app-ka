@@ -65,7 +65,7 @@ placed ──accept──▶ accepted ──out for delivery──▶ out_for_de
 
 | Step | Deadline | Rule | Type |
 |---|---|---|---|
-| **Accept or reject** | Within **24 hours** of the order, and in any case before the delivery date. | Orders not accepted after 24h appear in support's **Needs attention** queue. Support calls the shop, then reassigns or cancels. Nothing is cancelled automatically. | Deadline is policy; the 24h flag is enforced (`ACCEPT_WITHIN_HOURS`, #10). **Gap:** no alert to the shop before the deadline, no automatic escalation (roadmap §4.3, task 24) |
+| **Accept or reject** | **12 hours after payment, or 10:00 (Kosovo time) on the delivery day, whichever comes first.** This is the deadline set in [launch scope](../product/launch-scope.md). | Orders not accepted in time go to support's **Needs attention** queue. Support calls the shop, then reassigns or cancels. Nothing is cancelled automatically. | Deadline is policy. **Gap:** the Needs attention flag still uses a flat 24h (`ACCEPT_WITHIN_HOURS`, #10) and must switch to this deadline; no alert to the shop before the deadline, no automatic escalation (roadmap §4.3, task 24) |
 | **Reject** only if you truly can't deliver. | Same as above | A reason is required and is shown to the customer, who is refunded in full automatically. | Enforced (`requiresReason`, #8) |
 | **Prepare.** | Before the delivery date | The order page shows items, recipient, address, phone, delivery date and the card message. Write the card message exactly as given. | Policy |
 | **Out for delivery** when the gift leaves the shop. | On the delivery date | The customer is notified. | Enforced (transition) |
@@ -143,7 +143,7 @@ Until settlement is built, the "Earned this month" figure on the vendor overview
 ## 7. Support's daily routine
 
 1. Open `/admin/orders` (**Needs attention**). For each flagged order:
-   - **Not accepted in 24h:** call the shop. If they can't take it, cancel with a reason.
+   - **Not accepted in time:** call the shop. If they can't take it, cancel with a reason.
    - **Past delivery date:** call the shop, then update the customer.
    - **Shop suspended:** follow §5.
 2. Check `/admin/vendors` for pending applications; verify with §1.1.
@@ -157,7 +157,7 @@ Until settlement is built, the "Earned this month" figure on the vendor overview
 
 These need a decision from the business owner before onboarding the first five shops (roadmap §20, phase 5):
 
-1. Is 24 hours the right acceptance deadline, or should it depend on the delivery date (for example, same-day acceptance for next-day deliveries)?
+1. Is the launch-scope acceptance deadline (12 hours after payment or 10:00 on the delivery day) workable for small shops that open late or close on Sundays?
 2. Payout schedule and method (bank transfer, weekly?), and who approves each batch.
 3. Commission from shops, on top of the customer service fee, yes or no (task 8).
 4. Substitution policy: can a shop substitute an equal-value item without asking, for flowers in particular?
