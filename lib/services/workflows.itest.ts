@@ -135,6 +135,21 @@ describe("gift orders", () => {
     assert.equal(refund?.amountCents, order.totalCents)
   })
 
+  it("needs a reason to reject, shares it with the customer and records who did it", async () => {
+    const product = await Product.findOne({ vendor: flora.id }).lean()
+    const order = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(2), message: undefined })
+    const vendor = { id: flora.userId, role: "vendor" as const }
+    await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "rejected"), /reason/)
+    assert.equal(await Transaction.countDocuments({ subjectId: order._id, type: "refund" }), 0)
+
+    const rejected = await orders.updateGiftOrder(vendor, order._id.toString(), "rejected", "  Peonies are out of season  ")
+    const last = rejected.events.at(-1)!
+    assert.equal(last.note, "Peonies are out of season")
+    assert.equal(last.by?.toString(), flora.userId)
+    assert.equal(rejected.events[0].by?.toString(), customerId)
+    assert.ok(await Notification.exists({ user: customerId, body: /Reason: Peonies are out of season/ }))
+  })
+
   it("won't let another vendor touch the order", async () => {
     const product = await Product.findOne({ vendor: flora.id }).lean()
     const order = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(2), message: undefined })
@@ -192,7 +207,7 @@ describe("bookings", () => {
       notes: undefined,
     })
     const results = await Promise.allSettled([
-      orders.updateBooking({ id: pastrim.userId, role: "vendor" }, booking._id.toString(), "declined"),
+      orders.updateBooking({ id: pastrim.userId, role: "vendor" }, booking._id.toString(), "declined", "Fully booked that day"),
       orders.updateBooking({ id: customerId, role: "customer" }, booking._id.toString(), "cancelled"),
     ])
     assert.equal(results.filter((r) => r.status === "fulfilled").length, 1)

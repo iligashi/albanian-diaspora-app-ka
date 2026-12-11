@@ -74,7 +74,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     totalCents: input.amount + feeCents,
     status: billMachine.initial,
     plan: opts.planId,
-    events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer" }],
+    events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
   })
 
   const result = await charge(
@@ -125,7 +125,7 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     deliveryDate: input.deliveryDate,
     status: giftMachine.initial,
     plan: opts.planId,
-    events: [{ status: giftMachine.initial, actor: opts.planId ? "system" : "customer" }],
+    events: [{ status: giftMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
   })
 
   const result = await charge(
@@ -147,6 +147,12 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
   return updated
 }
 
+/** Appends the reason recorded on the latest event, so the customer hears why, not just what. */
+function withReason(message: string, order: { events: Array<{ note?: string | null }> }) {
+  const reason = order.events.at(-1)?.note
+  return reason ? `${message} Reason: ${reason}` : message
+}
+
 const GIFT_MESSAGES: Partial<Record<GiftStatus, string>> = {
   accepted: "The shop accepted your order and is preparing it.",
   out_for_delivery: "Your gift is on its way.",
@@ -161,11 +167,11 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
   if (!order) throw new AppError("Order not found.")
   await assertOrderAccess(user, order)
 
-  const { updated, refunds } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, note })
+  const { updated, refunds } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, by: user.id, note })
   if (refunds) await refund("gift", order._id)
 
   const message = GIFT_MESSAGES[to]
-  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, message, `/gifts/orders/${order._id}`)
+  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, updated), `/gifts/orders/${order._id}`)
   if (user.role === "customer") {
     const vendor = await Vendor.findById(order.vendor).lean()
     if (vendor) await notify(vendor.user, `Order ${order.reference} cancelled`, "The customer cancelled this order before you accepted it.", `/vendor/orders/${order._id}`)
@@ -211,7 +217,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     totalCents: offering.priceCents + feeCents,
     status: bookingMachine.initial,
     plan: opts.planId,
-    events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer" }],
+    events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
   })
 
   const result = await charge(
@@ -246,11 +252,11 @@ export async function updateBooking(user: { id: string; role: Actor }, bookingId
   if (!booking) throw new AppError("Booking not found.")
   await assertOrderAccess(user, booking)
 
-  const { updated, refunds } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, note })
+  const { updated, refunds } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
   if (refunds) await refund("booking", booking._id)
 
   const message = BOOKING_MESSAGES[to]
-  if (message && user.role !== "customer") await notify(booking.customer, `Booking ${booking.reference}: ${humanize(to)}`, message, `/services/bookings/${booking._id}`)
+  if (message && user.role !== "customer") await notify(booking.customer, `Booking ${booking.reference}: ${humanize(to)}`, withReason(message, updated), `/services/bookings/${booking._id}`)
   if (user.role === "customer") {
     const vendor = await Vendor.findById(booking.vendor).lean()
     if (vendor) await notify(vendor.user, `Booking ${booking.reference} cancelled`, "The customer cancelled this booking.", `/vendor/bookings/${booking._id}`)
