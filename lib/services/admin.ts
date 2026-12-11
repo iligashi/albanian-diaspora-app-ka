@@ -5,7 +5,7 @@ import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
 import { AppError, notify, refund, transition } from "./core"
 
-export async function settleBill(billId: string, settlementReference: string) {
+export async function settleBill(billId: string, settlementReference: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
   if (!bill) throw new AppError("Bill not found.")
   await transition({
@@ -14,6 +14,7 @@ export async function settleBill(billId: string, settlementReference: string) {
     doc: bill,
     to: "settled",
     actor: "admin",
+    by,
     note: settlementReference,
     set: { settlementReference, settledAt: new Date() },
   })
@@ -21,10 +22,10 @@ export async function settleBill(billId: string, settlementReference: string) {
   await notify(bill.customer, `Bill ${bill.reference} paid`, `${provider} confirmed the payment. Receipt: ${settlementReference}.`, `/bills/${bill._id}`)
 }
 
-export async function refundBill(billId: string, reason: string) {
+export async function refundBill(billId: string, reason: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
   if (!bill) throw new AppError("Bill not found.")
-  await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", note: reason })
+  await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", by, note: reason })
   await refund("bill", bill._id)
   await notify(bill.customer, `Bill ${bill.reference} refunded`, `We couldn't pay this bill: ${reason}. You've been refunded in full.`, `/bills/${bill._id}`)
 }

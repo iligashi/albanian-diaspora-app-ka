@@ -14,14 +14,16 @@ import {
 } from "@/components/ui/dialog"
 import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
+import { MIN_REASON_LENGTH } from "@/lib/domain/workflow"
 
-export type ActionButton = { to: string; label: string; refunds?: boolean }
+export type ActionButton = { to: string; label: string; refunds?: boolean; requiresReason?: boolean }
 
 type Result = { ok?: boolean; error?: string; message?: string }
 
 /**
  * Renders the workflow actions the current user may take. Destructive ones
- * (anything that refunds) ask for confirmation and an optional note.
+ * (anything that refunds) ask for confirmation and a note, which is required
+ * when the workflow rule says so.
  */
 export function TransitionButtons({
   actions,
@@ -73,17 +75,21 @@ export function TransitionButtons({
             <DialogTitle>{confirming?.label}?</DialogTitle>
             <DialogDescription>This can&apos;t be undone. The customer is refunded in full automatically.</DialogDescription>
           </DialogHeader>
-          {withNote && (
+          {(withNote || confirming?.requiresReason) && (
             <div className="space-y-1.5">
-              <Label htmlFor="transition-note">Reason (shared with the customer)</Label>
-              <Textarea id="transition-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} rows={3} />
+              <Label htmlFor="transition-note">{confirming?.requiresReason ? "Reason (required, shared with the customer)" : "Reason (shared with the customer)"}</Label>
+              <Textarea id="transition-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} rows={3} required={confirming?.requiresReason} />
             </div>
           )}
           <DialogFooter>
             <Button variant="ghost" onClick={() => setConfirming(null)} disabled={pending}>
               Keep it
             </Button>
-            <Button variant="destructive" disabled={pending} onClick={() => confirming && execute(confirming, note)}>
+            <Button
+              variant="destructive"
+              disabled={pending || (!!confirming?.requiresReason && note.trim().length < MIN_REASON_LENGTH)}
+              onClick={() => confirming && execute(confirming, note)}
+            >
               {pending && <Loader2 className="animate-spin" />}
               {confirming?.label}
             </Button>

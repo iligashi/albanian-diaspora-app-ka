@@ -18,7 +18,7 @@ describe("gift order workflow", () => {
   })
 
   it("refunds when a vendor rejects or a customer cancels", () => {
-    assert.equal(assertTransition(giftMachine, "placed", "rejected", "vendor").refunds, true)
+    assert.equal(assertTransition(giftMachine, "placed", "rejected", "vendor", "Out of stock").refunds, true)
     assert.equal(assertTransition(giftMachine, "placed", "cancelled", "customer").refunds, true)
   })
 
@@ -33,6 +33,30 @@ describe("gift order workflow", () => {
   it("only the system can confirm payment", () => {
     assert.throws(() => assertTransition(giftMachine, "awaiting_payment", "placed", "customer"), TransitionError)
     assertTransition(giftMachine, "awaiting_payment", "placed", "system")
+  })
+})
+
+describe("reasons", () => {
+  it("requires a reason when a shop rejects or support cancels", () => {
+    assert.throws(() => assertTransition(giftMachine, "placed", "rejected", "vendor"), /reason/)
+    assert.throws(() => assertTransition(giftMachine, "placed", "rejected", "vendor", "  x "), /reason/)
+    assertTransition(giftMachine, "placed", "rejected", "vendor", "Out of stock")
+    assert.throws(() => assertTransition(giftMachine, "accepted", "cancelled", "admin"), /reason/)
+    assertTransition(giftMachine, "accepted", "cancelled", "admin", "Shop suspended")
+    assert.throws(() => assertTransition(bookingMachine, "requested", "declined", "vendor"), /reason/)
+    assert.throws(() => assertTransition(billMachine, "paid", "refunded", "admin"), /reason/)
+  })
+
+  it("doesn't ask customers why they cancel before the shop accepts", () => {
+    assertTransition(giftMachine, "placed", "cancelled", "customer")
+    assertTransition(bookingMachine, "requested", "cancelled", "customer")
+  })
+
+  it("tells the UI which actions need a reason", () => {
+    const reject = availableActions(giftMachine, "placed", "vendor").find((a) => a.to === "rejected")
+    assert.equal(reject?.requiresReason, true)
+    const cancel = availableActions(giftMachine, "placed", "customer").find((a) => a.to === "cancelled")
+    assert.equal(cancel?.requiresReason, undefined)
   })
 })
 

@@ -112,15 +112,18 @@ export async function transition<S extends string, D extends StatusDoc<S>>(opts:
   doc: D
   to: S
   actor: Actor
+  /** Id of the user making the change, kept on the event for the audit trail. */
+  by?: string
   note?: string
   set?: Record<string, unknown>
 }) {
-  const { model, machine, doc, to, actor, note, set } = opts
-  const rule = assertTransition(machine, doc.status, to, actor)
+  const { model, machine, doc, to, actor, by, set } = opts
+  const note = opts.note?.trim() || undefined
+  const rule = assertTransition(machine, doc.status, to, actor, note)
   const updated = await model
     .findOneAndUpdate(
       { _id: doc._id, status: doc.status } as never,
-      { $set: { status: to, ...set }, $push: { events: { status: to, actor, note, at: new Date() } } } as never,
+      { $set: { status: to, ...set }, $push: { events: { status: to, actor, by, note, at: new Date() } } } as never,
       { new: true },
     )
     .lean<D>()

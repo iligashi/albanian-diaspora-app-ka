@@ -15,7 +15,12 @@ type Transition<S extends string> = {
   label?: string
   /** The customer's payment is refunded when this transition happens. */
   refunds?: boolean
+  /** The actor must say why (shared with the customer and kept in the order history). */
+  requiresReason?: boolean
 }
+
+/** Shortest reason accepted where one is required, so "x" or "." doesn't count. */
+export const MIN_REASON_LENGTH = 3
 
 type Machine<S extends string> = {
   name: string
@@ -44,7 +49,7 @@ export const billMachine = defineMachine<BillStatus>({
     // Operations pays the utility, then records the provider's receipt number.
     paid: [
       { to: "settled", actors: ["admin"], label: "Mark settled" },
-      { to: "refunded", actors: ["admin"], label: "Refund", refunds: true },
+      { to: "refunded", actors: ["admin"], label: "Refund", refunds: true, requiresReason: true },
     ],
     settled: [],
     refunded: [],
@@ -75,12 +80,14 @@ export const giftMachine = defineMachine<GiftStatus>({
     payment_failed: [{ to: "placed", actors: ["system"] }],
     placed: [
       { to: "accepted", actors: ["vendor"], label: "Accept order" },
-      { to: "rejected", actors: ["vendor"], label: "Reject", refunds: true },
-      { to: "cancelled", actors: ["customer", "admin"], label: "Cancel order", refunds: true },
+      { to: "rejected", actors: ["vendor"], label: "Reject", refunds: true, requiresReason: true },
+      // Customers may change their mind before the shop accepts; support must always say why.
+      { to: "cancelled", actors: ["customer"], label: "Cancel order", refunds: true },
+      { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true },
     ],
     accepted: [
       { to: "out_for_delivery", actors: ["vendor"], label: "Out for delivery" },
-      { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true },
+      { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true },
     ],
     out_for_delivery: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered" }],
     delivered: [],
@@ -113,12 +120,14 @@ export const bookingMachine = defineMachine<BookingStatus>({
     payment_failed: [{ to: "requested", actors: ["system"] }],
     requested: [
       { to: "confirmed", actors: ["vendor"], label: "Confirm booking" },
-      { to: "declined", actors: ["vendor"], label: "Decline", refunds: true },
-      { to: "cancelled", actors: ["customer", "admin"], label: "Cancel booking", refunds: true },
+      { to: "declined", actors: ["vendor"], label: "Decline", refunds: true, requiresReason: true },
+      { to: "cancelled", actors: ["customer"], label: "Cancel booking", refunds: true },
+      { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
     ],
     confirmed: [
       { to: "in_progress", actors: ["vendor"], label: "Start job" },
-      { to: "cancelled", actors: ["customer", "admin"], label: "Cancel booking", refunds: true },
+      { to: "cancelled", actors: ["customer"], label: "Cancel booking", refunds: true },
+      { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
     ],
     in_progress: [{ to: "completed", actors: ["vendor"], label: "Mark completed" }],
     completed: [],
@@ -158,10 +167,14 @@ export function findTransition<S extends string>(machine: Machine<S>, from: S, t
   return machine.transitions[from]?.find((t) => t.to === to && t.actors.includes(actor))
 }
 
-export function assertTransition<S extends string>(machine: Machine<S>, from: S, to: S, actor: Actor) {
+/** Checks the move is allowed for this actor and, where the rule demands one, that a reason was given. */
+export function assertTransition<S extends string>(machine: Machine<S>, from: S, to: S, actor: Actor, note?: string) {
   const transition = findTransition(machine, from, to, actor)
   if (!transition) {
     throw new TransitionError(`A ${actor} cannot move a ${machine.name} from "${from}" to "${to}".`)
+  }
+  if (transition.requiresReason && (note?.trim().length ?? 0) < MIN_REASON_LENGTH) {
+    throw new TransitionError("Please give a short reason. It's shared with the customer.")
   }
   return transition
 }

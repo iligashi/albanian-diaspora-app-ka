@@ -15,9 +15,9 @@ import { idSchema, settleBillSchema } from "@/lib/validation"
 export async function settleBillAction(_: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
     assertFeature("bills")
-    await requireUser("admin")
+    const admin = await requireUser("admin")
     const input = parseForm(settleBillSchema, formData)
-    await settleBill(input.billId, input.settlementReference)
+    await settleBill(input.billId, input.settlementReference, admin.id)
     revalidatePath("/admin", "layout")
     return { ok: true, message: "Bill marked as settled. The customer has been notified." }
   })
@@ -28,8 +28,8 @@ const reason = z.string().trim().min(3, "Give a short reason").max(300)
 export async function refundBillAction(billId: string, _to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     assertFeature("bills")
-    await requireUser("admin")
-    await refundBill(idSchema.parse(billId), reason.parse(note ?? ""))
+    const admin = await requireUser("admin")
+    await refundBill(idSchema.parse(billId), reason.parse(note ?? ""), admin.id)
     revalidatePath("/admin", "layout")
     return { ok: true, message: "Bill refunded." }
   })

@@ -85,6 +85,8 @@ const eventSchema = new Schema(
   {
     status: { type: String, required: true },
     actor: { type: String, enum: ["customer", "vendor", "admin", "system"], required: true },
+    /** The user who made the change; absent for the system (payment results, scheduled jobs). */
+    by: { type: Schema.Types.ObjectId, ref: "User" },
     note: String,
     at: { type: Date, default: () => new Date() },
   },
