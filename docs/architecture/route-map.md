@@ -92,6 +92,8 @@
 | Path | Purpose | Data access and scope | Target module |
 |---|---|---|---|
 | `/admin` | Platform overview, run plans | all | support / operations |
+| `/admin/orders` | Gift order search, late/stuck flags, support cancel with refund | all | gift orders |
+| `/admin/orders/[id]` | One gift order: people, money movements, proof, timeline with user names | all | gift orders |
 | `/admin/bills` | Bills to settle, and history | all | *bills (deferred)* |
 | `/admin/vendors` | Vendor approvals | all | vendors |
 | `/admin/users` | User enable and disable | all | identity |

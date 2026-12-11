@@ -23,6 +23,7 @@ let Vendor: typeof import("../models").Vendor
 let orders: typeof import("./orders")
 let admin: typeof import("./admin")
 let media: typeof import("./media")
+let adminOrders: typeof import("./admin-orders")
 let AppError: typeof import("./core").AppError
 const DEMO_ACCOUNTS = { customer: "arben@demo.test", giftVendor: "flora@demo.test", serviceVendor: "pastrim@demo.test" }
 
@@ -45,6 +46,7 @@ before(async () => {
   orders = await import("./orders")
   admin = await import("./admin")
   media = await import("./media")
+  adminOrders = await import("./admin-orders")
   ;({ AppError } = await import("./core"))
   const { seedDemoData } = await import("../seed")
   server = await MongoMemoryServer.create()
@@ -259,5 +261,33 @@ describe("vendor approval", () => {
 
     await admin.setVendorStatus(flora.id, "approved")
     await orders.updateGiftOrder(vendor, placed._id.toString(), "accepted")
+  })
+
+  it("gives support a searchable gift order list that flags late and stuck orders", async () => {
+    const product = await Product.findOne({ vendor: flora.id }).lean()
+    const order = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(3), message: undefined })
+    const ref = order.reference
+
+    // Found by reference prefix (case-insensitive) and by the customer's email.
+    const byRef = await adminOrders.findGiftOrders({ view: "all", q: ref.slice(0, 6).toLowerCase() })
+    assert.ok(byRef.orders.some((o) => o.reference === ref))
+    const customer = await User.findById(customerId).lean()
+    const byEmail = await adminOrders.findGiftOrders({ view: "all", q: customer!.email.toUpperCase() })
+    assert.ok(byEmail.orders.length > 0 && byEmail.orders.every((o) => o.customerName === `${customer!.firstName} ${customer!.lastName}`))
+    // Regex metacharacters are stripped, not interpreted.
+    assert.equal((await adminOrders.findGiftOrders({ view: "all", q: ".*" })).orders.length, 0)
+
+    // On track today; not accepted after a day; overdue after the delivery date.
+    const flagged = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.find((o) => o.reference === ref)?.attention
+    assert.equal(await flagged(new Date()), undefined)
+    assert.equal(await flagged(inDays(2)), "not_accepted")
+    assert.equal(await flagged(inDays(5)), "overdue")
+
+    // The detail names the user behind each event and lists the charge.
+    await orders.updateGiftOrder({ id: flora.userId, role: "vendor" }, order._id.toString(), "accepted")
+    const detail = await adminOrders.giftOrderDetail(order._id.toString())
+    assert.match(detail!.events.at(-1)!.actor, /^vendor · /)
+    assert.equal(detail!.transactions.find((t) => t.type === "charge")?.amountCents, order.totalCents)
+    assert.equal(await adminOrders.giftOrderDetail("not-an-id"), null)
   })
 })
