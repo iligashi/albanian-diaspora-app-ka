@@ -54,7 +54,7 @@ Payments are simulated today. The threats below matter the moment a real provide
 
 | # | Threat | Today | Gap | Severity | Task |
 |---|---|---|---|---|---|
-| P1 | **Test provider reachable in production**: every order "paid" with no money (T) | `PAYMENT_PROVIDER` only accepts `test`. | Nothing refuses `test` when `NODE_ENV=production` (risk R4), so any production deployment configured as today accepts "orders" without taking payment. | **Critical** before real customers | 20, 22 |
+| P1 | **Test provider reachable in production**: every order "paid" with no money (T) | `PAYMENT_PROVIDER` only accepts `test`. In production, card payments are refused before any order is created, and checkout says so (`assertCanPay`, `lib/domain/card-payments.ts`), unless a demo deployment sets `ALLOW_TEST_PAYMENTS=true`. | The opt-in is one environment variable: a production deployment that sets it by mistake takes unpaid orders again. No real provider yet. | Medium (was critical) | 20, 22 |
 | P2 | **Price or fee tampering** from the browser (T) | The server computes price and fee from the product in the database (`placeGiftOrder`, `serviceFeeCents`); the client sends only product id, quantity, recipient, date and message, all zod-validated. Price, items and recipient are snapshotted on the order. | — | — | — |
 | P3 | **Ordering to someone else's recipient** (I, E) | `ownedRecipient` scopes the recipient to the customer (`lib/services/orders.ts`). | Covered by task 10's IDOR tests. | — | 10, 11 |
 | P4 | **Forged payment confirmation** (S, T) | No webhooks yet; the test provider answers synchronously. | Required design: only a webhook verified on the raw body (or a provider status query) marks a payment paid; the return URL never does (roadmap §5.3). Paysera signs with HMAC-SHA256 ([feasibility](payment-provider-feasibility.md)). | Critical (when real) | 22 |
@@ -106,7 +106,7 @@ Payments are simulated today. The threats below matter the moment a real provide
 ## 7. Ranked actions
 
 1. **Upgrade mongoose to 8.24.13** (X1, critical, non-breaking). Plan the `zod` and `next` majors separately, and add `npm audit --omit=dev --audit-level=high` and secret scanning to CI.
-2. **Refuse the test payment provider in production** (P1, R4). Until a real provider exists, production should say "payments not available" rather than accept unpaid orders.
+2. **Refuse the test payment provider in production** (P1, R4) — done. Production says card payments aren't available rather than accept unpaid orders; demo deployments opt in with `ALLOW_TEST_PAYMENTS=true`.
 3. **Admin hardening** (A1, A2, A5): MFA for admins, shorter admin sessions, server-side session revocation, actor recorded on vendor/user status changes, and an admin-account runbook.
 4. **Rate limiting** (I1): add a per-IP limit independent of the email, and move limits to a shared store before running more than one instance.
 5. **Session revocation** (I3): a per-user session version checked by `requireUser`, bumped on logout-everywhere and on password change.

@@ -1,6 +1,7 @@
 import Link from "next/link"
 import type { LucideIcon } from "lucide-react"
-import { FlaskConical } from "lucide-react"
+import { CircleAlert, FlaskConical } from "lucide-react"
+import type { CardPayments } from "@/lib/domain/card-payments"
 import { statusTone, type StatusTone } from "@/lib/domain/workflow"
 import { cn, formatDateTime, humanize } from "@/lib/utils"
 
@@ -164,7 +165,19 @@ export function Timeline({ events }: { events: Array<{ status: string; actor: st
   )
 }
 
-export function TestModeNote({ className }: { className?: string }) {
+/** Tells the customer whether a card payment is real, a test, or not possible yet. Shows nothing for live payments. */
+export function PaymentModeNote({ mode, className }: { mode: CardPayments; className?: string }) {
+  if (mode === "live") return null
+  if (mode === "unavailable") {
+    return (
+      <p role="alert" className={cn("flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-900 ring-1 ring-inset ring-red-200", className)}>
+        <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
+        <span>
+          <strong>Card payments aren&apos;t available yet.</strong> You won&apos;t be charged, and card orders can&apos;t be placed until they launch.
+        </span>
+      </p>
+    )
+  }
   return (
     <p className={cn("flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200", className)}>
       <FlaskConical className="mt-0.5 size-3.5 shrink-0" />

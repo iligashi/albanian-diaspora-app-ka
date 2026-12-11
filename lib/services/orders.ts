@@ -7,7 +7,7 @@ import { formatMoney, serviceFeeCents } from "../money"
 import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
-import { AppError, charge, notify, refund, transition, type PaymentSource } from "./core"
+import { AppError, assertCanPay, charge, notify, refund, transition, type PaymentSource } from "./core"
 
 /** Options shared by every order: how to pay, and the recurring plan that created it (if any). */
 export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
@@ -59,6 +59,7 @@ export async function deleteRecipient(customerId: string, recipientId: string) {
 // ------------------------------------------------------------------ bills
 
 export async function payBill(customerId: string, input: Pick<z.infer<typeof billSchema>, "recipientId" | "provider" | "accountNumber" | "period" | "amount">, opts: OrderOptions = {}) {
+  assertCanPay(opts.source)
   const recipient = await ownedRecipient(customerId, input.recipientId)
   const provider = getBillProvider(input.provider)!
   const feeCents = serviceFeeCents(input.amount)
@@ -99,6 +100,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
 // ------------------------------------------------------------------ gifts
 
 export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typeof giftOrderSchema>, "productId" | "quantity" | "recipientId" | "deliveryDate" | "message">, opts: OrderOptions = {}) {
+  assertCanPay(opts.source)
   const [recipient, product] = await Promise.all([
     ownedRecipient(customerId, input.recipientId),
     Product.findOne({ _id: input.productId, active: true }).lean(),
@@ -187,6 +189,7 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
 // ------------------------------------------------------------------ bookings
 
 export async function requestBooking(customerId: string, input: Pick<z.infer<typeof bookingSchema>, "offeringId" | "recipientId" | "date" | "timeSlot" | "notes">, opts: OrderOptions = {}) {
+  assertCanPay(opts.source)
   const [recipient, offering] = await Promise.all([
     ownedRecipient(customerId, input.recipientId),
     Offering.findOne({ _id: input.offeringId, active: true }).lean(),

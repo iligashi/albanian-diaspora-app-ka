@@ -25,6 +25,8 @@ let admin: typeof import("./admin")
 let media: typeof import("./media")
 let adminOrders: typeof import("./admin-orders")
 let AppError: typeof import("./core").AppError
+let GiftOrder: typeof import("../models").GiftOrder
+let resetEnvForTests: typeof import("../env").resetEnvForTests
 const DEMO_ACCOUNTS = { customer: "arben@demo.test", giftVendor: "flora@demo.test", serviceVendor: "pastrim@demo.test" }
 
 let server: MongoMemoryServer
@@ -48,6 +50,8 @@ before(async () => {
   media = await import("./media")
   adminOrders = await import("./admin-orders")
   ;({ AppError } = await import("./core"))
+  ;({ GiftOrder } = await import("../models"))
+  ;({ resetEnvForTests } = await import("../env"))
   const { seedDemoData } = await import("../seed")
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("workflow-tests"))
@@ -102,6 +106,38 @@ describe("bills", () => {
       orders.payBill(customerId, { recipientId: stranger._id.toString(), provider: "kesco", accountNumber: "1", amount: 100, period: undefined }),
       AppError,
     )
+  })
+})
+
+describe("card payments in production", () => {
+  const vars = process.env as Record<string, string | undefined>
+  const saved = { NODE_ENV: vars.NODE_ENV, ALLOW_TEST_PAYMENTS: vars.ALLOW_TEST_PAYMENTS }
+  after(() => {
+    Object.assign(vars, saved)
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete vars[key]
+    resetEnvForTests()
+  })
+
+  async function tryGiftOrder() {
+    const product = await Product.findOne({ vendor: flora.id }).lean()
+    return orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(2), message: undefined })
+  }
+
+  it("refuses the test provider before creating anything", async () => {
+    vars.NODE_ENV = "production"
+    delete vars.ALLOW_TEST_PAYMENTS
+    resetEnvForTests()
+    const [ordersBefore, chargesBefore] = await Promise.all([GiftOrder.countDocuments(), Transaction.countDocuments()])
+    await assert.rejects(tryGiftOrder(), (e: Error) => e instanceof AppError && /aren't available yet/.test(e.message))
+    assert.equal(await GiftOrder.countDocuments(), ordersBefore)
+    assert.equal(await Transaction.countDocuments(), chargesBefore)
+  })
+
+  it("takes test payments in production only when a demo deployment opts in", async () => {
+    vars.NODE_ENV = "production"
+    vars.ALLOW_TEST_PAYMENTS = "true"
+    resetEnvForTests()
+    assert.equal((await tryGiftOrder()).status, "placed")
   })
 })
 

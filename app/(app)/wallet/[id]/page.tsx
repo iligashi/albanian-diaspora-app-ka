@@ -1,10 +1,11 @@
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { ArrowDownLeft, ArrowUpRight, Gift, RotateCcw } from "lucide-react"
-import { PageHeader, Section, TestModeNote } from "@/components/shared/primitives"
+import { PageHeader, PaymentModeNote, Section } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { connectDB } from "@/lib/db"
 import { formatMoney } from "@/lib/money"
+import { cardPayments } from "@/lib/payments"
 import { User, WalletEntry, WalletInvite } from "@/lib/models"
 import { AppError } from "@/lib/services/core"
 import { contributions, memberWallet } from "@/lib/services/wallet"
@@ -131,7 +132,7 @@ export default async function WalletPage({ params }: { params: Promise<{ id: str
           <Section title="Add money">
             <div className="space-y-3 p-5">
               <TopUpForm walletId={wallet._id.toString()} />
-              <TestModeNote />
+              <PaymentModeNote mode={cardPayments()} />
             </div>
           </Section>
           {isFamily && (

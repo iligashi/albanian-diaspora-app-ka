@@ -1,5 +1,6 @@
 import "server-only"
 import { randomUUID } from "node:crypto"
+import { CARD_PAYMENTS_UNAVAILABLE, cardPaymentsMode, type CardPayments } from "./domain/card-payments"
 import { env } from "./env"
 
 /**
@@ -28,9 +29,22 @@ const testProvider: PaymentProvider = {
   },
 }
 
+/** The test provider in production without the demo opt-in: refuses every charge. Refunds still work, since they only reverse test charges. */
+const refusingTestProvider: PaymentProvider = {
+  ...testProvider,
+  async charge() {
+    return { ok: false, reason: CARD_PAYMENTS_UNAVAILABLE }
+  },
+}
+
+export function cardPayments(): CardPayments {
+  const { PAYMENT_PROVIDER, NODE_ENV, ALLOW_TEST_PAYMENTS } = env()
+  return cardPaymentsMode({ provider: PAYMENT_PROVIDER, nodeEnv: NODE_ENV, allowTestInProduction: ALLOW_TEST_PAYMENTS })
+}
+
 export function paymentProvider(): PaymentProvider {
   switch (env().PAYMENT_PROVIDER) {
     case "test":
-      return testProvider
+      return cardPayments() === "unavailable" ? refusingTestProvider : testProvider
   }
 }
