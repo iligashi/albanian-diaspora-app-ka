@@ -1,0 +1,116 @@
+# Threat model: identity, checkout, vendor access and admin
+
+Roadmap task 9 (§9). Scope is the gift-delivery pilot ([launch scope](../product/launch-scope.md)): the features switched off by `FEATURES` (bills, bookings, plans, wallets, voice notes) are out of scope except where their code is still reachable. Reviewed against the code on `main` in December 2026.
+
+Each threat lists what protects against it **today**, with the code that does it, and what's **missing**. Severity is for the pilot: *Critical* blocks real money or real customer data; *High* must be fixed before launch; *Medium* before scaling past the pilot; *Low* is accepted for now. The task numbers refer to roadmap §23.
+
+This document doesn't replace task 10 (the authorization audit for IDOR and cross-account access) or task 11 (policy tests); it says where they should look hardest.
+
+---
+
+## 1. System and trust boundaries
+
+```
+ Browser (customer abroad, shop, support)
+   │  HTTPS, session cookie dc_session (JWT HS256, httpOnly, SameSite=Lax, 7 days)
+   ▼
+ Next.js on Vercel ── middleware.ts: role-based routing (JWT only, no DB)
+   │  Server components, server actions (zod-validated), route handlers:
+   │    /media/[id]  /api/cron/daily (Bearer CRON_SECRET)  /api/health  /signout
+   ▼
+ Services (lib/services/*): requireUser() re-reads the user from MongoDB on every request,
+   assertOrderAccess() scopes orders to customer / shop / admin
+   │
+   ├── MongoDB (users, recipients, orders, transactions, media in GridFS, notifications)
+   └── Payment provider: test provider only (approves everything, moves no money)
+```
+
+**Trust boundaries:** browser → server action or route handler; server → MongoDB; server → payment provider (future: provider → our webhook); scheduler → `/api/cron/daily`.
+
+**Assets, most sensitive first:** card payments and refunds (future real money); recipients' personal data (names, home addresses, phone numbers of elderly relatives in Kosovo); delivery photos (images of homes and people); admin capabilities (refunds, suspensions); account credentials and sessions; shops' business details.
+
+**Actors:** anonymous visitor; customer; shop (approved, pending or suspended); support/admin; scheduler; future payment provider; attacker with a stolen session, a malicious shop, or a curious customer guessing ids.
+
+---
+
+## 2. Identity
+
+| # | Threat (STRIDE) | Today | Gap | Severity | Task |
+|---|---|---|---|---|---|
+| I1 | **Credential stuffing** across many emails from one IP (S) | Login limit 8 per 15 min keyed on **IP + email** (`app/(auth)/actions.ts`); bcrypt cost 12 (`lib/auth/password.ts`); timing-equal dummy check for unknown emails. | The key includes the email, so one IP can try unlimited *different* accounts. Limiter is per process (R12), so it resets on each serverless instance. No breached-password check. | **High** | 27, phase 4 |
+| I2 | **Account enumeration** (I) | Login gives the same message for unknown email and wrong password, with equal timing. | Registration says "An account with this email already exists". | Low | — |
+| I3 | **Stolen session cookie** (S) | httpOnly, `Secure` in production, SameSite=Lax, HSTS in production. Disabled accounts lose access immediately: `requireUser` re-reads the user and checks `status` on every request (`lib/auth/session.ts`). Role is also re-read from the database, so a stale role in the JWT doesn't grant anything. | **No revocation**: the session is a 7-day stateless JWT. Logout only deletes the cookie; a copied token stays valid until it expires. No "sign out everywhere", no rotation on password change (there is no password change or reset yet). | **High** for admins, Medium for others | 9 → admin session work |
+| I4 | **Session secret leak** (S, E) | `SESSION_SECRET` must be ≥ 32 characters (`lib/auth/token.ts`); not in Git (CI uses its own dummy value). | One secret signs every role's sessions, with no rotation procedure (no `kid`, no second key). Anyone with it can mint an admin session. | High | 27 (secrets runbook) |
+| I5 | **Weak or reused passwords** (S) | At least 10 characters with letters and digits (`registerSchema`); bcrypt cost 12. | No email verification, no password reset (a customer who forgets their password needs support), no MFA for anyone. | Medium (customers), see A1 for admins | 9.1 |
+| I6 | **Self-registration as admin** (E) | `registerSchema.accountType` only allows `customer` or `vendor`. Admins are created by seed or database. | No documented way to create or remove admins (see A5). | Low | — |
+| I7 | **Open redirect after login** (S) | `safeRedirectPath` rejects `//`, `/\`, control characters (`lib/auth/redirect.ts`, tested). | — | — | — |
+| I8 | **Rate-limit bypass by spoofing `X-Forwarded-For`** (S) | `clientIp()` takes the first `X-Forwarded-For` entry. On Vercel that header is set by the platform. | Behind any other proxy the first entry is client-controlled. Document the deployment assumption, or read the platform's trusted header. | Low (Vercel) | phase 4 |
+
+---
+
+## 3. Checkout and payments
+
+Payments are simulated today. The threats below matter the moment a real provider is connected (tasks 20–25); several are design requirements for that work.
+
+| # | Threat | Today | Gap | Severity | Task |
+|---|---|---|---|---|---|
+| P1 | **Test provider reachable in production**: every order "paid" with no money (T) | `PAYMENT_PROVIDER` only accepts `test`. | Nothing refuses `test` when `NODE_ENV=production` (risk R4), so any production deployment configured as today accepts "orders" without taking payment. | **Critical** before real customers | 20, 22 |
+| P2 | **Price or fee tampering** from the browser (T) | The server computes price and fee from the product in the database (`placeGiftOrder`, `serviceFeeCents`); the client sends only product id, quantity, recipient, date and message, all zod-validated. Price, items and recipient are snapshotted on the order. | — | — | — |
+| P3 | **Ordering to someone else's recipient** (I, E) | `ownedRecipient` scopes the recipient to the customer (`lib/services/orders.ts`). | Covered by task 10's IDOR tests. | — | 10, 11 |
+| P4 | **Forged payment confirmation** (S, T) | No webhooks yet; the test provider answers synchronously. | Required design: only a webhook verified on the raw body (or a provider status query) marks a payment paid; the return URL never does (roadmap §5.3). Paysera signs with HMAC-SHA256 ([feasibility](payment-provider-feasibility.md)). | Critical (when real) | 22 |
+| P5 | **Webhook replay or duplicate delivery** causing double fulfilment or double refund (T) | — | Inbox with a unique provider event id; idempotent handlers; conditional state updates already exist for orders (compare-and-set in `transition()`). | Critical (when real) | 20–22 |
+| P6 | **Double submission** creating two orders and two charges (T) | None (risk R2). | Idempotency key per checkout. | High | 21 |
+| P7 | **Refund twice, or refund after a terminal state** (T) | Order transitions are compare-and-set, so the same cancel can't apply twice. | Refunds have no state machine of their own; a failed provider refund isn't modelled (risk R6). | High (when real) | 25 |
+| P8 | **Storing card data** (I) | No card data touches the app. | Must stay true: hosted checkout or tokenized fields only (feasibility R3). | — | 8 |
+| P9 | **Checkout abuse with stolen cards** (S, R) | — | Provider fraud tools and 3-D Secure; velocity limits per account; chargeback evidence (delivery photos already exist). | Medium | 8, 22 |
+
+---
+
+## 4. Vendor access
+
+| # | Threat | Today | Gap | Severity | Task |
+|---|---|---|---|---|---|
+| V1 | **A shop reads or changes another shop's orders** by guessing ids (I, E) | `assertOrderAccess` compares the order's vendor to the shop of the signed-in user (`lib/services/orders.ts`); vendor pages query with `vendor: vendor._id`; tested ("won't let another vendor touch the order"). | Task 10 should check every vendor query and action, including catalog edits (`saveProduct` scopes by vendor). | — | 10, 11 |
+| V2 | **Suspended or pending shop keeps acting** (E) | Pending shops can't list products or receive orders (`approvedVendor`); suspended shops can't change orders or add photos (#7). | Suspended shops can still **read** recipient addresses and phone numbers on their past and open orders. That's intended for open orders handed back by phone, but there's no time limit on reading old orders. | Medium | 9.5 (retention) |
+| V3 | **Fake proof of delivery** (R, T) | At least one photo before *delivered* (#9); photos are append-only and attributed to the uploader; content-sniffed type, 6 MB cap. | Nothing detects a reused or unrelated photo. No EXIF timestamp check (and EXIF isn't stripped, see M2). Relies on the [vendor procedure](../operations/vendor-operating-procedure.md) and support review. | Medium | 26 |
+| V4 | **Shop exfiltrates recipients' personal data** (I) | Shops only see recipients of their own orders. | No access log of who viewed which order. Shops' terms must cover data use (vendor procedure). | Medium | 9.5, 27 |
+| V5 | **Malicious upload** (T, E) | Upload type is decided by magic bytes, not name (`lib/services/media.ts`); served with `nosniff`, `sandbox` CSP, `Content-Disposition: inline` from `/media/[id]`. | No image re-encoding or malware scanning; files live in MongoDB GridFS rather than private object storage (roadmap §10). | Medium | 26 |
+
+---
+
+## 5. Admin
+
+| # | Threat | Today | Gap | Severity | Task |
+|---|---|---|---|---|---|
+| A1 | **Admin account takeover** → refunds, suspensions, all customer data (S, E) | Admin area gated by middleware and by `requireUser("admin")` on every page and action. | **No MFA, no step-up for refunds or suspensions, no shorter admin session** (risk R10). A phished admin password is full access for 7 days. | **Critical** before real money | 9 → admin MFA task |
+| A2 | **Admin action without accountability** (R) | Every order transition stores the admin's user id (`by`, #8) and a required reason for cancellations and refunds. | Vendor and user status changes record no actor; no audit of sensitive **reads** (support looking up a customer); no export of audit evidence. | High | 10, 27 |
+| A3 | **One admin can refund anything alone** (E, T) | Refunds are only full refunds of a specific order's charge. | No maker/checker for high-value or bulk refunds (roadmap §9.3); no limits. Acceptable at pilot volume if A1 and A2 are fixed. | Medium | 25 |
+| A4 | **CSRF against admin actions** (T) | Mutations are server actions, which Next.js only accepts from the same origin (Origin/Host check); cookie is SameSite=Lax; `X-Frame-Options: DENY` and `frame-ancestors 'none'` stop clickjacking. The only cookie-authenticated `GET` with a side effect is `/signout`, which just clears the session. | Keep mutations out of `GET` route handlers. | Low | — |
+| A5 | **Shared or orphaned admin accounts** (R) | Demo accounts, including the demo admin, are only seeded into the in-memory database, which `env()` refuses in production (`lib/db.ts`, `lib/env.ts`). | No procedure to create, review or remove admins, so real admin accounts are made by hand in the database. | High | 27 (runbook) |
+
+---
+
+## 6. Cross-cutting
+
+| # | Threat | Today | Gap | Severity | Task |
+|---|---|---|---|---|---|
+| X1 | **Vulnerable dependencies** | — | `npm audit --omit=dev` (December 2026): **critical** in `mongoose`/`mongodb` (query-filter sanitising bypass, driver issues; fixed by a minor mongoose upgrade to 8.24.13), **high** in `postcss` via `next` (fix needs Next 16, a major), **high** in `zod` (memory exhaustion on oversized collections; fix needs zod 4). No `npm audit` or secret scanning in CI. | **Critical** (mongoose) | Now; then CI |
+| X2 | **NoSQL injection** (T) | Inputs are parsed by zod into strings/numbers before reaching queries; ids are checked with `isValidObjectId`; admin search reduces input to `[A-Z0-9-]` before building a regex (#10). | Confirm in task 10 that no query takes a raw object from a request. The mongoose advisory above concerns `sanitizeFilter`, which we don't rely on, but upgrade anyway. | Low | 10 |
+| X3 | **XSS** (T) | React escapes output; no `dangerouslySetInnerHTML` in app code; uploads are served with a sandbox CSP. | The page CSP doesn't restrict scripts (`script-src` is left to Next.js). A nonce-based CSP would limit the impact of any future XSS. | Medium | phase 4 |
+| X4 | **Cron endpoint abuse** (E, D) | `Bearer CRON_SECRET`, constant-time comparison; refused if the secret isn't set. | — | — | — |
+| X5 | **Denial of service** (D) | Request body cap 8 MB for server actions; upload caps; result pages capped at 100. | Rate limits are per instance (R12); no limits on order placement or uploads per account. | Medium | phase 4 |
+| X6 | **Recipient privacy** (I) | Access scoped per customer and per shop; media private. | No retention or deletion schedule, no data export, no privacy notice reviewed by counsel (roadmap §9.5). | High (before launch) | 9.5 |
+
+---
+
+## 7. Ranked actions
+
+1. **Upgrade mongoose to 8.24.13** (X1, critical, non-breaking). Plan the `zod` and `next` majors separately, and add `npm audit --omit=dev --audit-level=high` and secret scanning to CI.
+2. **Refuse the test payment provider in production** (P1, R4). Until a real provider exists, production should say "payments not available" rather than accept unpaid orders.
+3. **Admin hardening** (A1, A2, A5): MFA for admins, shorter admin sessions, server-side session revocation, actor recorded on vendor/user status changes, and an admin-account runbook.
+4. **Rate limiting** (I1): add a per-IP limit independent of the email, and move limits to a shared store before running more than one instance.
+5. **Session revocation** (I3): a per-user session version checked by `requireUser`, bumped on logout-everywhere and on password change.
+6. Payments design requirements P4–P7 go into tasks 20–25 as acceptance criteria.
+7. Task 10 audits V1, P3 and X2 with tests; task 26 covers V3 and V5; the privacy items (V2, V4, X6) need counsel (roadmap §9.5).
+
+Items 1 and 2 are small and should be the next PRs. The rest map onto roadmap tasks already planned.
