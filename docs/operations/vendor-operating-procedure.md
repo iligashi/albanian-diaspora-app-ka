@@ -21,7 +21,7 @@ An Albanian translation is needed before onboarding shops (roadmap §12, Albania
 |---|---|---|---|
 | 1. Create an account and fill in the business profile at `/vendor/profile`: name, phone, home city, cities you deliver to, description. | Shop | Business type is fixed after the first save. Changing it goes through support. | Enforced (`saveVendorProfile`) |
 | 2. Application goes to every admin as a notification. | App | New profiles start as `pending`. Pending shops can't list products or receive orders. | Enforced (`approvedVendor`, `placeGiftOrder`) |
-| 3. Verification call and visit. | Support | Check the checklist in §1.1 before approving. Record the outcome in the approval note. | Policy |
+| 3. Verification call and visit. | Support | Check the checklist in §1.1 before approving. Record the outcome in support's vendor register (outside the app); the Approve button takes no note. | Policy |
 | 4. Approve at `/admin/vendors`. The shop is notified. | Support | Only approved gift shops appear to customers. | Enforced |
 | 5. Add products at `/vendor/catalog`. | Shop | See §2. | Enforced / policy |
 
@@ -36,7 +36,7 @@ Before approving, support confirms:
 - [ ] The shop has read this procedure and agreed to the fee and payout terms in §6.
 - [ ] Payout details have been collected **outside the app**, by support, and stored in the agreed finance location. The app must never hold bank details (roadmap §2.1: support has no unnecessary access to payment credentials).
 
-**Gap:** there's no structured verification record. The checklist result lives in the approval note and support's own records. A verification record with the reviewer's id belongs to roadmap task 10 (authorization audit) or a later admin-security task.
+**Gap:** the app keeps no verification record: approving a shop stores no note and no checklist. Until it does, the checklist result, the date and the reviewer's name go in support's vendor register. An in-app verification record with the reviewer's id belongs to roadmap task 10 (authorization audit) or a later admin-security task.
 
 ---
 
@@ -65,7 +65,7 @@ placed ──accept──▶ accepted ──out for delivery──▶ out_for_de
 
 | Step | Deadline | Rule | Type |
 |---|---|---|---|
-| **Accept or reject** | **12 hours after payment, or 10:00 (Kosovo time) on the delivery day, whichever comes first.** This is the deadline set in [launch scope](../product/launch-scope.md). | Orders not accepted in time go to support's **Needs attention** queue. Support calls the shop, then reassigns or cancels. Nothing is cancelled automatically. | Deadline is policy. **Gap:** the Needs attention flag still uses a flat 24h (`ACCEPT_WITHIN_HOURS`, #10) and must switch to this deadline; no alert to the shop before the deadline, no automatic escalation (roadmap §4.3, task 24) |
+| **Accept or reject** | **12 hours after payment, or 10:00 (Kosovo time) on the delivery day, whichever comes first.** This is the deadline set in [launch scope](../product/launch-scope.md). | Orders not accepted in time go to support's **Needs attention** queue. Support calls the shop. If the shop can't take it, support cancels with a reason and the customer is refunded in full; the customer can then order from another shop. Nothing is cancelled automatically. | Deadline is policy. **Gap:** the Needs attention flag still uses a flat 24h (`ACCEPT_WITHIN_HOURS`, #10) and must switch to this deadline; orders can't be reassigned to another shop; no alert to the shop before the deadline, no automatic escalation (roadmap §4.3, task 24) |
 | **Reject** only if you truly can't deliver. | Same as above | A reason is required and is shown to the customer, who is refunded in full automatically. | Enforced (`requiresReason`, #8) |
 | **Prepare.** | Before the delivery date | The order page shows items, recipient, address, phone, delivery date and the card message. Write the card message exactly as given. | Policy |
 | **Out for delivery** when the gift leaves the shop. | On the delivery date | The customer is notified. | Enforced (transition) |
@@ -76,18 +76,30 @@ placed ──accept──▶ accepted ──out for delivery──▶ out_for_de
 
 ### 3.1 When something goes wrong
 
-The app has no "exception" state yet (roadmap §4.2), so every problem below goes **to support by phone** with the order reference. Support decides and records the decision through a cancel reason or an order note.
+The app has no "exception" state yet (roadmap §4.2), so every problem below goes **to support by phone** with the order reference.
+
+**What support can and can't do in the app today:**
+
+- An order that is *placed* or *accepted* can be cancelled from `/admin/orders`, with a reason, and the customer is refunded in full.
+- An order that is *out for delivery* **can't be cancelled or refunded by support**. Only the shop can move it, and only to *delivered*.
+- There is no way to add a note to an order without changing its status, and no way to move an order to another shop.
+
+So support records every decision that isn't a cancellation (a new date, a second attempt, a substitute, an escalation) in the **support case log outside the app**, under the order reference.
 
 | Situation | What the shop does | What support does |
 |---|---|---|
-| Can't make the item (out of stock, quality) after accepting | Call support **before** the delivery date. Don't substitute without approval. | Ask the customer: agreed substitute, new date, or cancel with a full refund. |
-| Recipient not home | Try the phone number on the order. Wait at least 10 minutes. Don't leave the gift outside unless the recipient asked. Call support. | Contact the customer and agree on a second attempt or a neighbour. |
-| Wrong or unreachable address | Call support from the address. | Contact the customer; reschedule or cancel. |
-| Recipient refuses the gift | Take a photo of the gift (not the person), keep the gift, call support. | Decide refund versus retry with the customer. |
+| Can't make the item (out of stock, quality) after accepting | Call support **before** the delivery date. Don't substitute without approval. | Ask the customer: agreed substitute or new date (record it in the case log), or cancel with a full refund. |
+| Recipient not home | Try the phone number on the order. Wait at least 10 minutes. Don't leave the gift outside unless the recipient asked. Call support. | Contact the customer and agree on a second attempt or a neighbour. Record it in the case log. |
+| Wrong or unreachable address | Call support from the address. | Get the right address from the customer and agree on a second attempt, recorded in the case log. The order is *out for delivery*, so it can't be cancelled in the app; if there's no way to deliver, escalate to the business owner (see the gap below). |
+| Recipient refuses the gift | Take a photo of the gift (not the person), keep the gift, call support. | Agree on a retry with the customer, recorded in the case log. If the customer wants a refund instead, escalate to the business owner (see the gap below). |
 | Gift damaged in transit | Don't deliver it. Call support. | Agree on a replacement or new date. |
 | Late: the delivery date will be missed | Call support as soon as you know. | The order shows in **Needs attention** after the date anyway; update the customer proactively. |
 
-**Gap:** an exception state with a note from the shop, so these don't depend on a phone call (roadmap §4.2 and §4.3; journey doc "Recipient unreachable").
+**Gaps, launch blockers for the pilot:**
+
+- An *exception* state the shop can raise with a note, and that support can resolve by rescheduling, cancelling or refunding, **including after dispatch** (roadmap §4.2 and §4.3; journey doc "Recipient unreachable"). Today a failed delivery after dispatch has no refund path in the app.
+- Internal support notes on an order, separate from customer-visible messages (roadmap §12.3).
+- Reassigning an order to another shop.
 
 ---
 
@@ -121,7 +133,7 @@ Support may suspend a shop, with a reason sent to the shop, for:
 | The shop disappears from customers immediately. | Enforced |
 | The shop can still see its orders but can't accept, dispatch, deliver, reject or add photos. | Enforced (#7) |
 | Every admin is notified with the open order references. They appear under the suspended shop in `/admin/vendors` and in **Needs attention** in `/admin/orders`. | Enforced (#7, #10) |
-| Support calls the shop about each open order. Orders already out for delivery are confirmed with the shop by phone; placed or accepted ones are cancelled with a refund or wait for reinstatement. | Policy |
+| Support calls the shop about each open order. Orders already out for delivery are confirmed with the shop by phone (support can't cancel them in the app); placed or accepted ones are cancelled with a refund or wait for reinstatement. | Policy |
 | Reinstating restores access to the same open orders. | Enforced |
 
 ---
