@@ -31,7 +31,7 @@ The full journey, including every failure path, is in [customer-journeys.md](cus
 | Availability | Shop delivers to the city; lead time of at least 1 day; daily capacity | Partly. There's no capacity limit. |
 | Checkout | One shop and one product per order, with a price and fee breakdown before payment | Yes |
 | Payment | Real provider with a webhook as the only source of truth for *paid* | **No.** The test provider only (R2–R4). |
-| Vendor fulfilment | Accept or reject with a reason, out for delivery, delivered | Yes. A reason is optional and proof is not required. |
+| Vendor fulfilment | Accept or reject with a reason, out for delivery, delivered | Yes. A reason is required (#8) and so is a delivery photo (#9). |
 | Delivery proof | At least one photo before *delivered*, in private storage | Partly. Photos are optional and stored in GridFS. |
 | Notifications | In-app now; transactional email for receipts and status | In-app only |
 | Cancellation and refund | Customer cancels before the shop accepts; support cancels after; refunds are confirmed by the provider | Partly (R6) |
