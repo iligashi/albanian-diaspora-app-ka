@@ -3,8 +3,12 @@ import { Store } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { Rating } from "@/components/shared/rating"
+import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { User, Vendor } from "@/lib/models"
+import { availableActions, giftMachine, type GiftStatus } from "@/lib/domain/workflow"
+import { GiftOrder, User, Vendor } from "@/lib/models"
+import { OPEN_GIFT } from "@/lib/queries"
+import { adminGiftAction } from "../actions"
 import { formatDate, humanize } from "@/lib/utils"
 import { VendorStatusButtons } from "./vendor-status-buttons"
 
@@ -18,6 +22,14 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
   const view = VIEWS.includes(raw as (typeof VIEWS)[number]) ? (raw as (typeof VIEWS)[number]) : "pending"
   const vendors = await Vendor.find({ status: view }).sort({ createdAt: view === "pending" ? 1 : -1 }).lean()
   const owners = new Map((await User.find({ _id: { $in: vendors.map((v) => v.user) } }).select("firstName lastName email").lean()).map((u) => [u._id.toString(), u]))
+  // Suspended shops can't act on their open orders, so support decides on each one here.
+  const openOrders =
+    view === "suspended"
+      ? await GiftOrder.find({ vendor: { $in: vendors.map((v) => v._id) }, status: { $in: OPEN_GIFT } })
+          .sort({ deliveryDate: 1 })
+          .select("vendor reference status deliveryDate recipient.fullName recipient.city")
+          .lean()
+      : []
 
   return (
     <>
@@ -59,6 +71,7 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
                     </>
                   )}
                 </dl>
+                {view === "suspended" && <OpenOrders orders={openOrders.filter((o) => o.vendor.equals(v._id))} />}
                 <div className="mt-auto pt-4">
                   <VendorStatusButtons vendorId={v._id.toString()} status={v.status} />
                 </div>
@@ -68,5 +81,39 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
         </div>
       )}
     </>
+  )
+}
+
+type OpenOrder = { _id: { toString(): string }; reference: string; status: GiftStatus; deliveryDate: Date; recipient: { fullName: string; city: string } }
+
+function OpenOrders({ orders }: { orders: OpenOrder[] }) {
+  if (orders.length === 0) return <p className="mt-4 text-sm text-muted-foreground">No open orders.</p>
+  return (
+    <div className="mt-4 rounded-lg border">
+      <p className="border-b px-4 py-2 text-xs font-medium text-muted-foreground">Open orders needing a decision</p>
+      <ul className="divide-y">
+        {orders.map((o) => {
+          const actions = availableActions(giftMachine, o.status, "admin")
+          return (
+            <li key={o._id.toString()} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+              <div>
+                <p className="font-mono text-xs">{o.reference}</p>
+                <p className="text-xs text-muted-foreground">
+                  {o.recipient.fullName} · {o.recipient.city} · {formatDate(o.deliveryDate)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <StatusBadge status={o.status} />
+                {actions.length > 0 ? (
+                  <TransitionButtons actions={actions} run={adminGiftAction.bind(null, o._id.toString())} withNote />
+                ) : (
+                  <span className="text-xs text-muted-foreground">On its way: confirm delivery with the shop</span>
+                )}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
   )
 }

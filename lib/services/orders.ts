@@ -285,8 +285,12 @@ export async function assertOrderAccess(user: { id: string; role: Actor }, order
   if (user.role === "admin") return
   if (user.role === "customer" && order.customer.equals(oid(user.id))) return
   if (user.role === "vendor") {
-    const vendor = await Vendor.findOne({ user: user.id }).select("_id").lean()
-    if (vendor && order.vendor.equals(vendor._id)) return
+    const vendor = await Vendor.findOne({ user: user.id }).select("_id status").lean()
+    if (vendor && order.vendor.equals(vendor._id)) {
+      // A suspended shop keeps read access to its history but can't act on orders; support takes them over.
+      if (vendor.status !== "approved") throw new AppError("Your business is suspended, so you can't update orders. Contact support.")
+      return
+    }
   }
   // Same message as "not found" so ids can't be probed.
   throw new AppError("Not found.")
