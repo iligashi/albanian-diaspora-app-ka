@@ -7,6 +7,14 @@ const schema = z.object({
   SESSION_SECRET: z.string().min(32, "SESSION_SECRET must be at least 32 characters"),
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   PAYMENT_PROVIDER: z.enum(["test"]).default("test"),
+  /**
+   * Lets a production build use the test provider, for demo deployments only. Without it,
+   * card payments are refused in production so no order is accepted without payment.
+   */
+  ALLOW_TEST_PAYMENTS: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -44,4 +52,9 @@ export function env(): Env {
   }
   cached = parsed.data
   return cached
+}
+
+/** For tests that change the environment: the next env() call reads it again. */
+export function resetEnvForTests() {
+  cached = null
 }

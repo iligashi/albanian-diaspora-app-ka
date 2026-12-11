@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react"
 import { Field, FormError, SubmitButton, selectClass } from "@/components/shared/form"
 import { PaymentOptions } from "@/components/shared/payment-options"
-import { PriceBreakdown, TestModeNote } from "@/components/shared/primitives"
+import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { VoiceRecorder } from "@/components/shared/voice-recorder"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -106,7 +106,7 @@ export function GiftOrderForm({
           total={formatMoney(subtotal + fee)}
         />
         <PaymentOptions checkout={checkout} totalCents={subtotal + fee} kind="gift" values={v} errors={e} />
-        <TestModeNote />
+        <PaymentModeNote mode={checkout.cardPayments} />
         <SubmitButton className="w-full" disabled={eligible.length === 0} pendingText="Placing order…">
           Pay {formatMoney(subtotal + fee)}
         </SubmitButton>

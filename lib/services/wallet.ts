@@ -4,7 +4,7 @@ import { Types } from "mongoose"
 import { formatMoney } from "../money"
 import { User, Wallet, WalletEntry, WalletInvite, type SubjectKind, type WalletDoc, type WalletEntryType } from "../models"
 import { paymentProvider } from "../payments"
-import { AppError, notify } from "./core"
+import { AppError, assertCanPay, notify } from "./core"
 
 /**
  * Wallets let relatives abroad pool money for the family back home. A wallet is
@@ -102,6 +102,7 @@ async function entry(walletId: Types.ObjectId, userId: Types.ObjectId, type: Wal
 
 /** Adds money to a wallet by charging the member's card. */
 export async function topUp(userId: string, walletId: string, amountCents: number) {
+  assertCanPay()
   const wallet = await memberWallet(userId, walletId)
   const result = await paymentProvider().charge({
     amountCents,

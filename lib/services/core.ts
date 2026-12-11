@@ -2,7 +2,8 @@ import "server-only"
 import type { Model, Types } from "mongoose"
 import { assertTransition, type Actor } from "../domain/workflow"
 import { Notification, Transaction, type SubjectKind } from "../models"
-import { paymentProvider } from "../payments"
+import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
+import { cardPayments, paymentProvider } from "../payments"
 
 /** An error whose message is safe to show to the user. */
 export class AppError extends Error {
@@ -25,6 +26,14 @@ export function parsePaymentSource(value: string | undefined): PaymentSource {
   if (!value || value === "card") return { type: "card" }
   if (!/^[a-f\d]{24}$/i.test(value)) throw new AppError("Choose how you want to pay.")
   return { type: "wallet", walletId: value }
+}
+
+/**
+ * Refuses before anything is created when the card can't be charged, so no order is
+ * left behind in a failed state. The provider refuses too, as a second line.
+ */
+export function assertCanPay(source: PaymentSource = { type: "card" }) {
+  if (source.type === "card" && cardPayments() === "unavailable") throw new AppError(CARD_PAYMENTS_UNAVAILABLE)
 }
 
 /** Charges the customer and records the attempt in the ledger, whatever the outcome. */

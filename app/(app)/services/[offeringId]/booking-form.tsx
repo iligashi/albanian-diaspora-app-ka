@@ -3,7 +3,7 @@
 import { useActionState } from "react"
 import { Field, FormError, SubmitButton, selectClass } from "@/components/shared/form"
 import { PaymentOptions } from "@/components/shared/payment-options"
-import { PriceBreakdown, TestModeNote } from "@/components/shared/primitives"
+import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { TIME_SLOTS } from "@/lib/domain/catalog"
@@ -91,7 +91,7 @@ export function BookingForm({
           total={formatMoney(offering.priceCents + fee)}
         />
         <PaymentOptions checkout={checkout} totalCents={offering.priceCents + fee} kind="booking" values={v} errors={e} />
-        <TestModeNote />
+        <PaymentModeNote mode={checkout.cardPayments} />
         <SubmitButton className="w-full" disabled={eligible.length === 0} pendingText="Booking…">
           Book and pay {formatMoney(offering.priceCents + fee)}
         </SubmitButton>

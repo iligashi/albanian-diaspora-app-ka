@@ -122,6 +122,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `SESSION_SECRET` | yes | At least 32 characters; signs session cookies |
 | `NEXT_PUBLIC_APP_URL` | no | Public URL used for absolute links (default `http://localhost:3000`) |
 | `PAYMENT_PROVIDER` | no | `test` is the only provider today: approves instantly, moves no money |
+| `ALLOW_TEST_PAYMENTS` | no | `true` lets a production build use the test provider, for demo deployments only. Without it, production refuses card payments. |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
 | `FEATURES` | no | Capabilities beyond gift delivery: comma-separated `bills`, `bookings`, `plans`, `wallets`, `voice_notes`, or `all`. Empty (the default) is the gift-only launch pilot; see [launch scope](docs/product/launch-scope.md). Unknown names stop the app. |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | for `npm run seed` | First admin account |
@@ -221,7 +222,7 @@ Plans are placed ahead of their date (bills on the day, gifts 3 days and service
 
 ### Payments
 
-[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. Adding Stripe means one more provider plus a webhook; order code doesn't change.
+[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. In production it is refused, so checkout says card payments aren't available and no order is created, unless a demo deployment sets `ALLOW_TEST_PAYMENTS=true`. Adding Stripe means one more provider plus a webhook; order code doesn't change.
 
 ## Testing
 
@@ -256,7 +257,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
 
-Known gaps (no admin MFA, no session revocation, the test payment provider not yet blocked in production, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md).
+Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md).
 
 Found a vulnerability? Please email the maintainer rather than opening a public issue.
 

@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react"
 import { Field, FormError, SubmitButton, selectClass } from "@/components/shared/form"
 import { PaymentOptions } from "@/components/shared/payment-options"
-import { PriceBreakdown, TestModeNote } from "@/components/shared/primitives"
+import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { Input } from "@/components/ui/input"
 import { BILL_CATEGORIES, BILL_PROVIDERS, getBillProvider } from "@/lib/domain/catalog"
 import { formatMoney, parseMoneyToCents, serviceFeeCents } from "@/lib/money"
@@ -86,7 +86,7 @@ export function BillForm({ recipients, checkout }: { recipients: RecipientOption
           total={cents ? formatMoney(cents + fee) : "—"}
         />
         <PaymentOptions checkout={checkout} totalCents={cents ? cents + fee : null} kind="bill" values={v} errors={e} />
-        <TestModeNote />
+        <PaymentModeNote mode={checkout.cardPayments} />
         <SubmitButton className="w-full" pendingText="Processing payment…">
           Pay {cents ? formatMoney(cents + fee) : ""}
         </SubmitButton>
