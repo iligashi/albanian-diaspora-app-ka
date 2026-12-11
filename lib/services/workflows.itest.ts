@@ -111,7 +111,15 @@ describe("bills", () => {
 
 describe("card payments in production", () => {
   const vars = process.env as Record<string, string | undefined>
-  const saved = { NODE_ENV: vars.NODE_ENV, ALLOW_TEST_PAYMENTS: vars.ALLOW_TEST_PAYMENTS }
+  // MONGODB_URI is only read by env() here (the tests connect directly), but production refuses "memory".
+  const saved = { NODE_ENV: vars.NODE_ENV, ALLOW_TEST_PAYMENTS: vars.ALLOW_TEST_PAYMENTS, MONGODB_URI: vars.MONGODB_URI }
+  function asProduction(allowTestPayments: boolean) {
+    vars.NODE_ENV = "production"
+    vars.MONGODB_URI = "mongodb://unused"
+    if (allowTestPayments) vars.ALLOW_TEST_PAYMENTS = "true"
+    else delete vars.ALLOW_TEST_PAYMENTS
+    resetEnvForTests()
+  }
   after(() => {
     Object.assign(vars, saved)
     for (const [key, value] of Object.entries(saved)) if (value === undefined) delete vars[key]
@@ -124,9 +132,7 @@ describe("card payments in production", () => {
   }
 
   it("refuses the test provider before creating anything", async () => {
-    vars.NODE_ENV = "production"
-    delete vars.ALLOW_TEST_PAYMENTS
-    resetEnvForTests()
+    asProduction(false)
     const [ordersBefore, chargesBefore] = await Promise.all([GiftOrder.countDocuments(), Transaction.countDocuments()])
     await assert.rejects(tryGiftOrder(), (e: Error) => e instanceof AppError && /aren't available yet/.test(e.message))
     assert.equal(await GiftOrder.countDocuments(), ordersBefore)
@@ -134,9 +140,7 @@ describe("card payments in production", () => {
   })
 
   it("takes test payments in production only when a demo deployment opts in", async () => {
-    vars.NODE_ENV = "production"
-    vars.ALLOW_TEST_PAYMENTS = "true"
-    resetEnvForTests()
+    asProduction(true)
     assert.equal((await tryGiftOrder()).status, "placed")
   })
 })
