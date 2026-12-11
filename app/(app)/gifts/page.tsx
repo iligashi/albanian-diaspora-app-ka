@@ -21,7 +21,8 @@ export default async function GiftsPage({ searchParams }: { searchParams: Promis
   const sp = await searchParams
   const category = GIFT_CATEGORIES.includes(sp.category as GiftCategory) ? (sp.category as GiftCategory) : undefined
   const familyCities = [...new Set((await Recipient.find({ owner: user.id }).select("city").lean()).map((r) => r.city))]
-  const city = sp.city && familyCities.includes(sp.city as (typeof familyCities)[number]) ? sp.city : undefined
+  // Only a city the family actually lives in; anything else from the URL is ignored.
+  const city = familyCities.find((c) => c === sp.city)
   const products = await browseProducts({ category, city })
 
   return (

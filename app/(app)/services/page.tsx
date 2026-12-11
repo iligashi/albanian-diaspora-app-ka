@@ -19,7 +19,8 @@ export default async function ServicesPage({ searchParams }: { searchParams: Pro
   const sp = await searchParams
   const category = SERVICE_CATEGORIES.includes(sp.category as ServiceCategory) ? (sp.category as ServiceCategory) : undefined
   const familyCities = [...new Set((await Recipient.find({ owner: user.id }).select("city").lean()).map((r) => r.city))]
-  const city = sp.city && familyCities.includes(sp.city as (typeof familyCities)[number]) ? sp.city : undefined
+  // Only a city the family actually lives in; anything else from the URL is ignored.
+  const city = familyCities.find((c) => c === sp.city)
   const offerings = await browseOfferings({ category, city })
 
   return (
