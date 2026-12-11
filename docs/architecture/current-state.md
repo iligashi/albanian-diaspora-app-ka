@@ -1,0 +1,252 @@
+# Current state of the system
+
+> Baseline for roadmap task 1. Written from the code on `main` at `67a468f` (v1.2.0).
+> Everything here was read from the repository. Anything about the live deployment is
+> marked **Not verified**: it has to be checked against the real environment, not inferred
+> from code.
+
+Related documents:
+
+- [Route map](route-map.md): every route, server action and handler, mapped to its use case and target module.
+- [Data ownership](data-ownership.md): every collection, its owner, who writes to it, and its indexes.
+
+## 1. Summary
+
+DiasporaConnect is a single Next.js 15 (App Router) application backed by MongoDB through
+Mongoose. It has three roles (customer, vendor, admin) and three order types:
+
+- bill payments
+- gift orders
+- service bookings
+
+On top of those it has recurring plans, shared family wallets with referral credit, and
+delivery-proof media.
+
+The code is already in a fairly good place on some roadmap principles:
+
+- Money is integer cents.
+- Orders snapshot the recipient and line items.
+- Order lifecycles are explicit state machines with compare-and-set transitions.
+- Wallet debits are guarded atomically.
+- Plans are claimed atomically.
+- Media is served only to the parties on the order.
+
+Its main gaps against the roadmap:
+
+- There is no real payment integration.
+- Order creation and charging are not idempotent.
+- Booking slots, wallet top-ups and refunds have no database-enforced invariants.
+- Side effects run inline instead of through an outbox.
+- Authorization is role checks plus per-query scoping, not a policy layer.
+
+## 2. Runtime and stack
+
+| Concern | Today |
+|---|---|
+| Framework | Next.js 15.5 App Router, React 19, Server Components and Server Actions |
+| Language | TypeScript strict |
+| Database | MongoDB through Mongoose 8. `MONGODB_URI=memory` starts mongodb-memory-server with seed data (refused when `NODE_ENV=production`). |
+| Validation | zod schemas in `lib/validation.ts`, applied by `parseForm` in every server action |
+| Auth | Custom: bcrypt (12 rounds) plus an HS256 JWT in the `dc_session` cookie (httpOnly, `SameSite=Lax`, secure in production, 7 days) |
+| Payments | `lib/payments.ts` interface with one implementation, `test`, which approves everything |
+| Files | MongoDB GridFS bucket `media` |
+| Jobs | `GET /api/cron/daily` (bearer `CRON_SECRET`) runs due plans and birthday reminders. An external scheduler must call it. |
+| Rate limiting | In-memory fixed window, per process |
+| Observability | `console.*` only; `/api/health` pings the DB |
+| CI | GitHub Actions: lint, typecheck, unit tests, integration tests (memory DB), build |
+| Tests | 22 unit tests (`*.test.ts`) and 25 integration tests (`*.itest.ts`). There are no E2E tests. |
+
+## 3. Code structure today
+
+```text
+app/                    routes, layouts, pages, server actions (per area)
+  (auth)/               login, register and their actions
+  (app)/                signed-in area; customer, vendor, admin pages and actions
+  api/cron/daily        scheduled job entry point
+  api/health            liveness / DB ping
+  media/[id]            authorised media streaming
+  signout               clears a stale session cookie
+lib/
+  domain/               pure rules: workflow state machines, plans, catalog constants, occasions
+  services/             use cases plus persistence: orders, wallet, plans, media, vendor, admin, reminders, core
+  models.ts             all Mongoose schemas in one file
+  queries.ts, vendor-queries.ts, catalog-queries.ts, report.ts   read models for pages
+  auth/                 session, token, password, redirect
+  payments.ts, money.ts, env.ts, db.ts, actions.ts, rate-limit.ts, validation.ts
+middleware.ts           coarse role gate per URL prefix
+```
+
+`lib/domain` is already free of Next and Mongoose imports. `lib/services` mixes application
+logic with persistence and imports models from other areas directly. No module boundaries
+are enforced.
+
+## 4. Authentication and sessions
+
+- **Login** (`app/(auth)/actions.ts`):
+  - Rate limited at 8 attempts per 15 minutes per IP and email.
+  - Unknown emails are checked against a dummy hash, so timing doesn't reveal which emails exist.
+  - `next` is validated by `safeRedirectPath`.
+- **Session:**
+  - A signed JWT holding `sub`, `role` and `name`.
+  - `getCurrentUser` re-reads the user from the DB on every request, so a disabled account loses access at once.
+  - `requireUser(...roles)` uses the role from the DB, not the role in the token.
+- **Middleware** gates URL prefixes by the role in the token. This is only a first line of defence; every page and action calls `requireUser` again.
+- **Not present yet:**
+  - email verification
+  - password reset
+  - MFA, including for admins
+  - session revocation: changing the password doesn't end other sessions, and a stolen token stays valid for up to 7 days unless the account is disabled
+  - suspicious-login monitoring
+- **CSRF:** Server Actions rely on Next's built-in Origin check. Cron uses a bearer secret with a constant-time compare.
+
+## 5. Authorization
+
+There are two mechanisms:
+
+1. **Role gate:** `requireUser("customer" | "vendor" | "admin")` at the top of each page and action.
+2. **Resource scoping in queries.** Each list and detail query filters on the current user:
+   - customer queries filter by `customer: user.id` or `owner: user.id`;
+   - vendor queries resolve the vendor from `user` and filter by `vendor: vendor._id`;
+   - wallets go through `memberWallet()`;
+   - order mutations go through `assertOrderAccess()`.
+
+   A missing resource and a forbidden one return the same response, so ids can't be probed.
+
+Gaps:
+
+- There is no capability or policy layer. The rules are spread across pages and services, and there are no dedicated tests for cross-account access (horizontal escalation).
+- `assertOrderAccess` for vendors doesn't check `vendor.status`. **A suspended vendor can still accept, fulfil and add proof to their existing orders.** New writes to their catalogue are blocked.
+- Admin is a single all-powerful role. It has no MFA, no step-up for refunds, no reason codes beyond a free-text refund note, and no audit log of admin reads.
+
+## 6. Domain workflows
+
+### 6.1 Order state machines (`lib/domain/workflow.ts`)
+
+| Machine | States | Terminal states | Transitions that refund |
+|---|---|---|---|
+| Bill | awaiting_payment → paid / payment_failed → settled / refunded | settled, refunded | paid → refunded (admin) |
+| Gift | awaiting_payment → placed / payment_failed → accepted → out_for_delivery → delivered; placed → rejected / cancelled; accepted → cancelled (admin) | delivered, rejected, cancelled | rejected, cancelled |
+| Booking | awaiting_payment → requested / payment_failed → confirmed → in_progress → completed; requested → declined / cancelled; confirmed → cancelled | completed, declined, cancelled | declined, cancelled |
+
+- `transition()` in `lib/services/core.ts` checks the rule, then runs `findOneAndUpdate({_id, status: expected})`. That compare-and-set means concurrent transitions can't both win.
+- Each transition appends `{status, actor role, note, at}` to an embedded `events` array.
+- **Gaps:**
+  - The event records the actor's *role*, not the user id.
+  - Events have no correlation id.
+  - Payment state and fulfilment state share one `status` field.
+  - Delivery doesn't require proof.
+
+### 6.2 Order placement (`lib/services/orders.ts`)
+
+Bills, gifts and bookings all follow the same sequence:
+
+1. Validate ownership of the recipient and that the product or offering is active and the vendor approved.
+2. `create` the order in `awaiting_payment`, with recipient and item snapshots and the fee from `serviceFeeCents`.
+3. Charge synchronously with `charge()`, using the card provider or a wallet debit, and write a `Transaction`.
+4. Transition to `placed`, `requested` or `paid`, or to `payment_failed`.
+5. Notify the vendor or the admins inline.
+
+### 6.3 Refunds
+
+- `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Either way it records a `Transaction`.
+- It is called **after** the status transition has committed.
+
+### 6.4 Recurring plans (`lib/services/plans.ts`)
+
+- `runDuePlans` claims one due plan at a time with an atomic update that also advances `nextOccurrence` and `nextRunAt`. Overlapping runners therefore can't place the same occurrence twice. This is tested.
+- A plan auto-pauses after 3 consecutive failures.
+- Resuming a plan skips occurrences that were missed.
+
+### 6.5 Wallets and referrals (`lib/services/wallet.ts`)
+
+- **Wallet types:**
+  - Every user has a personal wallet, which holds referral credit.
+  - A user can create up to 5 shared family wallets, each with up to 12 members, joined by email invite.
+- **Balance:** a mutable `balanceCents` field.
+  - Debits use `findOneAndUpdate({ balanceCents: {$gte: amount}, members.user }, {$inc: -amount})`, so a wallet can't be overspent concurrently.
+  - Each movement also writes a `WalletEntry` row, in a **separate** write.
+- **Referrals:** after a referred user's first successful charge, both users get €5. A `referralRewardedAt` compare-and-set makes sure this happens only once.
+
+### 6.6 Media (`lib/services/media.ts`, `app/media/[id]`)
+
+- Uploads are typed by magic bytes. The size limit is 6 MB for photos and 3 MB for voice notes.
+- Files go into GridFS with a `Media` metadata document.
+- Files are streamed only to the order's customer, its vendor and admins.
+- Responses use `Cache-Control: private` and a sandboxing CSP.
+- Missing: re-encoding, EXIF/GPS stripping, malware scanning, signed short-lived URLs, and an access audit.
+
+## 7. Verified risks (roadmap §1.3)
+
+Each risk below was confirmed by reading the code. Severity is for a launch with real money.
+
+| # | Risk | Evidence | Severity | Roadmap task |
+|---|---|---|---|---|
+| R1 | **Booking double-allocation.** Two requests for the same vendor, date and slot can both pass `Booking.exists(...)` and both `create`. No unique index or reservation document prevents it. | `requestBooking` in `lib/services/orders.ts` | High (before bookings launch) | 18 |
+| R2 | **Non-idempotent order placement.** A double submit or retried request creates two orders and charges twice. There is no idempotency key on order or charge creation. | `payBill` / `placeGiftOrder` / `requestBooking`; `charge()` | Critical | 20, 21 |
+| R3 | **Charge and order status can diverge.** The order is created, then charged, then transitioned in separate writes. A crash after a successful charge leaves the order in `awaiting_payment`, with a succeeded `Transaction` and no recovery job. | `lib/services/orders.ts`, `lib/services/core.ts` | Critical | 20, 23, 24 |
+| R4 | **Payment is simulated, and nothing stops it running in production.** `PAYMENT_PROVIDER` only accepts `"test"` and defaults to it. `env()` doesn't refuse the test provider when `NODE_ENV=production`. | `lib/env.ts`, `lib/payments.ts` | Critical | 7, 8, 20, 22 |
+| R5 | **Wallet top-up is not atomic.** It does a card charge, then a balance `$inc`, then a `WalletEntry` insert. A failure between steps loses money or ledger history, there is no idempotency key, and the balance is a mutable field, not a projection of the ledger. Holding stored value may also be regulated. | `topUp`, `creditWallet` in `lib/services/wallet.ts` | Critical (if real money) | 19, ADR |
+| R6 | **A refund can fail after the order is already terminal.** The order is moved to `cancelled`/`rejected`/`refunded` first, then `refund()` runs. If the provider fails, the order stays terminal and unrefunded. The only signals are a failed `Transaction` and an error shown to the user; no case or retry is created. `refund()` itself is read-then-write, so two concurrent calls for the same subject could both refund. In practice the compare-and-set transition makes this unlikely. | `updateGiftOrder`, `updateBooking`, `refundBill`, `refund()` | High | 25 |
+| R7 | **Plan runs are at-most-once.** The claim advances the plan before the order is placed. A crash in between silently skips that occurrence. No deterministic occurrence id ties a plan run to its order. Duplicates are prevented (good), but skipped occurrences are not detected. | `runDuePlans` | Medium | 24 |
+| R8 | **Suspended vendors keep access to their open orders.** | `assertOrderAccess` | Medium | 10, 11 |
+| R9 | **Side effects run inline.** Notifications and refunds run inside the request after the state change. A failure surfaces as an error to the user even though the state did change, and nothing retries it. | `notify()` call sites | Medium | 23, 24 |
+| R10 | **No admin MFA, step-up or audit trail** for refunds, settlements and vendor or user status changes. | `app/(app)/admin/actions.ts` | High (before launch) | 9, 10 |
+| R11 | **Indexes are built by Mongoose `autoIndex` at startup.** There is no migration framework. | `lib/models.ts` | Medium | Phase 1 |
+| R12 | **Rate limiting is per process,** so it's ineffective with more than one instance. | `lib/rate-limit.ts` | Medium | Phase 4 |
+| R13 | **Vendor earnings are computed from mutable order totals,** filtered by `updatedAt`. There is no payable or settlement ledger. | `lib/vendor-queries.ts` | High (before payouts) | §5.6 |
+
+Things that are already in place and should be kept:
+
+- integer-cent money with a centralised fee
+- recipient and line-item snapshots
+- compare-and-set status transitions
+- guarded wallet debits
+- atomic plan claims
+- one-time referral reward
+- the "not found" response for forbidden ids
+- DB re-check of the user on every request
+- the open-redirect guard
+- magic-byte upload checks
+- private media responses
+- security headers and CSP
+- the CI pipeline
+
+## 8. Scope against the launch slice
+
+The roadmap's first launch is **gift delivery only**. Today the app also ships these, all reachable in the UI:
+
+- bill payment, where the platform collects money and an operator pays the utility by hand
+- service bookings
+- recurring plans
+- shared family wallets and referral credit, which are stored value
+
+The roadmap explicitly defers stored-value wallets. Bill payment needs a partner that settles
+directly with the utilities. Choosing what to hide behind feature flags for the pilot is a
+product decision, recorded in `docs/product/launch-scope.md` (task 4).
+
+## 9. Production environment: Not verified
+
+None of the following can be confirmed from the repository. Each item needs to be checked
+in the real environment and recorded here:
+
+- [ ] Hosting platform, region and environments. The repo's About link points to a Vercel deployment.
+- [ ] MongoDB provider, tier, region, replica set (needed for multi-document transactions), and backup/PITR settings.
+- [ ] Whether the live indexes match `lib/models.ts`.
+- [ ] Secrets storage and rotation (`SESSION_SECRET`, `CRON_SECRET`).
+- [ ] Whether a scheduler calls `/api/cron/daily`, how often, and with what alerting.
+- [ ] Which `PAYMENT_PROVIDER` is configured. Today only `test` exists.
+- [ ] Log retention, error tracking and uptime monitoring.
+- [ ] Whether a restore from backup has ever been tested.
+
+## 10. Baseline scorecard (roadmap §1.2)
+
+| Area | Baseline today |
+|---|---|
+| Reliability | No production metrics are collected. Failed plan runs are visible only through `Plan.lastResult` and customer notifications. |
+| Performance | Not measured. No tracing. |
+| Payments | Test provider only. No reconciliation. No duplicate-event handling, because there are no webhooks. |
+| Fulfilment | Order events carry timestamps, so vendor acceptance time could be derived. This isn't reported yet. |
+| Support | No support-case model. Admins act directly on bills, vendors and users. |
+| Security | CI has lint and typecheck but no secret scanning or dependency audit. No authz test suite. |
+| Delivery | CI on every PR. Releases v1.0.0 to v1.2.0 are tagged. No deployment metrics. |
+| Quality | 22 unit and 25 integration tests cover the state machines, money, wallets, plans, media access and referrals. No E2E tests. |

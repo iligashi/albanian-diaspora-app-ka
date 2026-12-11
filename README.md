@@ -139,6 +139,8 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 
 ## Architecture
 
+Detailed baseline: [current state](docs/architecture/current-state.md), [route map](docs/architecture/route-map.md) and [data ownership](docs/architecture/data-ownership.md).
+
 ```mermaid
 flowchart LR
   subgraph Browser
