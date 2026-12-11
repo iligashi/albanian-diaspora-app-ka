@@ -10,6 +10,7 @@ import {
 } from "./domain/catalog"
 import { parseMoneyToCents } from "./money"
 import { PLAN_INTERVALS } from "./domain/plans"
+import { MAX_GIFT_QUANTITY } from "./domain/pricing"
 
 /** Input schemas shared by server actions. Form values arrive as strings. */
 
@@ -116,7 +117,7 @@ export const billSchema = z.object({
 
 export const giftOrderSchema = z.object({
   productId: objectId,
-  quantity: z.coerce.number().int().min(1).max(20),
+  quantity: z.coerce.number().int().min(1).max(MAX_GIFT_QUANTITY),
   recipientId: objectId,
   deliveryDate: futureDate("Delivery date", 1),
   message: optional(500),

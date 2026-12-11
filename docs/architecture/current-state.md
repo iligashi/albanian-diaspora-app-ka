@@ -141,7 +141,7 @@ Gaps:
 Bills, gifts and bookings all follow the same sequence:
 
 1. Validate ownership of the recipient and that the product or offering is active and the vendor approved.
-2. `create` the order in `awaiting_payment`, with recipient and item snapshots and the fee from `serviceFeeCents`.
+2. `create` the order in `awaiting_payment`, with recipient and item snapshots and the subtotal, fee, total and fee rule from the quote in `lib/domain/pricing.ts` (the same function the checkout form uses).
 3. Charge synchronously with `charge()`, using the card provider or a wallet debit, and write a `Transaction`.
 4. Transition to `placed`, `requested` or `paid`, or to `payment_failed`.
 5. Notify the vendor or the admins inline.

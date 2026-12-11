@@ -17,6 +17,20 @@ import { BILL_STATUSES, BOOKING_STATUSES, GIFT_STATUSES } from "./domain/workflo
  * stores the `currency` they are in (see lib/domain/money.ts). Orders keep a snapshot
  * of the recipient and line items so history stays correct if those are edited later.
  */
+/**
+ * The fee rule an order was priced with (lib/domain/pricing.ts), so a later change to
+ * the fee never changes how an old order's fee is explained. Absent on orders placed
+ * before it was recorded.
+ */
+const feeRuleSchema = new Schema(
+  {
+    version: { type: String, required: true },
+    basisPoints: { type: Number, required: true },
+    minimumCents: { type: Number, required: true },
+    maximumCents: { type: Number, required: true },
+  },
+  { _id: false },
+)
 const currencyField = { type: String, enum: CURRENCY_CODES, default: DEFAULT_CURRENCY, required: true } as const
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -170,6 +184,7 @@ const billSchema = new Schema(
     amountCents: { type: Number, required: true, min: 1 },
     currency: currencyField,
     feeCents: { type: Number, required: true, min: 0 },
+    feeRule: feeRuleSchema,
     totalCents: { type: Number, required: true, min: 1 },
     status: { type: String, enum: BILL_STATUSES, required: true, index: true },
     settlementReference: String,
@@ -200,6 +215,7 @@ const giftOrderSchema = new Schema(
     subtotalCents: { type: Number, required: true },
     currency: currencyField,
     feeCents: { type: Number, required: true },
+    feeRule: feeRuleSchema,
     totalCents: { type: Number, required: true },
     message: { type: String, trim: true, maxlength: 500 },
     deliveryDate: { type: Date, required: true },
@@ -229,6 +245,7 @@ const bookingSchema = new Schema(
     priceCents: { type: Number, required: true },
     currency: currencyField,
     feeCents: { type: Number, required: true },
+    feeRule: feeRuleSchema,
     totalCents: { type: Number, required: true },
     status: { type: String, enum: BOOKING_STATUSES, required: true, index: true },
     proofPhotos: [{ type: Schema.Types.ObjectId, ref: "Media" }],

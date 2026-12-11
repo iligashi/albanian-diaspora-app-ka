@@ -6,7 +6,8 @@ import { PaymentOptions } from "@/components/shared/payment-options"
 import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { Input } from "@/components/ui/input"
 import { BILL_CATEGORIES, BILL_PROVIDERS, getBillProvider } from "@/lib/domain/catalog"
-import { formatMoney, parseMoneyToCents, serviceFeeCents } from "@/lib/money"
+import { format, parse } from "@/lib/domain/money"
+import { quoteBill } from "@/lib/domain/pricing"
 import { humanize } from "@/lib/utils"
 import type { RecipientOption } from "@/lib/recipient-options"
 import type { CheckoutOptions } from "@/lib/checkout-options"
@@ -19,8 +20,9 @@ export function BillForm({ recipients, checkout }: { recipients: RecipientOption
   const [provider, setProvider] = useState(v.provider ?? "")
   const [amount, setAmount] = useState(v.amount ?? "")
 
-  const cents = parseMoneyToCents(amount)
-  const fee = cents ? serviceFeeCents(cents) : 0
+  // The same quote the server charges (lib/domain/pricing.ts); bills are in euros.
+  const parsed = parse(amount, "EUR")
+  const price = parsed && parsed.amount > 0 ? quoteBill(parsed) : null
   const accountLabel = getBillProvider(provider)?.accountLabel ?? "Account number"
 
   return (
@@ -80,15 +82,15 @@ export function BillForm({ recipients, checkout }: { recipients: RecipientOption
         <h2 className="text-sm font-semibold">Summary</h2>
         <PriceBreakdown
           lines={[
-            ["Bill amount", cents ? formatMoney(cents) : "—"],
-            ["Service fee", cents ? formatMoney(fee) : "—"],
+            ["Bill amount", price ? format(price.subtotal) : "—"],
+            ["Service fee", price ? format(price.fee) : "—"],
           ]}
-          total={cents ? formatMoney(cents + fee) : "—"}
+          total={price ? format(price.total) : "—"}
         />
-        <PaymentOptions checkout={checkout} totalCents={cents ? cents + fee : null} kind="bill" values={v} errors={e} />
+        <PaymentOptions checkout={checkout} totalCents={price?.total.amount ?? null} kind="bill" values={v} errors={e} />
         <PaymentModeNote mode={checkout.cardPayments} />
         <SubmitButton className="w-full" pendingText="Processing payment…">
-          Pay {cents ? formatMoney(cents + fee) : ""}
+          Pay {price ? format(price.total) : ""}
         </SubmitButton>
         <p className="text-xs text-muted-foreground">If we can&apos;t pay the provider, you&apos;re refunded in full.</p>
       </aside>

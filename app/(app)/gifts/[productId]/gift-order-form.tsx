@@ -7,7 +7,8 @@ import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { VoiceRecorder } from "@/components/shared/voice-recorder"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { formatMoney, serviceFeeCents } from "@/lib/money"
+import { format, money, type Currency } from "@/lib/domain/money"
+import { MAX_GIFT_QUANTITY, previewQuantity, quoteGift } from "@/lib/domain/pricing"
 import type { RecipientOption } from "@/lib/recipient-options"
 import type { CheckoutOptions } from "@/lib/checkout-options"
 import { placeGiftOrderAction } from "../../customer-actions"
@@ -27,7 +28,7 @@ export function GiftOrderForm({
   allowVoiceNote,
   preselect,
 }: {
-  product: { id: string; name: string; priceCents: number }
+  product: { id: string; name: string; priceCents: number; currency: Currency }
   recipients: RecipientOption[]
   servedCities: string[]
   vendorName: string
@@ -42,8 +43,9 @@ export function GiftOrderForm({
   const [quantity, setQuantity] = useState(Number(v.quantity ?? 1))
   const [message, setMessage] = useState(v.message ?? "")
 
-  const subtotal = product.priceCents * (quantity || 1)
-  const fee = serviceFeeCents(subtotal)
+  // The same quote the server charges (lib/domain/pricing.ts).
+  const shownQuantity = previewQuantity(quantity)
+  const price = quoteGift({ name: product.name, unitPrice: money(product.priceCents, product.currency) }, shownQuantity)
 
   return (
     <form action={action} className="grid gap-6 lg:grid-cols-[1fr_320px]" noValidate>
@@ -77,7 +79,7 @@ export function GiftOrderForm({
               name="quantity"
               type="number"
               min={1}
-              max={20}
+              max={MAX_GIFT_QUANTITY}
               value={quantity}
               onChange={(ev) => setQuantity(Math.max(1, Math.min(20, Number(ev.target.value) || 1)))}
             />
@@ -100,15 +102,15 @@ export function GiftOrderForm({
         <h2 className="text-sm font-semibold">Summary</h2>
         <PriceBreakdown
           lines={[
-            [`${product.name} × ${quantity}`, formatMoney(subtotal)],
-            ["Service fee", formatMoney(fee)],
+            [`${product.name} × ${shownQuantity}`, format(price.subtotal)],
+            ["Service fee", format(price.fee)],
           ]}
-          total={formatMoney(subtotal + fee)}
+          total={format(price.total)}
         />
-        <PaymentOptions checkout={checkout} totalCents={subtotal + fee} kind="gift" values={v} errors={e} />
+        <PaymentOptions checkout={checkout} totalCents={price.total.amount} kind="gift" values={v} errors={e} />
         <PaymentModeNote mode={checkout.cardPayments} />
         <SubmitButton className="w-full" disabled={eligible.length === 0} pendingText="Placing order…">
-          Pay {formatMoney(subtotal + fee)}
+          Pay {format(price.total)}
         </SubmitButton>
         <p className="text-xs text-muted-foreground">You can cancel for a full refund until the shop accepts the order.</p>
       </aside>

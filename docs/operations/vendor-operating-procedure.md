@@ -142,7 +142,7 @@ Support may suspend a shop, with a reason sent to the shop, for:
 
 | Rule | Type |
 |---|---|
-| The customer pays the item total plus a **service fee** of 2.5% (minimum €0.99, maximum €9.99). The fee is the platform's; the shop isn't charged it. | Enforced (`serviceFeeCents`) |
+| The customer pays the item total plus a **service fee** of 2.5% (minimum €0.99, maximum €9.99). The fee is the platform's; the shop isn't charged it. | Enforced (`serviceFee` in `lib/domain/pricing.ts`) |
 | The shop's earnings for an order are the **item subtotal**, as shown under "Your payout" on the order page. | Enforced (display) |
 | Rejected and cancelled orders earn nothing. Delivered orders are payable. | Policy |
 | **Payouts are made by support outside the app**, on an agreed schedule (proposed: weekly, for orders delivered in the previous week), with a statement listing each order reference and amount. | Policy. **Gap:** settlement statements from immutable ledger entries, maker/checker payouts (roadmap §5.6, tasks 8, 20 and 25) |
