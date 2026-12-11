@@ -1,0 +1,55 @@
+# Data ownership and collection inventory
+
+> Roadmap task 3. Every MongoDB collection, the module that should own it, who writes it
+> today, its indexes and the personal data it holds. Taken from `lib/models.ts` on `main`
+> at `67a468f`. Live indexes in production are **Not verified**.
+
+**Rule going forward:** only the owning module writes its collection. Other modules call
+that module's application contract or react to its events.
+
+## Collections
+
+| Collection | Owner (target) | Written today by | Indexes (from schema) | Personal / sensitive data | Notes |
+|---|---|---|---|---|---|
+| `users` | identity, customers | auth actions, account actions, `admin.setUserStatus`, `wallet.ensureReferralCode`, `wallet.rewardReferral` | `email` unique; `referralCode` unique sparse | name, email, phone, country, password hash (`select: false`) | Identity data and the customer profile share one document. Referral fields belong to a future referrals module. |
+| `recipients` | recipients | `orders.saveRecipient`, `orders.deleteRecipient` | `owner` | family member's name, phone, address, birthday (day and month) | Highest-sensitivity personal data. Deleting a recipient never touches order snapshots. |
+| `vendors` | vendors | `vendor.saveVendorProfile`, `admin.setVendorStatus`, `orders.reviewBooking` (rating) | `user` unique; `status` | business phone | The rating is a projection written by reviews. |
+| `products` | catalog | `vendor.saveProduct` | `vendor`; `{category, active}` | none | Price is mutable; orders snapshot it. |
+| `offerings` | catalog | `vendor.saveOffering` | `vendor`; `{category, active}` | none | |
+| `giftorders` | orders (+ fulfilment) | `orders.placeGiftOrder`, `updateGiftOrder` via `core.transition`, `media.addProof`, `media.attachVoiceNote` | `reference` unique; `customer`; `vendor`; `status` | recipient snapshot (name, phone, address), gift message, voice note | Payment state and fulfilment state share one `status`. Events are embedded. |
+| `bookings` | orders (+ scheduling, fulfilment, reviews) | `orders.requestBooking`, `updateBooking`, `reviewBooking`, `media.addProof` | `reference` unique; `customer`; `vendor`; `status` | recipient snapshot, notes, report note | **No unique `{vendor, date, timeSlot}` constraint (R1).** |
+| `bills` | bills (deferred) | `orders.payBill`, `admin.settleBill`, `admin.refundBill` | `reference` unique; `customer`; `status` | recipient snapshot, **utility account number** | Account numbers should be classified as financial identifiers. |
+| `transactions` | payments | `core.charge`, `core.refund` | `customer`; `{subjectKind, subjectId}` | none beyond the description | Currently both the charge log and the refund log. There is no idempotency key, no unique `providerReference`, and no currency field. |
+| `wallets` | wallet (deferred) | `wallet.*` | `members.user`; `{owner, kind}` | none | `balanceCents` is mutable and not derived from the ledger (R5). |
+| `walletentries` | wallet (deferred) | `wallet.entry` (topUp, debit, credit) | `{wallet, createdAt}` | none | Append-only by convention, not enforced. Written separately from the balance `$inc`. |
+| `walletinvites` | wallet (deferred) | `wallet.inviteToWallet`, `respondToInvite` | `{email, status}`; `{wallet, email}` | invitee email | No expiry. |
+| `plans` | scheduling | `plans.createPlan`, `setPlanStatus`, `runDuePlans` | `customer`; `{status, nextRunAt}` | none directly (`recipientId` reference) | `payWith` is either "card" or a wallet id, re-checked on every run. |
+| `notifications` | notifications | `core.notify` (called from most services) | `{user, createdAt}` | the text can include first names and references | No delivery channel other than in-app. No retention policy. |
+| `media` | storage (+ fulfilment) | `media.store` | none | photos of the recipient and their home; voice notes | Missing an index on `{subjectKind, subjectId}`. No EXIF stripping. No retention policy. |
+| `media.files` / `media.chunks` (GridFS) | storage | `media.store` | GridFS defaults | file bytes | The roadmap target is private object storage with signed URLs. |
+
+## Gaps that need indexes or constraints (feed Phase 1)
+
+- **`bookings`:** a unique partial index on `{vendor, date, timeSlot}` for active statuses, or a separate reservation collection. Fixes R1.
+- **`transactions`:**
+  - a unique `idempotencyKey`;
+  - a unique `{provider, providerReference}` once a real provider exists;
+  - a `currency` field.
+- **Orders:** a unique `idempotencyKey` per customer, so a double submit can't create two orders (R2).
+- **`walletentries`:** if wallets are kept, a unique `{wallet, sequence}` or an equivalent, plus a balance-equals-sum-of-entries reconciliation.
+- **`media`:** an index on `{subjectKind, subjectId}`.
+- **Index management:** move index creation out of Mongoose `autoIndex` into versioned migrations (R11).
+
+## Data classification (first pass)
+
+| Class | Examples | Handling today |
+|---|---|---|
+| Credentials | `users.passwordHash`, `SESSION_SECRET`, `CRON_SECRET` | bcrypt hashes; secrets come from env |
+| Financial identifiers | `bills.accountNumber`, provider references | Stored in plain text and shown to the customer and admins |
+| Personal data, family in Kosovo | recipient name, phone, address, birthday, delivery photos, voice notes | Scoped to the owner, and to the vendor and admins of the order |
+| Personal data, customer | name, email, phone, country | Scoped to self and admins |
+| Business data | vendor profile, catalogue | Public once the vendor is approved |
+| Operational | notifications, plans, events | Scoped to the owner |
+
+No retention, export or deletion workflow exists yet (roadmap §9.5). The privacy and
+retention policy needs legal input before it can be defined.
