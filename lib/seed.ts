@@ -1,6 +1,7 @@
 import { addDays } from "date-fns"
 import { hashPassword } from "./auth/password"
 import { serviceFeeCents } from "./money"
+import type { City } from "./domain/catalog"
 import { nextOccurrenceAfter, runAtFor } from "./domain/plans"
 import { Bill, Booking, GiftOrder, Offering, Plan, Product, Recipient, Transaction, User, Vendor, Wallet, WalletEntry } from "./models"
 import { makeReference } from "./utils"
@@ -66,7 +67,7 @@ export async function seedDemoData() {
 
   const vendorAccount = async (
     user: [string, string, string],
-    profile: { businessName: string; kind: "gifts" | "services"; city: (typeof mother)["city"]; description: string; phone: string; serviceCities: string[]; status?: "approved" | "pending" },
+    profile: { businessName: string; kind: "gifts" | "services"; city: (typeof mother)["city"]; description: string; phone: string; serviceCities: City[]; status?: "approved" | "pending" },
   ) => {
     const u = await person(user[0], user[1], user[2], "vendor")
     return Vendor.create({
