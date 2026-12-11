@@ -166,6 +166,11 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
   const order = await GiftOrder.findById(orderId).lean<GiftOrderDoc>()
   if (!order) throw new AppError("Order not found.")
   await assertOrderAccess(user, order)
+  // Delivery proof is what customers pay us for: no photo, no "delivered". Photos are
+  // only ever added, so checking before the status update can't be raced.
+  if (to === "delivered" && (order.proofPhotos?.length ?? 0) === 0) {
+    throw new AppError("Add at least one delivery photo before marking the order delivered.")
+  }
 
   const { updated, refunds } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, by: user.id, note })
   if (refunds) await refund("gift", order._id)
