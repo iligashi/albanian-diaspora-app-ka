@@ -13,6 +13,7 @@ import { recipientOptions } from "@/lib/recipient-options"
 import { checkoutOptions } from "@/lib/checkout-options"
 import { humanize } from "@/lib/utils"
 import { isEnabled } from "@/lib/features"
+import { currencyOf } from "@/lib/services/core"
 import { GiftOrderForm } from "./gift-order-form"
 
 export const metadata: Metadata = { title: "Send a gift" }
@@ -54,7 +55,7 @@ export default async function GiftProductPage({ params, searchParams }: { params
         />
       ) : (
         <GiftOrderForm
-          product={{ id: product._id.toString(), name: product.name, priceCents: product.priceCents }}
+          product={{ id: product._id.toString(), name: product.name, priceCents: product.priceCents, currency: currencyOf(product) }}
           recipients={recipients}
           servedCities={vendor.serviceCities}
           vendorName={vendor.businessName}

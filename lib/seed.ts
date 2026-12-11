@@ -1,6 +1,7 @@
 import { addDays } from "date-fns"
 import { hashPassword } from "./auth/password"
-import { serviceFeeCents } from "./money"
+import { money } from "./domain/money"
+import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "./domain/pricing"
 import type { City } from "./domain/catalog"
 import { nextOccurrenceAfter, runAtFor } from "./domain/plans"
 import { Bill, Booking, GiftOrder, Offering, Plan, Product, Recipient, Transaction, User, Vendor, Wallet, WalletEntry } from "./models"
@@ -154,8 +155,7 @@ export async function seedDemoData() {
     accountNumber: "1029384756",
     period: "October 2026",
     amountCents: billAmount,
-    feeCents: serviceFeeCents(billAmount),
-    totalCents: billAmount + serviceFeeCents(billAmount),
+    ...quoteTotals(quoteBill(money(billAmount))),
     status: "settled",
     settlementReference: "KESCO-88123401",
     settledAt: addDays(now, -6),
@@ -167,16 +167,15 @@ export async function seedDemoData() {
   })
 
   const bouquet = products[0]
-  const giftSubtotal = bouquet.priceCents
+  const giftPrice = quoteGift({ name: bouquet.name, unitPrice: money(bouquet.priceCents) }, 1)
   const gift = await GiftOrder.create({
     reference: makeReference("GF"),
     customer: arben._id,
     vendor: flora._id,
     recipient: snapshot(mother),
     items: [{ product: bouquet._id, name: bouquet.name, unitPriceCents: bouquet.priceCents, quantity: 1 }],
-    subtotalCents: giftSubtotal,
-    feeCents: serviceFeeCents(giftSubtotal),
-    totalCents: giftSubtotal + serviceFeeCents(giftSubtotal),
+    subtotalCents: giftPrice.subtotal.amount,
+    ...quoteTotals(giftPrice),
     message: "Gëzuar ditëlindjen, nënë! Të duam shumë. — Arbeni",
     deliveryDate: addDays(now, 2),
     status: "placed",
@@ -199,8 +198,7 @@ export async function seedDemoData() {
     timeSlot: "10:00–12:00",
     notes: "Please bring your own cleaning supplies.",
     priceCents: clean.priceCents,
-    feeCents: serviceFeeCents(clean.priceCents),
-    totalCents: clean.priceCents + serviceFeeCents(clean.priceCents),
+    ...quoteTotals(quoteBooking({ title: clean.title, price: money(clean.priceCents) })),
     status: "requested",
     events: [
       { status: "awaiting_payment", actor: "customer", at: now },

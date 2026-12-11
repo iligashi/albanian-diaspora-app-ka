@@ -1,13 +1,15 @@
 /**
- * Money with its currency (roadmap task 12), against a real (in-memory) MongoDB:
- * every record that holds money stores its currency, amounts are computed with the
- * Money value object, and nothing mixes currencies. Run with `npm run test:integration`.
+ * Money and pricing against a real (in-memory) MongoDB. Roadmap task 12: every record
+ * that holds money stores its currency, and nothing mixes currencies. Task 13: every
+ * order is priced by lib/domain/pricing.ts, so the checkout quote is what is stored
+ * and charged. Run with `npm run test:integration`.
  */
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 import { money } from "../domain/money"
+import { FEE_POLICY, quoteBill, quoteBooking, quoteGift } from "../domain/pricing"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
@@ -80,6 +82,49 @@ describe("currency is stored with every amount", () => {
     const entry = (await M.WalletEntry.findOne({ wallet: familyWallet, type: "top_up" }).sort({ createdAt: -1 }).lean())!
     assert.equal(entry.currency, "EUR")
     assert.equal(entry.amountCents, 2500)
+  })
+})
+
+describe("the checkout quote is what is stored and charged", () => {
+  const charged = async (subjectId: Types.ObjectId) => (await M.Transaction.findOne({ subjectId, type: "charge" }).lean())!.amountCents
+  const expectedRule = { version: FEE_POLICY.version, basisPoints: 250, minimumCents: 99, maximumCents: 999 }
+
+  it("gift orders, across quantities", async () => {
+    for (const quantity of [1, 2, 7, 20]) {
+      // The same call the gift checkout form makes.
+      const shown = quoteGift({ name: "x", unitPrice: money(product.priceCents) }, quantity)
+      const order = await orders.placeGiftOrder(arben, { productId: product.id, quantity, recipientId: mom, deliveryDate: inDays(2), message: undefined })
+      assert.deepEqual([order.subtotalCents, order.feeCents, order.totalCents], [shown.subtotal.amount, shown.fee.amount, shown.total.amount], `quantity ${quantity}`)
+      assert.equal(await charged(order._id), shown.total.amount)
+      assert.deepEqual(order.feeRule, expectedRule)
+    }
+  })
+
+  it("bills, at the fee minimum, in between and at the maximum", async () => {
+    for (const amount of [500, 4020, 80_000]) {
+      const shown = quoteBill(money(amount))
+      const bill = await orders.payBill(arben, { recipientId: mom, provider: "kesco", accountNumber: "1029384756", period: undefined, amount })
+      assert.deepEqual([bill.amountCents, bill.feeCents, bill.totalCents], [shown.subtotal.amount, shown.fee.amount, shown.total.amount], `amount ${amount}`)
+      assert.equal(await charged(bill._id), shown.total.amount)
+      assert.deepEqual(bill.feeRule, expectedRule)
+    }
+  })
+
+  it("bookings", async () => {
+    const offering = (await M.Offering.findOne({ active: true }).lean())!
+    const vendor = (await M.Vendor.findById(offering.vendor).lean())!
+    const recipient = (await M.Recipient.findOne({ owner: arben, city: { $in: vendor.serviceCities } }).lean())!
+    const shown = quoteBooking({ title: offering.title, price: money(offering.priceCents) })
+    const booking = await orders.requestBooking(arben, { offeringId: offering._id.toString(), recipientId: recipient._id.toString(), date: inDays(9), timeSlot: "14:00–16:00", notes: undefined })
+    assert.deepEqual([booking.priceCents, booking.feeCents, booking.totalCents], [shown.subtotal.amount, shown.fee.amount, shown.total.amount])
+    assert.equal(await charged(booking._id), shown.total.amount)
+    assert.deepEqual(booking.feeRule, expectedRule)
+  })
+
+  it("refuses a quantity above the per-order maximum before anything is charged", async () => {
+    const before = await M.Transaction.countDocuments()
+    await assert.rejects(orders.placeGiftOrder(arben, { productId: product.id, quantity: 21, recipientId: mom, deliveryDate: inDays(2), message: undefined }))
+    assert.equal(await M.Transaction.countDocuments(), before)
   })
 })
 

@@ -12,6 +12,7 @@ import { Offering, Vendor } from "@/lib/models"
 import { recipientOptions } from "@/lib/recipient-options"
 import { checkoutOptions } from "@/lib/checkout-options"
 import { humanize } from "@/lib/utils"
+import { currencyOf } from "@/lib/services/core"
 import { BookingForm } from "./booking-form"
 
 export const metadata: Metadata = { title: "Book a service" }
@@ -59,7 +60,7 @@ export default async function OfferingPage({ params }: { params: Promise<{ offer
         />
       ) : (
         <BookingForm
-          offering={{ id: offering._id.toString(), title: offering.title, priceCents: offering.priceCents }}
+          offering={{ id: offering._id.toString(), title: offering.title, priceCents: offering.priceCents, currency: currencyOf(offering) }}
           recipients={recipients}
           servedCities={vendor.serviceCities}
           vendorName={vendor.businessName}
