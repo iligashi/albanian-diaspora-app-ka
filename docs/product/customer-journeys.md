@@ -57,7 +57,7 @@ sequenceDiagram
 | **Provider confirms after the customer left the page** | The webhook moves the order to paid. The return page just reads the state. | Customer, shop | **Gap (R3, R4)** |
 | **Webhook arrives twice** | The provider event id is unique. The second delivery is acknowledged and ignored. | none | **Gap:** no webhooks |
 | **Webhook never arrives** | A reconciliation job queries the provider for orders stuck in `awaiting_payment` for more than 15 minutes. | Support, if unresolved | **Gap** |
-| **Shop doesn't accept in time** | After the acceptance deadline the order is flagged to support, who call the shop, reassign it or cancel and refund. It is never cancelled automatically. | Support, then the customer | **Gap:** no deadline job |
+| **Shop doesn't accept in time** | After the acceptance deadline the order is flagged to support, who call the shop, reassign it or cancel and refund. It is never cancelled automatically. | Support, then the customer | Flagged in /admin/orders after 24h (#10). **Gap:** no alert to support or the shop |
 | **Shop rejects** | A reason is required. A full refund goes back to the original method. | Customer | Done (#8) |
 | **Customer cancels before acceptance** | Allowed. Full refund. The shop is told. | Shop | Done |
 | **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Reason required (#8); support cancels from /admin/orders. **Gap:** free text, not a reason code |
@@ -67,7 +67,7 @@ sequenceDiagram
 | **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | Done (#7). Listed under suspended vendors in /admin/vendors and flagged in /admin/orders. |
 | **Product price changes after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Recipient deleted after the order** | No effect. The order keeps its snapshot. | none | Done |
-| **Delivery late** | If the delivery date passes without *delivered*, the order is flagged to support and the customer is updated proactively. | Support, customer | **Gap** |
+| **Delivery late** | If the delivery date passes without *delivered*, the order is flagged to support and the customer is updated proactively. | Support, customer | Flagged in /admin/orders (#10). **Gap:** no proactive customer update |
 
 ## Target order states (roadmap §4.2) compared with today
 
