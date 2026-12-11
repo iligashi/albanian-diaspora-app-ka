@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import { PageHeader, Section } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { formatMoney } from "@/lib/money"
 import { ensureReferralCode, REFERRAL_BONUS_CENTS } from "@/lib/services/wallet"
@@ -13,7 +14,8 @@ export default async function SettingsPage() {
   const current = await requireUser()
   const user = await User.findById(current.id).lean()
   if (!user) return null
-  const code = user.role === "customer" ? await ensureReferralCode(current.id) : null
+  // Referral credit is paid into wallets, so the invite link only shows while wallets are on.
+  const code = user.role === "customer" && isEnabled("wallets") ? await ensureReferralCode(current.id) : null
 
   return (
     <>

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache"
 import { z } from "zod"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
+import { assertFeature } from "@/lib/features"
 import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { saveOffering, saveProduct, saveVendorProfile } from "@/lib/services/vendor"
@@ -15,7 +16,10 @@ const note = z.string().trim().max(300).optional()
 export async function saveVendorProfileAction(_: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
     const user = await requireUser("vendor")
-    await saveVendorProfile(user.id, parseForm(vendorProfileSchema, formData, ["serviceCities"]))
+    const input = parseForm(vendorProfileSchema, formData, ["serviceCities"])
+    // Service providers can't join while bookings are switched off.
+    if (input.kind === "services") assertFeature("bookings")
+    await saveVendorProfile(user.id, input)
     revalidatePath("/", "layout")
     return { ok: true, message: "Business profile saved" }
   })
@@ -41,6 +45,7 @@ export async function saveProductAction(productId: string | undefined, _: Action
 
 export async function saveOfferingAction(offeringId: string | undefined, _: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
+    assertFeature("bookings")
     const user = await requireUser("vendor")
     const { data, active } = withActive(formData)
     if (!data.get("durationMinutes")) data.delete("durationMinutes")
@@ -62,6 +67,7 @@ export async function vendorGiftAction(orderId: string, to: string, reason?: str
 
 export async function vendorBookingAction(bookingId: string, to: string, reason?: string): Promise<ActionState> {
   return runAction(async () => {
+    assertFeature("bookings")
     const user = await requireUser("vendor")
     await updateBooking({ id: user.id, role: "vendor" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to), note.parse(reason))
     revalidatePath("/vendor", "layout")
@@ -73,6 +79,7 @@ export async function uploadProofAction(_: ActionState, formData: FormData): Pro
   return runAction(async () => {
     const user = await requireUser("vendor")
     const input = parseForm(proofSchema, formData)
+    if (input.kind === "booking") assertFeature("bookings")
     const photo = await readUpload(formData.get("photo"), "photo")
     if (!photo) return { fieldErrors: { photo: "Choose a photo" } }
     await addProof({ id: user.id, role: "vendor" }, input.kind, input.orderId, photo, input.note)

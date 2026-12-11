@@ -9,7 +9,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { TIME_SLOTS } from "@/lib/domain/catalog"
 import { formatMoney, serviceFeeCents } from "@/lib/money"
 import type { RecipientOption } from "@/lib/recipient-options"
-import type { WalletOption } from "@/lib/wallet-options"
+import type { CheckoutOptions } from "@/lib/checkout-options"
 import { requestBookingAction } from "../../customer-actions"
 
 function isoDate(daysAhead: number) {
@@ -23,13 +23,13 @@ export function BookingForm({
   recipients,
   servedCities,
   vendorName,
-  wallets,
+  checkout,
 }: {
   offering: { id: string; title: string; priceCents: number }
   recipients: RecipientOption[]
   servedCities: string[]
   vendorName: string
-  wallets: WalletOption[]
+  checkout: CheckoutOptions
 }) {
   const [state, action] = useActionState(requestBookingAction, {})
   const v = state.values ?? {}
@@ -90,7 +90,7 @@ export function BookingForm({
           ]}
           total={formatMoney(offering.priceCents + fee)}
         />
-        <PaymentOptions wallets={wallets} totalCents={offering.priceCents + fee} kind="booking" values={v} errors={e} />
+        <PaymentOptions checkout={checkout} totalCents={offering.priceCents + fee} kind="booking" values={v} errors={e} />
         <TestModeNote />
         <SubmitButton className="w-full" disabled={eligible.length === 0} pendingText="Booking…">
           Book and pay {formatMoney(offering.priceCents + fee)}

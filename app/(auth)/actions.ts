@@ -7,6 +7,7 @@ import { hashPassword, verifyAgainstDummy, verifyPassword } from "@/lib/auth/pas
 import { safeRedirectPath } from "@/lib/auth/redirect"
 import { createSession, destroySession } from "@/lib/auth/session"
 import { homeFor } from "@/lib/auth/token"
+import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { rateLimit } from "@/lib/rate-limit"
 import { AppError } from "@/lib/services/core"
@@ -50,8 +51,9 @@ export async function register(_: ActionState, formData: FormData): Promise<Acti
       throw new AppError("An account with this email already exists. Try signing in.")
     }
     // An invite code from a friend; both get wallet credit after the first payment.
+    // Referral credit lives in wallets, so invites are ignored while wallets are off.
     const referrer =
-      input.ref && input.accountType === "customer"
+      input.ref && input.accountType === "customer" && isEnabled("wallets")
         ? await User.findOne({ referralCode: input.ref.toUpperCase(), role: "customer", status: "active" }).select("_id").lean()
         : null
     const user = await User.create({

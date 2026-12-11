@@ -77,6 +77,7 @@ In `.env.local`, set a session secret and use the in-memory database:
 ```bash
 SESSION_SECRET=<run: node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))">
 MONGODB_URI=memory
+FEATURES=all   # optional: also show bills, bookings, plans, wallets and voice notes
 ```
 
 ```bash
@@ -122,6 +123,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `NEXT_PUBLIC_APP_URL` | no | Public URL used for absolute links (default `http://localhost:3000`) |
 | `PAYMENT_PROVIDER` | no | `test` is the only provider today: approves instantly, moves no money |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
+| `FEATURES` | no | Capabilities beyond gift delivery: comma-separated `bills`, `bookings`, `plans`, `wallets`, `voice_notes`, or `all`. Empty (the default) is the gift-only launch pilot; see [launch scope](docs/product/launch-scope.md). Unknown names stop the app. |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | for `npm run seed` | First admin account |
 
 ## Scripts

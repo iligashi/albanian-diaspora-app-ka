@@ -9,10 +9,10 @@ import { BILL_CATEGORIES, BILL_PROVIDERS, getBillProvider } from "@/lib/domain/c
 import { formatMoney, parseMoneyToCents, serviceFeeCents } from "@/lib/money"
 import { humanize } from "@/lib/utils"
 import type { RecipientOption } from "@/lib/recipient-options"
-import type { WalletOption } from "@/lib/wallet-options"
+import type { CheckoutOptions } from "@/lib/checkout-options"
 import { payBillAction } from "../../customer-actions"
 
-export function BillForm({ recipients, wallets }: { recipients: RecipientOption[]; wallets: WalletOption[] }) {
+export function BillForm({ recipients, checkout }: { recipients: RecipientOption[]; checkout: CheckoutOptions }) {
   const [state, action] = useActionState(payBillAction, {})
   const v = state.values ?? {}
   const e = state.fieldErrors ?? {}
@@ -85,7 +85,7 @@ export function BillForm({ recipients, wallets }: { recipients: RecipientOption[
           ]}
           total={cents ? formatMoney(cents + fee) : "—"}
         />
-        <PaymentOptions wallets={wallets} totalCents={cents ? cents + fee : null} kind="bill" values={v} errors={e} />
+        <PaymentOptions checkout={checkout} totalCents={cents ? cents + fee : null} kind="bill" values={v} errors={e} />
         <TestModeNote />
         <SubmitButton className="w-full" pendingText="Processing payment…">
           Pay {cents ? formatMoney(cents + fee) : ""}

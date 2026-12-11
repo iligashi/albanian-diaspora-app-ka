@@ -1,6 +1,7 @@
 import type { Metadata } from "next"
 import { PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { isEnabled } from "@/lib/features"
 import { getVendorForUser } from "@/lib/services/vendor"
 import { VendorProfileForm } from "./vendor-profile-form"
 
@@ -34,6 +35,7 @@ export default async function VendorProfilePage() {
               }
             : null
         }
+        allowServices={isEnabled("bookings")}
       />
     </>
   )

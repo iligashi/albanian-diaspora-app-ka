@@ -24,7 +24,7 @@ const KINDS = [
   { value: "services", label: "Home services", hint: "Cleaning, repairs, care…", icon: Wrench },
 ] as const
 
-export function VendorProfileForm({ existing }: { existing: Existing }) {
+export function VendorProfileForm({ existing, allowServices }: { existing: Existing; allowServices: boolean }) {
   const router = useRouter()
   const [state, action] = useActionState(saveVendorProfileAction, {})
   useActionFeedback(state, () => {
@@ -41,7 +41,7 @@ export function VendorProfileForm({ existing }: { existing: Existing }) {
       <fieldset disabled={!!existing}>
         <legend className="mb-2 text-sm font-medium">What do you offer?</legend>
         <div className="grid gap-3 sm:grid-cols-2">
-          {KINDS.map((k) => (
+          {KINDS.filter((k) => allowServices || k.value === "gifts" || existing?.kind === k.value).map((k) => (
             <label
               key={k.value}
               className={cn(

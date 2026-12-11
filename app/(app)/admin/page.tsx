@@ -5,6 +5,7 @@ import { CalendarDays, Gift, Receipt, Store, Users, Wallet } from "lucide-react"
 import { RunPlansButton } from "./run-plans-button"
 import { PageHeader, Section, StatCard } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { isEnabled } from "@/lib/features"
 import { formatMoney } from "@/lib/money"
 import { Bill, Booking, GiftOrder, Transaction, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
@@ -50,13 +51,15 @@ export default async function AdminHome() {
       />
 
       <div className="grid gap-4 md:grid-cols-2">
-        <Link href="/admin/bills" className="flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40">
-          <div>
-            <p className="text-sm text-muted-foreground">Bills waiting to be paid to providers</p>
-            <p className="tabular mt-1 text-3xl font-semibold">{billsToSettle}</p>
-          </div>
-          <Receipt className="size-8 text-primary" />
-        </Link>
+        {isEnabled("bills") && (
+          <Link href="/admin/bills" className="flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40">
+            <div>
+              <p className="text-sm text-muted-foreground">Bills waiting to be paid to providers</p>
+              <p className="tabular mt-1 text-3xl font-semibold">{billsToSettle}</p>
+            </div>
+            <Receipt className="size-8 text-primary" />
+          </Link>
+        )}
         <Link href="/admin/vendors" className="flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40">
           <div>
             <p className="text-sm text-muted-foreground">Vendor applications to review</p>
