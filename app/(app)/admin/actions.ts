@@ -8,6 +8,8 @@ import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { refundBill, setUserStatus, setVendorStatus, settleBill } from "@/lib/services/admin"
+import { GIFT_STATUSES } from "@/lib/domain/workflow"
+import { updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
 export async function settleBillAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -36,9 +38,20 @@ export async function refundBillAction(billId: string, _to: string, note?: strin
 export async function setVendorStatusAction(vendorId: string, status: "approved" | "suspended", note?: string): Promise<ActionState> {
   return runAction(async () => {
     await requireUser("admin")
-    await setVendorStatus(idSchema.parse(vendorId), z.enum(["approved", "suspended"]).parse(status), z.string().max(300).optional().parse(note))
+    const open = await setVendorStatus(idSchema.parse(vendorId), z.enum(["approved", "suspended"]).parse(status), z.string().max(300).optional().parse(note))
     revalidatePath("/admin/vendors")
-    return { ok: true, message: status === "approved" ? "Vendor approved and notified." : "Vendor suspended." }
+    if (status === "approved") return { ok: true, message: "Vendor approved and notified." }
+    return { ok: true, message: open > 0 ? `Vendor suspended. ${open} open order(s) now need your decision.` : "Vendor suspended." }
+  })
+}
+
+/** Support takes over a gift order, e.g. when its shop was suspended. */
+export async function adminGiftAction(orderId: string, to: string, note?: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(GIFT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
+    revalidatePath("/admin", "layout")
+    return { ok: true, message: "Order updated. The customer has been notified." }
   })
 }
 

@@ -1,7 +1,8 @@
 import "server-only"
 import { getBillProvider } from "../domain/catalog"
 import { billMachine } from "../domain/workflow"
-import { Bill, User, Vendor, type BillDoc } from "../models"
+import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
+import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
 import { AppError, notify, refund, transition } from "./core"
 
 export async function settleBill(billId: string, settlementReference: string) {
@@ -28,6 +29,11 @@ export async function refundBill(billId: string, reason: string) {
   await notify(bill.customer, `Bill ${bill.reference} refunded`, `We couldn't pay this bill: ${reason}. You've been refunded in full.`, `/bills/${bill._id}`)
 }
 
+/**
+ * Approves or suspends a vendor. Suspending doesn't touch open orders: the vendor
+ * can no longer act on them, and admins are told which ones need a decision.
+ * Returns how many open orders the vendor had.
+ */
 export async function setVendorStatus(vendorId: string, status: "approved" | "suspended", note?: string) {
   const vendor = await Vendor.findByIdAndUpdate(
     vendorId,
@@ -41,6 +47,22 @@ export async function setVendorStatus(vendorId: string, status: "approved" | "su
     status === "approved" ? "Families can now find and order from you." : note || "Contact support for details.",
     "/vendor",
   )
+  if (status !== "suspended") return 0
+
+  const [gifts, bookings] = await Promise.all([
+    GiftOrder.find({ vendor: vendor._id, status: { $in: OPEN_GIFT } }).select("reference").lean(),
+    Booking.find({ vendor: vendor._id, status: { $in: OPEN_BOOKING } }).select("reference").lean(),
+  ])
+  const open = [...gifts, ...bookings].map((o) => o.reference)
+  if (open.length > 0) {
+    const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
+    await Promise.all(
+      admins.map((a) =>
+        notify(a._id, `${open.length} open order(s) need a decision`, `${vendor.businessName} was suspended with open orders: ${open.join(", ")}. Reassign or cancel them.`, "/admin/vendors?view=suspended"),
+      ),
+    )
+  }
+  return open.length
 }
 
 export async function setUserStatus(adminId: string, userId: string, status: "active" | "disabled") {

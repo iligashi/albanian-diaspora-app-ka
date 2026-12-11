@@ -213,4 +213,30 @@ describe("vendor approval", () => {
     )
     await admin.setVendorStatus(flora.id, "approved")
   })
+
+  it("stops a suspended shop from acting on its open orders and hands them to support", async () => {
+    const product = await Product.findOne({ vendor: flora.id }).lean()
+    const place = () =>
+      orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(4), message: undefined })
+    const placed = await place()
+    const accepted = await place()
+    const vendor = { id: flora.userId, role: "vendor" as const }
+    await orders.updateGiftOrder(vendor, accepted._id.toString(), "accepted")
+
+    const open = await admin.setVendorStatus(flora.id, "suspended", "Complaints under review")
+    assert.ok(open >= 2)
+    const adminUser = await User.findOne({ role: "admin" }).lean()
+    assert.ok(await Notification.exists({ user: adminUser!._id, body: new RegExp(accepted.reference) }))
+
+    await assert.rejects(orders.updateGiftOrder(vendor, placed._id.toString(), "accepted"), /suspended/)
+    await assert.rejects(orders.updateGiftOrder(vendor, accepted._id.toString(), "out_for_delivery"), /suspended/)
+
+    // Support cancels instead; the customer is refunded.
+    await orders.updateGiftOrder({ id: adminUser!._id.toString(), role: "admin" }, accepted._id.toString(), "cancelled", "Shop suspended")
+    const refund = await Transaction.findOne({ subjectId: accepted._id, type: "refund" }).lean()
+    assert.equal(refund?.amountCents, accepted.totalCents)
+
+    await admin.setVendorStatus(flora.id, "approved")
+    await orders.updateGiftOrder(vendor, placed._id.toString(), "accepted")
+  })
 })

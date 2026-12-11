@@ -39,7 +39,7 @@ export function VendorStatusButtons({ vendorId, status }: { vendorId: string; st
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{status === "pending" ? "Reject application" : "Suspend vendor"}</DialogTitle>
-            <DialogDescription>They&apos;ll be hidden from customers and told why. Open orders are not affected.</DialogDescription>
+            <DialogDescription>They&apos;ll be hidden from customers and told why. They can no longer update their open orders; those stay listed here for you to cancel or follow up.</DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
             <Label htmlFor="vendor-note">Reason (sent to the vendor)</Label>
