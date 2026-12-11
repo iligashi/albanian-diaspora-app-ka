@@ -31,6 +31,7 @@ const DEMO_ACCOUNTS = { customer: "arben@demo.test", giftVendor: "flora@demo.tes
 
 let server: MongoMemoryServer
 let customerId: string
+let adminId: string
 let flora: { id: string; userId: string }
 let pastrim: { id: string; userId: string }
 let recipientPrishtina: string
@@ -58,6 +59,7 @@ before(async () => {
   await seedDemoData()
   const customer = await User.findOne({ email: DEMO_ACCOUNTS.customer }).lean()
   customerId = customer!._id.toString()
+  adminId = (await User.findOne({ role: "admin" }).lean())!._id.toString()
   const recipients = await Recipient.find({ owner: customerId }).lean()
   recipientPrishtina = recipients.find((r) => r.city === "Prishtinë")!._id.toString()
   recipientDrenas = recipients.find((r) => r.city === "Drenas")!._id.toString()
@@ -222,7 +224,7 @@ describe("bookings", () => {
     await orders.updateBooking(vendor, booking._id.toString(), "confirmed")
     await orders.updateBooking(vendor, booking._id.toString(), "in_progress")
 
-    assert.ok((await admin.setVendorStatus(pastrim.id, "suspended", "Under review")) >= 1)
+    assert.ok((await admin.setVendorStatus(adminId, pastrim.id, "suspended", "Under review")) >= 1)
     await assert.rejects(orders.updateBooking(vendor, booking._id.toString(), "completed"), /suspended/)
 
     const adminUser = await User.findOne({ role: "admin" }).lean()
@@ -232,7 +234,7 @@ describe("bookings", () => {
     assert.equal(cancelled.status, "cancelled")
     assert.equal((await Transaction.findOne({ subjectId: booking._id, type: "refund" }).lean())?.amountCents, booking.totalCents)
 
-    await admin.setVendorStatus(pastrim.id, "approved")
+    await admin.setVendorStatus(adminId, pastrim.id, "approved")
   })
 
   it("goes requested → confirmed → in progress → completed → reviewed, updating the vendor rating", async () => {
@@ -288,13 +290,13 @@ describe("bookings", () => {
 
 describe("vendor approval", () => {
   it("hides suspended vendors' listings from new orders", async () => {
-    await admin.setVendorStatus(flora.id, "suspended", "Paperwork expired")
+    await admin.setVendorStatus(adminId, flora.id, "suspended", "Paperwork expired")
     const product = await Product.findOne({ vendor: flora.id }).lean()
     await assert.rejects(
       orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(2), message: undefined }),
       /isn't taking orders/,
     )
-    await admin.setVendorStatus(flora.id, "approved")
+    await admin.setVendorStatus(adminId, flora.id, "approved")
   })
 
   it("stops a suspended shop from acting on its open orders and hands them to support", async () => {
@@ -306,7 +308,7 @@ describe("vendor approval", () => {
     const vendor = { id: flora.userId, role: "vendor" as const }
     await orders.updateGiftOrder(vendor, accepted._id.toString(), "accepted")
 
-    const open = await admin.setVendorStatus(flora.id, "suspended", "Complaints under review")
+    const open = await admin.setVendorStatus(adminId, flora.id, "suspended", "Complaints under review")
     assert.ok(open >= 2)
     const adminUser = await User.findOne({ role: "admin" }).lean()
     assert.ok(await Notification.exists({ user: adminUser!._id, body: new RegExp(accepted.reference) }))
@@ -319,7 +321,7 @@ describe("vendor approval", () => {
     const refund = await Transaction.findOne({ subjectId: accepted._id, type: "refund" }).lean()
     assert.equal(refund?.amountCents, accepted.totalCents)
 
-    await admin.setVendorStatus(flora.id, "approved")
+    await admin.setVendorStatus(adminId, flora.id, "approved")
     await orders.updateGiftOrder(vendor, placed._id.toString(), "accepted")
   })
 

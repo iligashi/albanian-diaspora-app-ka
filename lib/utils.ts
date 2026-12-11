@@ -1,6 +1,11 @@
 import { clsx, type ClassValue } from "clsx"
 import { twMerge } from "tailwind-merge"
 
+/** A query parameter as one string. Repeating a parameter (`?q=a&q=b`) makes it an array, which pages must not trust. */
+export function singleParam(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
+
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }

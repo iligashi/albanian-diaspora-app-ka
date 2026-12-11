@@ -37,8 +37,8 @@ export async function refundBillAction(billId: string, _to: string, note?: strin
 
 export async function setVendorStatusAction(vendorId: string, status: "approved" | "suspended", note?: string): Promise<ActionState> {
   return runAction(async () => {
-    await requireUser("admin")
-    const open = await setVendorStatus(idSchema.parse(vendorId), z.enum(["approved", "suspended"]).parse(status), z.string().max(300).optional().parse(note))
+    const admin = await requireUser("admin")
+    const open = await setVendorStatus(admin.id, idSchema.parse(vendorId), z.enum(["approved", "suspended"]).parse(status), z.string().max(300).optional().parse(note))
     revalidatePath("/admin/vendors")
     if (status === "approved") return { ok: true, message: "Vendor approved and notified." }
     return { ok: true, message: open > 0 ? `Vendor suspended. ${open} open order(s) now need your decision.` : "Vendor suspended." }

@@ -257,7 +257,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
 
-Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md).
+Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md).
 
 Found a vulnerability? Please email the maintainer rather than opening a public issue.
 

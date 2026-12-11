@@ -35,10 +35,11 @@ export async function refundBill(billId: string, reason: string, by?: string) {
  * can no longer act on them, and admins are told which ones need a decision.
  * Returns how many open orders the vendor had.
  */
-export async function setVendorStatus(vendorId: string, status: "approved" | "suspended", note?: string) {
+export async function setVendorStatus(adminId: string, vendorId: string, status: "approved" | "suspended", note?: string) {
+  const now = new Date()
   const vendor = await Vendor.findByIdAndUpdate(
     vendorId,
-    { $set: { status, reviewNote: note, ...(status === "approved" ? { approvedAt: new Date() } : {}) } },
+    { $set: { status, reviewNote: note, statusChangedBy: adminId, statusChangedAt: now, ...(status === "approved" ? { approvedAt: now } : {}) } },
     { new: true },
   )
   if (!vendor) throw new AppError("Vendor not found.")
@@ -68,6 +69,6 @@ export async function setVendorStatus(vendorId: string, status: "approved" | "su
 
 export async function setUserStatus(adminId: string, userId: string, status: "active" | "disabled") {
   if (adminId === userId) throw new AppError("You can't disable your own account.")
-  const res = await User.updateOne({ _id: userId }, { $set: { status } })
+  const res = await User.updateOne({ _id: userId }, { $set: { status, statusChangedBy: adminId, statusChangedAt: new Date() } })
   if (res.matchedCount === 0) throw new AppError("User not found.")
 }

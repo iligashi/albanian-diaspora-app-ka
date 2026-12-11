@@ -37,6 +37,9 @@ const userSchema = new Schema(
     phone: { type: String, trim: true },
     country: { type: String, trim: true },
     status: { type: String, enum: ["active", "disabled"], default: "active", required: true },
+    /** The admin who last enabled or disabled the account, and when. */
+    statusChangedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    statusChangedAt: Date,
     lastLoginAt: Date,
     /** Shareable invite code; both people get wallet credit after the new user's first payment. */
     referralCode: { type: String, unique: true, sparse: true },
@@ -107,6 +110,9 @@ const vendorSchema = new Schema(
     status: { type: String, enum: ["pending", "approved", "suspended"], default: "pending", required: true, index: true },
     reviewNote: { type: String, trim: true },
     approvedAt: Date,
+    /** The admin who last approved or suspended the business, and when. */
+    statusChangedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    statusChangedAt: Date,
     ratingAverage: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },
   },
