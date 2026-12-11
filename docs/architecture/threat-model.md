@@ -94,7 +94,7 @@ Payments are simulated today. The threats below matter the moment a real provide
 
 | # | Threat | Today | Gap | Severity | Task |
 |---|---|---|---|---|---|
-| X1 | **Vulnerable dependencies** | — | `npm audit --omit=dev` (December 2026): **critical** in `mongoose`/`mongodb` (query-filter sanitising bypass, driver issues; fixed by a minor mongoose upgrade to 8.24.13), **high** in `postcss` via `next` (fix needs Next 16, a major), **high** in `zod` (memory exhaustion on oversized collections; fix needs zod 4). No `npm audit` or secret scanning in CI. | **Critical** (mongoose) | Now; then CI |
+| X1 | **Vulnerable dependencies** | — | `npm audit --omit=dev` (December 2026): **critical** in `mongoose`/`mongodb` (query-filter sanitising bypass, driver issues; every mongoose 8.x is affected, fixed in mongoose 9.12+), **high** in `postcss` via `next` (fix needs Next 16, a major), **high** in `zod` (memory exhaustion on oversized collections; fix needs zod 4). No `npm audit` or secret scanning in CI. | Critical: fixed by the mongoose 9 upgrade, with an audit step and secret scan added to CI. High: open | `next` 16 and `zod` 4 upgrades |
 | X2 | **NoSQL injection** (T) | Inputs are parsed by zod into strings/numbers before reaching queries; ids are checked with `isValidObjectId`; admin search reduces input to `[A-Z0-9-]` before building a regex (#10). | Confirm in task 10 that no query takes a raw object from a request. The mongoose advisory above concerns `sanitizeFilter`, which we don't rely on, but upgrade anyway. | Low | 10 |
 | X3 | **XSS** (T) | React escapes output; no `dangerouslySetInnerHTML` in app code; uploads are served with a sandbox CSP. | The page CSP doesn't restrict scripts (`script-src` is left to Next.js). A nonce-based CSP would limit the impact of any future XSS. | Medium | phase 4 |
 | X4 | **Cron endpoint abuse** (E, D) | `Bearer CRON_SECRET`, constant-time comparison; refused if the secret isn't set. | — | — | — |
@@ -105,7 +105,7 @@ Payments are simulated today. The threats below matter the moment a real provide
 
 ## 7. Ranked actions
 
-1. **Upgrade mongoose to 8.24.13** (X1, critical, non-breaking). Plan the `zod` and `next` majors separately, and add `npm audit --omit=dev --audit-level=high` and secret scanning to CI.
+1. **Upgrade mongoose to 9** (X1, critical) — done, with an `npm audit` step (critical for now) and a gitleaks secret scan in CI. Plan the `next` 16 and `zod` 4 majors separately, then raise the audit level to high.
 2. **Refuse the test payment provider in production** (P1, R4) — done. Production says card payments aren't available rather than accept unpaid orders; demo deployments opt in with `ALLOW_TEST_PAYMENTS=true`.
 3. **Admin hardening** (A1, A2, A5): MFA for admins, shorter admin sessions, server-side session revocation, actor recorded on vendor/user status changes, and an admin-account runbook.
 4. **Rate limiting** (I1): add a per-IP limit independent of the email, and move limits to a shared store before running more than one instance.

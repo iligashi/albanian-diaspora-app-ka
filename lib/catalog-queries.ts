@@ -1,10 +1,10 @@
 import "server-only"
-import type { GiftCategory, ServiceCategory } from "./domain/catalog"
+import type { City, GiftCategory, ServiceCategory } from "./domain/catalog"
 import { Offering, Product, Vendor } from "./models"
 
 export type VendorSummary = { id: string; businessName: string; city: string; ratingAverage: number; ratingCount: number; serviceCities: string[] }
 
-async function approvedVendors(kind: "gifts" | "services", city?: string) {
+async function approvedVendors(kind: "gifts" | "services", city?: City) {
   const vendors = await Vendor.find({ kind, status: "approved", ...(city ? { serviceCities: city } : {}) }).lean()
   return new Map<string, VendorSummary>(
     vendors.map((v) => [
@@ -21,7 +21,7 @@ async function approvedVendors(kind: "gifts" | "services", city?: string) {
   )
 }
 
-export async function browseProducts(filters: { category?: GiftCategory; city?: string }) {
+export async function browseProducts(filters: { category?: GiftCategory; city?: City }) {
   const vendors = await approvedVendors("gifts", filters.city)
   const products = await Product.find({
     active: true,
@@ -40,7 +40,7 @@ export async function browseProducts(filters: { category?: GiftCategory; city?: 
   }))
 }
 
-export async function browseOfferings(filters: { category?: ServiceCategory; city?: string }) {
+export async function browseOfferings(filters: { category?: ServiceCategory; city?: City }) {
   const vendors = await approvedVendors("services", filters.city)
   const offerings = await Offering.find({
     active: true,
