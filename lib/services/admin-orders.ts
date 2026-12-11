@@ -1,7 +1,7 @@
 import "server-only"
-import { addHours, startOfDay, subHours } from "date-fns"
+import { startOfDay, subHours } from "date-fns"
 import { isValidObjectId, type Types } from "mongoose"
-import { ACCEPT_WITHIN_HOURS, acceptanceDeadline, paidAt } from "../domain/deadlines"
+import { ACCEPT_WITHIN_HOURS, acceptanceDeadline, lastDeliveryDayPastMorningCutoff, paidAt } from "../domain/deadlines"
 import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
 import { OPEN_GIFT } from "../queries"
 
@@ -59,25 +59,28 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   if (opts.view === "open") filter.status = { $in: OPEN_GIFT }
   if (opts.view === "attention") {
     filter.status = { $in: OPEN_GIFT }
-    // A superset of what attentionReason flags: the acceptance deadline is at most
-    // 12h after payment, and 10:00 on the delivery day is before 12:00 UTC that day.
-    // The exact rule is applied below.
+    // Candidates for attentionReason. The morning cut-off is exact; "12h after payment"
+    // uses createdAt, which is never after payment, so it can only over-include (e.g. a
+    // retried payment). The exact rule is applied below, *before* the page limit, so
+    // false candidates can never push a flagged order off the page.
     filter.$or = [
       { vendor: { $in: inactive.map((v) => v._id) } },
       { deliveryDate: { $lt: startOfDay(now) } },
       { status: "placed", createdAt: { $lt: subHours(now, ACCEPT_WITHIN_HOURS) } },
-      { status: "placed", deliveryDate: { $lt: addHours(now, 12) } },
+      { status: "placed", deliveryDate: { $lte: lastDeliveryDayPastMorningCutoff(now) } },
     ]
   }
 
-  const orders = await GiftOrder.find(filter)
+  // The attention view is bounded by open orders, so it is filtered in full and then
+  // paged; the other views page in the database.
+  const query = GiftOrder.find(filter)
     .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
-    .limit(PAGE_SIZE)
     .select("reference status customer vendor recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
-    .lean()
-  const rows = orders
+  const orders = await (opts.view === "attention" ? query : query.limit(PAGE_SIZE)).lean()
+  const matching = orders
     .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))
     .filter((r) => opts.view !== "attention" || r.attention)
+  const rows = matching.slice(0, PAGE_SIZE)
 
   const [customers, vendors] = await Promise.all([
     User.find({ _id: { $in: rows.map((r) => r.order.customer) } }).select("firstName lastName").lean(),
@@ -99,7 +102,7 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
       attention,
       acceptBy: o.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(o), deliveryDate: o.deliveryDate }) : null,
     })),
-    truncated: orders.length === PAGE_SIZE,
+    truncated: matching.length > PAGE_SIZE || (opts.view !== "attention" && orders.length === PAGE_SIZE),
   }
 }
 

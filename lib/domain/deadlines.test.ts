@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { acceptanceDeadline, kosovoTimeOn, paidAt } from "./deadlines"
+import { acceptanceDeadline, kosovoTimeOn, lastDeliveryDayPastMorningCutoff, paidAt } from "./deadlines"
 
 // Delivery dates are stored at 12:00 UTC on the chosen day.
 const delivery = (day: string) => new Date(`${day}T12:00:00Z`)
@@ -27,6 +27,19 @@ describe("acceptanceDeadline", () => {
     // Paid 22:00 UTC the evening before: 12h later would be 10:00 UTC, but 10:00 Kosovo is 09:00 UTC.
     const deadline = acceptanceDeadline({ paidAt: new Date("2026-12-13T22:00:00Z"), deliveryDate: delivery("2026-12-14") })
     assert.equal(deadline.toISOString(), "2026-12-14T09:00:00.000Z")
+  })
+})
+
+describe("lastDeliveryDayPastMorningCutoff", () => {
+  it("is today from 10:00 Kosovo time, yesterday before it", () => {
+    // 10:00 Kosovo in December is 09:00 UTC.
+    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T08:59:00Z")).toISOString(), "2026-12-13T12:00:00.000Z")
+    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T09:00:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+  })
+
+  it("uses the Kosovo date, not the UTC date, around midnight", () => {
+    // 23:30 UTC on the 14th is already 00:30 on the 15th in Kosovo, before that morning's cut-off.
+    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T23:30:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
   })
 })
 

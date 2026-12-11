@@ -36,6 +36,18 @@ export function kosovoTimeOn(day: Date, hour: number) {
   return new Date(guess.getTime() - zoneOffsetMinutes(guess, KOSOVO_TIME_ZONE) * 60_000)
 }
 
+/**
+ * The latest delivery date (as stored, 12:00 UTC on the day) whose 10:00 Kosovo
+ * acceptance cut-off has already passed at `now`. Orders delivering on or before
+ * it are past the morning deadline; orders after it aren't.
+ */
+export function lastDeliveryDayPastMorningCutoff(now: Date) {
+  const local = new Intl.DateTimeFormat("en-CA", { timeZone: KOSOVO_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(now)
+  const today = new Date(`${local}T12:00:00Z`)
+  if (kosovoTimeOn(today, ACCEPT_BY_LOCAL_HOUR) <= now) return today
+  return new Date(today.getTime() - 24 * 3_600_000)
+}
+
 /** When a placed gift order must be accepted by: 12h after payment or 10:00 on the delivery day, whichever is earlier. */
 export function acceptanceDeadline(order: { paidAt: Date; deliveryDate: Date }) {
   const afterPayment = new Date(order.paidAt.getTime() + ACCEPT_WITHIN_HOURS * 3_600_000)

@@ -308,6 +308,14 @@ describe("vendor approval", () => {
     const row = (await adminOrders.findGiftOrders({ view: "all", q: ref })).orders[0]
     assert.ok(row.acceptBy && Math.abs(row.acceptBy.getTime() - hoursFromNow(12).getTime()) < 60_000)
 
+    // A next-day delivery is flagged exactly at its own deadline, whichever rule sets it.
+    const soon = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(1), message: undefined })
+    const soonRow = (await adminOrders.findGiftOrders({ view: "all", q: soon.reference })).orders[0]
+    const at = (offsetMs: number) => new Date(soonRow.acceptBy!.getTime() + offsetMs)
+    const soonListed = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.some((o) => o.reference === soon.reference)
+    assert.equal(await soonListed(at(-60_000)), false)
+    assert.equal(await soonListed(at(60_000)), true)
+
     // The detail names the user behind each event and lists the charge.
     await orders.updateGiftOrder({ id: flora.userId, role: "vendor" }, order._id.toString(), "accepted")
     const detail = await adminOrders.giftOrderDetail(order._id.toString())
