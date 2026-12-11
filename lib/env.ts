@@ -1,5 +1,6 @@
 import "server-only"
 import { z } from "zod"
+import { FeatureConfigError, parseFeatures } from "./domain/features"
 
 const schema = z.object({
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required (use \"memory\" for an in-memory dev database)"),
@@ -9,6 +10,18 @@ const schema = z.object({
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  /** Capabilities beyond gift delivery, e.g. "bills,bookings" or "all". Empty means the gift-only pilot. */
+  FEATURES: z
+    .string()
+    .optional()
+    .transform((value, ctx) => {
+      try {
+        return parseFeatures(value)
+      } catch (error) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: error instanceof FeatureConfigError ? error.message : "Invalid FEATURES" })
+        return z.NEVER
+      }
+    }),
 })
 
 export type Env = z.infer<typeof schema>

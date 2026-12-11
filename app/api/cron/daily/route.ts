@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto"
 import { connectDB } from "@/lib/db"
 import { env } from "@/lib/env"
+import { isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 
@@ -16,7 +17,7 @@ export async function GET(request: Request) {
   if (!ok) return new Response("Unauthorized", { status: 401 })
 
   await connectDB()
-  const plans = await runDuePlans()
+  const plans = isEnabled("plans") ? await runDuePlans() : "disabled"
   const reminders = await sendBirthdayReminders()
   return Response.json({ plans, reminders })
 }

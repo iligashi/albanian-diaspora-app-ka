@@ -10,13 +10,15 @@ import { Recipient } from "@/lib/models"
 import { customerActivity, customerOverview } from "@/lib/queries"
 import { upcomingOccasions } from "@/lib/domain/occasions"
 import { formatDate } from "@/lib/utils"
+import type { Feature } from "@/lib/domain/features"
+import { isEnabled, linkIfEnabled } from "@/lib/features"
 
 export const metadata: Metadata = { title: "Overview" }
 
-const QUICK = [
-  { href: "/bills/new", label: "Pay a bill", body: "Electricity, water, internet, rent", icon: Receipt },
+const QUICK: Array<{ href: string; label: string; body: string; icon: typeof Gift; feature?: Feature }> = [
+  { href: "/bills/new", label: "Pay a bill", body: "Electricity, water, internet, rent", icon: Receipt, feature: "bills" },
   { href: "/gifts", label: "Send a gift", body: "Flowers, cakes, baskets", icon: Gift },
-  { href: "/services", label: "Book a service", body: "Cleaning, repairs, care", icon: Wrench },
+  { href: "/services", label: "Book a service", body: "Cleaning, repairs, care", icon: Wrench, feature: "bookings" },
 ]
 
 export default async function DashboardPage() {
@@ -24,9 +26,11 @@ export default async function DashboardPage() {
   const [family, overview, activity] = await Promise.all([
     Recipient.find({ owner: user.id }).select("fullName birthday").lean(),
     customerOverview(user.id),
-    customerActivity(user.id, 6),
+    customerActivity(user.id, 6).then((items) => items.map((i) => ({ ...i, href: linkIfEnabled(i.href) }))),
   ])
   const familyCount = family.length
+  const quick = QUICK.filter((q) => !q.feature || isEnabled(q.feature))
+  const showBookings = isEnabled("bookings")
   const occasions = upcomingOccasions(
     new Date(),
     family.map((r) => ({ id: r._id.toString(), fullName: r.fullName, birthday: r.birthday })),
@@ -51,12 +55,12 @@ export default async function DashboardPage() {
 
       <div className="grid gap-4 sm:grid-cols-3">
         <StatCard label="Family members" value={familyCount} icon={Users} href="/family" />
-        <StatCard label="Orders in progress" value={overview.openOrders} hint="Bills, gifts and bookings" icon={PackageOpen} />
+        <StatCard label="Orders in progress" value={overview.openOrders} hint="Not yet completed" icon={PackageOpen} />
         <StatCard label="Spent this month" value={formatMoney(overview.spentThisMonthCents)} hint="After refunds" icon={Wallet} href="/activity" />
       </div>
 
       <div className="mt-6 grid gap-4 md:grid-cols-3">
-        {QUICK.map((q) => (
+        {quick.map((q) => (
           <Link
             key={q.href}
             href={q.href}
@@ -124,28 +128,30 @@ export default async function DashboardPage() {
         </Section>
 
         <div className="space-y-6">
-          <Section title="Upcoming visits">
-            {overview.upcomingBookings.length ? (
-              <ul className="divide-y">
-                {overview.upcomingBookings.map((b) => (
-                  <li key={b._id.toString()}>
-                    <Link href={`/services/bookings/${b._id}`} className="flex items-start gap-3 px-5 py-3 hover:bg-muted/50">
-                      <CalendarDays className="mt-0.5 size-4 text-muted-foreground" />
-                      <div className="min-w-0 flex-1 text-sm">
-                        <p className="truncate font-medium">{b.offeringTitle}</p>
-                        <p className="text-xs text-muted-foreground">
-                          {formatDate(b.date)} · {b.timeSlot} · {b.recipient.city}
-                        </p>
-                      </div>
-                      <StatusBadge status={b.status} />
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="px-5 py-4 text-sm text-muted-foreground">No visits scheduled.</p>
-            )}
-          </Section>
+          {showBookings && (
+            <Section title="Upcoming visits">
+              {overview.upcomingBookings.length ? (
+                <ul className="divide-y">
+                  {overview.upcomingBookings.map((b) => (
+                    <li key={b._id.toString()}>
+                      <Link href={`/services/bookings/${b._id}`} className="flex items-start gap-3 px-5 py-3 hover:bg-muted/50">
+                        <CalendarDays className="mt-0.5 size-4 text-muted-foreground" />
+                        <div className="min-w-0 flex-1 text-sm">
+                          <p className="truncate font-medium">{b.offeringTitle}</p>
+                          <p className="text-xs text-muted-foreground">
+                            {formatDate(b.date)} · {b.timeSlot} · {b.recipient.city}
+                          </p>
+                        </div>
+                        <StatusBadge status={b.status} />
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="px-5 py-4 text-sm text-muted-foreground">No visits scheduled.</p>
+              )}
+            </Section>
+          )}
           <Section title="Gifts on the way">
             {overview.upcomingDeliveries.length ? (
               <ul className="divide-y">

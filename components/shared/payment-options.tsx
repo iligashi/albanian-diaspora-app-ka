@@ -6,7 +6,7 @@ import { Field, selectClass } from "@/components/shared/form"
 import { REPEAT_OPTIONS } from "@/lib/domain/plans"
 import { formatMoney } from "@/lib/money"
 import { cn } from "@/lib/utils"
-import type { WalletOption } from "@/lib/wallet-options"
+import type { CheckoutOptions } from "@/lib/checkout-options"
 
 const REPEAT_HINTS = {
   bill: "We'll pay the same amount on the same day each time. Pause or cancel anytime under Plans.",
@@ -23,13 +23,13 @@ const ALLOWED_REPEATS: Record<keyof typeof REPEAT_HINTS, string[]> = {
 
 /** "Pay with" (card or a wallet) and "Repeat" for the bill, gift and booking forms. */
 export function PaymentOptions({
-  wallets,
+  checkout: { wallets, allowRepeat },
   totalCents,
   kind,
   values,
   errors,
 }: {
-  wallets: WalletOption[]
+  checkout: CheckoutOptions
   totalCents: number | null
   kind: keyof typeof REPEAT_HINTS
   values: Record<string, string>
@@ -63,18 +63,20 @@ export function PaymentOptions({
         {errors.payWith ? <p className="text-xs font-medium text-destructive">{errors.payWith}</p> : null}
       </fieldset>
 
-      <Field label="Repeat" name="repeat" error={errors.repeat} hint={repeat !== "once" ? REPEAT_HINTS[kind] : undefined}>
-        <div className="relative">
-          <Repeat className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-          <select id="repeat" name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value)} className={cn(selectClass, "pl-9")}>
-            {REPEAT_OPTIONS.filter((o) => ALLOWED_REPEATS[kind].includes(o.value)).map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      </Field>
+      {allowRepeat && (
+        <Field label="Repeat" name="repeat" error={errors.repeat} hint={repeat !== "once" ? REPEAT_HINTS[kind] : undefined}>
+          <div className="relative">
+            <Repeat className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+            <select id="repeat" name="repeat" value={repeat} onChange={(e) => setRepeat(e.target.value)} className={cn(selectClass, "pl-9")}>
+              {REPEAT_OPTIONS.filter((o) => ALLOWED_REPEATS[kind].includes(o.value)).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </Field>
+      )}
     </div>
   )
 }

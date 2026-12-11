@@ -8,6 +8,7 @@ import { z } from "zod"
 import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
 import { deleteRecipient, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { getBillProvider } from "@/lib/domain/catalog"
+import { assertFeature, isEnabled } from "@/lib/features"
 import { parsePaymentSource } from "@/lib/services/core"
 import { attachVoiceNote, readUpload } from "@/lib/services/media"
 import { createPlan } from "@/lib/services/plans"
@@ -32,6 +33,12 @@ export async function deleteRecipientAction(recipientId: string): Promise<Action
   })
 }
 
+/** Paying from a wallet and repeating an order are separate features; refuse them while switched off. */
+function assertCheckoutChoices(input: { payWith: string; repeat: string }) {
+  if (input.payWith !== "card") assertFeature("wallets")
+  if (input.repeat !== "once") assertFeature("plans")
+}
+
 /** Creates a recurring plan from the order the customer just placed, when they chose "Repeat". */
 async function maybeCreatePlan(customerId: string, repeat: string, plan: Parameters<typeof createPlan>[1]) {
   if (repeat === "once") return
@@ -41,8 +48,10 @@ async function maybeCreatePlan(customerId: string, repeat: string, plan: Paramet
 export async function payBillAction(_: ActionState, formData: FormData): Promise<ActionState> {
   let id = ""
   const result = await runAction(async () => {
+    assertFeature("bills")
     const user = await requireUser("customer")
     const input = parseForm(billSchema, formData)
+    assertCheckoutChoices(input)
     const bill = await payBill(user.id, input, { source: parsePaymentSource(input.payWith) })
     id = bill._id.toString()
     if (bill.status !== "payment_failed" && input.repeat !== "once") {
@@ -66,8 +75,9 @@ export async function placeGiftOrderAction(_: ActionState, formData: FormData): 
   const result = await runAction(async () => {
     const user = await requireUser("customer")
     const input = parseForm(giftOrderSchema, formData)
+    assertCheckoutChoices(input)
     // Check the voice note before charging, so a bad file never leaves a paid order behind.
-    const voice = await readUpload(formData.get("voiceNote"), "voice")
+    const voice = isEnabled("voice_notes") ? await readUpload(formData.get("voiceNote"), "voice") : null
     const order = await placeGiftOrder(user.id, input, { source: parsePaymentSource(input.payWith) })
     id = order._id.toString()
     if (order.status === "payment_failed") return
@@ -91,8 +101,10 @@ export async function placeGiftOrderAction(_: ActionState, formData: FormData): 
 export async function requestBookingAction(_: ActionState, formData: FormData): Promise<ActionState> {
   let id = ""
   const result = await runAction(async () => {
+    assertFeature("bookings")
     const user = await requireUser("customer")
     const input = parseForm(bookingSchema, formData)
+    assertCheckoutChoices(input)
     const booking = await requestBooking(user.id, input, { source: parsePaymentSource(input.payWith) })
     id = booking._id.toString()
     if (booking.status !== "payment_failed" && input.repeat !== "once") {
@@ -122,6 +134,7 @@ export async function cancelGiftOrderAction(orderId: string, to: string): Promis
 
 export async function cancelBookingAction(bookingId: string, to: string): Promise<ActionState> {
   return runAction(async () => {
+    assertFeature("bookings")
     const user = await requireUser("customer")
     await updateBooking({ id: user.id, role: "customer" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to))
     revalidatePath(`/services/bookings/${bookingId}`)
@@ -131,6 +144,7 @@ export async function cancelBookingAction(bookingId: string, to: string): Promis
 
 export async function reviewBookingAction(_: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
+    assertFeature("bookings")
     const user = await requireUser("customer")
     const input = parseForm(reviewSchema, formData)
     await reviewBooking(user.id, input)

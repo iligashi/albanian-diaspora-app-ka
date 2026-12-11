@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { formatMoney, serviceFeeCents } from "@/lib/money"
 import type { RecipientOption } from "@/lib/recipient-options"
-import type { WalletOption } from "@/lib/wallet-options"
+import type { CheckoutOptions } from "@/lib/checkout-options"
 import { placeGiftOrderAction } from "../../customer-actions"
 
 function isoDate(daysAhead: number) {
@@ -23,14 +23,16 @@ export function GiftOrderForm({
   recipients,
   servedCities,
   vendorName,
-  wallets,
+  checkout,
+  allowVoiceNote,
   preselect,
 }: {
   product: { id: string; name: string; priceCents: number }
   recipients: RecipientOption[]
   servedCities: string[]
   vendorName: string
-  wallets: WalletOption[]
+  checkout: CheckoutOptions
+  allowVoiceNote: boolean
   preselect?: string
 }) {
   const [state, action] = useActionState(placeGiftOrderAction, {})
@@ -87,9 +89,11 @@ export function GiftOrderForm({
         <Field label="Gift message" name="message" error={e.message} hint={`${message.length}/500 · Printed on a card and delivered with the gift`}>
           <Textarea id="message" name="message" rows={4} maxLength={500} value={message} onChange={(ev) => setMessage(ev.target.value)} placeholder="Gëzuar ditëlindjen…" />
         </Field>
-        <Field label="Voice message" name="voiceNote" error={e.voiceNote}>
-          <VoiceRecorder name="voiceNote" />
-        </Field>
+        {allowVoiceNote && (
+          <Field label="Voice message" name="voiceNote" error={e.voiceNote}>
+            <VoiceRecorder name="voiceNote" />
+          </Field>
+        )}
       </div>
 
       <aside className="h-fit space-y-4 rounded-xl border bg-card p-5 lg:sticky lg:top-24">
@@ -101,7 +105,7 @@ export function GiftOrderForm({
           ]}
           total={formatMoney(subtotal + fee)}
         />
-        <PaymentOptions wallets={wallets} totalCents={subtotal + fee} kind="gift" values={v} errors={e} />
+        <PaymentOptions checkout={checkout} totalCents={subtotal + fee} kind="gift" values={v} errors={e} />
         <TestModeNote />
         <SubmitButton className="w-full" disabled={eligible.length === 0} pendingText="Placing order…">
           Pay {formatMoney(subtotal + fee)}

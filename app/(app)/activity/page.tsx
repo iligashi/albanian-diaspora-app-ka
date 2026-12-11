@@ -3,6 +3,7 @@ import Link from "next/link"
 import { Wallet } from "lucide-react"
 import { EmptyState, PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { linkIfEnabled } from "@/lib/features"
 import { formatMoney } from "@/lib/money"
 import { Transaction } from "@/lib/models"
 import { cn, formatDateTime } from "@/lib/utils"
@@ -35,6 +36,7 @@ export default async function ActivityPage() {
               {transactions.map((t) => {
                 const refund = t.type === "refund"
                 const failed = t.status === "failed"
+                const href = linkIfEnabled(`${HREF[t.subjectKind]}${t.subjectId}`)
                 return (
                   <tr key={t._id.toString()}>
                     <td className="whitespace-nowrap px-5 py-3 text-muted-foreground">{formatDateTime(t.createdAt)}</td>
@@ -43,9 +45,13 @@ export default async function ActivityPage() {
                       {failed && <span className="ml-2 text-xs font-medium text-destructive">Failed</span>}
                     </td>
                     <td className="px-5 py-3">
-                      <Link href={`${HREF[t.subjectKind]}${t.subjectId}`} className="font-mono text-xs text-primary hover:underline">
-                        {t.subjectReference}
-                      </Link>
+                      {href ? (
+                        <Link href={href} className="font-mono text-xs text-primary hover:underline">
+                          {t.subjectReference}
+                        </Link>
+                      ) : (
+                        <span className="font-mono text-xs text-muted-foreground">{t.subjectReference}</span>
+                      )}
                     </td>
                     <td className={cn("tabular whitespace-nowrap px-5 py-3 text-right font-medium", refund && "text-emerald-700", failed && "text-muted-foreground line-through")}>
                       {refund ? "+" : "−"}
