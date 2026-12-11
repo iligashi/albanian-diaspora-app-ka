@@ -3,6 +3,7 @@ import type { Model, Types } from "mongoose"
 import { assertTransition, type Actor } from "../domain/workflow"
 import { Notification, Transaction, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
+import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
 import { cardPayments, paymentProvider } from "../payments"
 
 /** An error whose message is safe to show to the user. */
@@ -36,18 +37,23 @@ export function assertCanPay(source: PaymentSource = { type: "card" }) {
   if (source.type === "card" && cardPayments() === "unavailable") throw new AppError(CARD_PAYMENTS_UNAVAILABLE)
 }
 
+/** Currency of a stored money record. Records written before currencies were stored are in the default (EUR). */
+export function currencyOf(record: { currency?: string | null }): Currency {
+  return (record.currency as Currency | undefined) ?? DEFAULT_CURRENCY
+}
+
 /** Charges the customer and records the attempt in the ledger, whatever the outcome. */
-export async function charge(subject: Subject, amountCents: number, source: PaymentSource = { type: "card" }) {
+export async function charge(subject: Subject, amount: Money, source: PaymentSource = { type: "card" }) {
   const { debitWallet, rewardReferral } = await import("./wallet")
   let provider: string
   let result: { ok: true; providerReference: string } | { ok: false; reason: string }
   if (source.type === "wallet") {
     provider = "wallet"
-    result = await debitWallet(source.walletId, subject.customer, amountCents, { kind: subject.kind, id: subject.id, description: subject.description })
+    result = await debitWallet(source.walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description })
   } else {
     const card = paymentProvider()
     provider = card.name
-    result = await card.charge({ amountCents, description: subject.description, reference: subject.reference, customerId: subject.customer.toString() })
+    result = await card.charge({ amount, description: subject.description, reference: subject.reference, customerId: subject.customer.toString() })
   }
   await Transaction.create({
     customer: subject.customer,
@@ -56,7 +62,8 @@ export async function charge(subject: Subject, amountCents: number, source: Paym
     subjectReference: subject.reference,
     description: subject.description,
     type: "charge",
-    amountCents,
+    amountCents: amount.amount,
+    currency: amount.currency,
     provider,
     providerReference: result.ok ? result.providerReference : undefined,
     wallet: source.type === "wallet" ? source.walletId : undefined,
@@ -75,16 +82,20 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId) {
   const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
   const original = charges.find((t) => t.type === "charge")
   if (!original) return
-  const alreadyRefunded = charges.filter((t) => t.type === "refund").reduce((sum, t) => sum + t.amountCents, 0)
-  const amount = original.amountCents - alreadyRefunded
-  if (amount <= 0) return
+  const currency = currencyOf(original)
+  const alreadyRefunded = sum(
+    charges.filter((t) => t.type === "refund").map((t) => money(t.amountCents, currencyOf(t))),
+    currency,
+  )
+  const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
+  if (!isPositive(amount)) return
 
   let result: { ok: true; providerReference: string } | { ok: false; reason: string }
   if (original.provider === "wallet" && original.wallet) {
     const { creditWallet } = await import("./wallet")
     result = await creditWallet(original.wallet, original.customer, amount, "refund", `Refund: ${original.description}`, { kind, id, description: original.description })
   } else {
-    result = await paymentProvider().refund({ providerReference: original.providerReference!, amountCents: amount })
+    result = await paymentProvider().refund({ providerReference: original.providerReference!, amount })
   }
   await Transaction.create({
     customer: original.customer,
@@ -93,7 +104,8 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId) {
     subjectReference: original.subjectReference,
     description: `Refund: ${original.description}`,
     type: "refund",
-    amountCents: amount,
+    amountCents: amount.amount,
+    currency: amount.currency,
     provider: original.provider,
     wallet: original.wallet,
     providerReference: result.ok ? result.providerReference : undefined,

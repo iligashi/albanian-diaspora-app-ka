@@ -3,11 +3,12 @@ import { Types } from "mongoose"
 import type { z } from "zod"
 import { getBillProvider } from "../domain/catalog"
 import { billMachine, bookingMachine, giftMachine, type Actor, type BookingStatus, type GiftStatus } from "../domain/workflow"
-import { formatMoney, serviceFeeCents } from "../money"
+import { add, DEFAULT_CURRENCY, format, money, times } from "../domain/money"
+import { serviceFee } from "../money"
 import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
-import { AppError, assertCanPay, charge, notify, refund, transition, type PaymentSource } from "./core"
+import { AppError, assertCanPay, charge, currencyOf, notify, refund, transition, type PaymentSource } from "./core"
 
 /** Options shared by every order: how to pay, and the recurring plan that created it (if any). */
 export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
@@ -62,7 +63,10 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   assertCanPay(opts.source)
   const recipient = await ownedRecipient(customerId, input.recipientId)
   const provider = getBillProvider(input.provider)!
-  const feeCents = serviceFeeCents(input.amount)
+  // Utility bills in Kosovo are in euros.
+  const amount = money(input.amount, DEFAULT_CURRENCY)
+  const fee = serviceFee(amount)
+  const total = add(amount, fee)
   const bill = await Bill.create({
     reference: makeReference("BL"),
     customer: customerId,
@@ -70,9 +74,10 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     provider: input.provider,
     accountNumber: input.accountNumber,
     period: input.period,
-    amountCents: input.amount,
-    feeCents,
-    totalCents: input.amount + feeCents,
+    amountCents: amount.amount,
+    feeCents: fee.amount,
+    totalCents: total.amount,
+    currency: total.currency,
     status: billMachine.initial,
     plan: opts.planId,
     events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
@@ -80,7 +85,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
 
   const result = await charge(
     { kind: "bill", id: bill._id, reference: bill.reference, customer: bill.customer, description: `${provider.name} bill for ${recipient.fullName}` },
-    bill.totalCents,
+    total,
     opts.source,
   )
   const { updated } = await transition({
@@ -92,7 +97,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     note: result.ok ? undefined : result.reason,
   })
   if (result.ok) {
-    await notifyAdmins("Bill to settle", `${bill.reference}: ${formatMoney(bill.amountCents)} to ${provider.name}.`, "/admin/bills")
+    await notifyAdmins("Bill to settle", `${bill.reference}: ${format(amount)} to ${provider.name}.`, "/admin/bills")
   }
   return updated
 }
@@ -112,17 +117,20 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     throw new AppError(`${vendor.businessName} doesn't deliver to ${recipient.city}. Choose a shop that does.`)
   }
 
-  const subtotalCents = product.priceCents * input.quantity
-  const feeCents = serviceFeeCents(subtotalCents)
+  const unitPrice = money(product.priceCents, currencyOf(product))
+  const subtotal = times(unitPrice, input.quantity)
+  const fee = serviceFee(subtotal)
+  const total = add(subtotal, fee)
   const order = await GiftOrder.create({
     reference: makeReference("GF"),
     customer: customerId,
     vendor: vendor._id,
     recipient: snapshot(recipient),
-    items: [{ product: product._id, name: product.name, unitPriceCents: product.priceCents, quantity: input.quantity }],
-    subtotalCents,
-    feeCents,
-    totalCents: subtotalCents + feeCents,
+    items: [{ product: product._id, name: product.name, unitPriceCents: unitPrice.amount, quantity: input.quantity }],
+    subtotalCents: subtotal.amount,
+    feeCents: fee.amount,
+    totalCents: total.amount,
+    currency: total.currency,
     message: input.message,
     deliveryDate: input.deliveryDate,
     status: giftMachine.initial,
@@ -132,7 +140,7 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
 
   const result = await charge(
     { kind: "gift", id: order._id, reference: order.reference, customer: order.customer, description: `${product.name} for ${recipient.fullName}` },
-    order.totalCents,
+    total,
     opts.source,
   )
   const { updated } = await transition({
@@ -208,7 +216,9 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
   })
   if (clash) throw new AppError("That time slot was just taken. Please pick another one.")
 
-  const feeCents = serviceFeeCents(offering.priceCents)
+  const price = money(offering.priceCents, currencyOf(offering))
+  const fee = serviceFee(price)
+  const total = add(price, fee)
   const booking = await Booking.create({
     reference: makeReference("BK"),
     customer: customerId,
@@ -220,9 +230,10 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     date: input.date,
     timeSlot: input.timeSlot,
     notes: input.notes,
-    priceCents: offering.priceCents,
-    feeCents,
-    totalCents: offering.priceCents + feeCents,
+    priceCents: price.amount,
+    feeCents: fee.amount,
+    totalCents: total.amount,
+    currency: total.currency,
     status: bookingMachine.initial,
     plan: opts.planId,
     events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
@@ -230,7 +241,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
 
   const result = await charge(
     { kind: "booking", id: booking._id, reference: booking.reference, customer: booking.customer, description: `${offering.title} for ${recipient.fullName}` },
-    booking.totalCents,
+    total,
     opts.source,
   )
   const { updated } = await transition({

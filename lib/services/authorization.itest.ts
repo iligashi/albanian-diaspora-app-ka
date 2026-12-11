@@ -8,6 +8,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
+import { money } from "../domain/money"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
@@ -141,11 +142,11 @@ describe("customers can't touch another customer's things", () => {
 
   it("can't see, top up, invite to, leave or spend from a wallet they aren't in", async () => {
     await assert.rejects(wallet.memberWallet(mallory.id, arbenWallet), NOT_FOUND)
-    await assert.rejects(wallet.topUp(mallory.id, arbenWallet, 1000), NOT_FOUND)
+    await assert.rejects(wallet.topUp(mallory.id, arbenWallet, money(1000)), NOT_FOUND)
     await assert.rejects(wallet.inviteToWallet(mallory.id, arbenWallet, "someone@demo.test"), NOT_FOUND)
     await assert.rejects(wallet.leaveWallet(mallory.id, arbenWallet), NOT_FOUND)
     const before = (await M.Wallet.findById(arbenWallet).lean())!.balanceCents
-    const debit = await wallet.debitWallet(arbenWallet, mallory.id, 100, { kind: "gift", id: new Types.ObjectId(), description: "x" })
+    const debit = await wallet.debitWallet(arbenWallet, mallory.id, money(100), { kind: "gift", id: new Types.ObjectId(), description: "x" })
     assert.equal(debit.ok, false)
     assert.equal((await M.Wallet.findById(arbenWallet).lean())!.balanceCents, before)
   })

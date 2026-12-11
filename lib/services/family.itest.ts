@@ -6,6 +6,7 @@ import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
+import { money } from "../domain/money"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
@@ -129,7 +130,7 @@ describe("family wallet", () => {
 
   it("adds top-ups and reports who contributed what", async () => {
     const before = await balance()
-    await wallet.topUp(besa.id, familyWallet, 5000)
+    await wallet.topUp(besa.id, familyWallet, money(5000))
     assert.equal(await balance(), before + 5000)
     const totals = await wallet.contributions(new mongoose.Types.ObjectId(familyWallet))
     const besaTotal = totals.find((t) => t._id.toString() === besa.id)
@@ -198,8 +199,8 @@ describe("referrals", () => {
     const before = await balance((await wallet.personalWallet(arben.id))._id.toString())
     await orders.payBill(newbie._id.toString(), { ...bill(1000), recipientId: r._id.toString() })
     await orders.payBill(newbie._id.toString(), { ...bill(1000), recipientId: r._id.toString() })
-    assert.equal(await balance((await wallet.personalWallet(arben.id))._id.toString()), before + wallet.REFERRAL_BONUS_CENTS)
-    assert.equal(await balance((await wallet.personalWallet(newbie._id))._id.toString()), wallet.REFERRAL_BONUS_CENTS)
+    assert.equal(await balance((await wallet.personalWallet(arben.id))._id.toString()), before + wallet.REFERRAL_BONUS.amount)
+    assert.equal(await balance((await wallet.personalWallet(newbie._id))._id.toString()), wallet.REFERRAL_BONUS.amount)
   })
 })
 

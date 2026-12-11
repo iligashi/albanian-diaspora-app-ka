@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
+import { DEFAULT_CURRENCY, money } from "@/lib/domain/money"
 import { formatMoney } from "@/lib/money"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
@@ -26,7 +27,8 @@ export async function topUpAction(_: ActionState, formData: FormData): Promise<A
     assertFeature("wallets")
     const user = await requireUser("customer")
     const input = parseForm(topUpSchema, formData)
-    await topUp(user.id, input.walletId, input.amount)
+    // Wallets hold euros; the form asks for an amount in them.
+    await topUp(user.id, input.walletId, money(input.amount, DEFAULT_CURRENCY))
     revalidatePath("/wallet", "layout")
     return { ok: true, message: `${formatMoney(input.amount)} added` }
   })

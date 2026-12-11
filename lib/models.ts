@@ -8,13 +8,16 @@ import {
   TIME_SLOTS,
   VENDOR_KINDS,
 } from "./domain/catalog"
+import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { PLAN_INTERVALS } from "./domain/plans"
 import { BILL_STATUSES, BOOKING_STATUSES, GIFT_STATUSES } from "./domain/workflow"
 
 /**
- * All money fields are integer cents (EUR). Orders keep a snapshot of the
- * recipient and line items so history stays correct if those are edited later.
+ * Money fields (`…Cents`) are integer minor units, and every record that holds money
+ * stores the `currency` they are in (see lib/domain/money.ts). Orders keep a snapshot
+ * of the recipient and line items so history stays correct if those are edited later.
  */
+const currencyField = { type: String, enum: CURRENCY_CODES, default: DEFAULT_CURRENCY, required: true } as const
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function model<S extends Schema<any, any, any, any, any, any, any, any>>(name: string, schema: S) {
@@ -128,6 +131,7 @@ const productSchema = new Schema(
     description: { type: String, trim: true, maxlength: 1000 },
     category: { type: String, enum: GIFT_CATEGORIES, required: true },
     priceCents: { type: Number, required: true, min: 0 },
+    currency: currencyField,
     active: { type: Boolean, default: true },
   },
   { timestamps: true },
@@ -143,6 +147,7 @@ const offeringSchema = new Schema(
     description: { type: String, trim: true, maxlength: 1000 },
     category: { type: String, enum: SERVICE_CATEGORIES, required: true },
     priceCents: { type: Number, required: true, min: 0 },
+    currency: currencyField,
     durationMinutes: { type: Number, min: 15 },
     active: { type: Boolean, default: true },
   },
@@ -163,6 +168,7 @@ const billSchema = new Schema(
     accountNumber: { type: String, required: true, trim: true },
     period: { type: String, trim: true },
     amountCents: { type: Number, required: true, min: 1 },
+    currency: currencyField,
     feeCents: { type: Number, required: true, min: 0 },
     totalCents: { type: Number, required: true, min: 1 },
     status: { type: String, enum: BILL_STATUSES, required: true, index: true },
@@ -192,6 +198,7 @@ const giftOrderSchema = new Schema(
       },
     ],
     subtotalCents: { type: Number, required: true },
+    currency: currencyField,
     feeCents: { type: Number, required: true },
     totalCents: { type: Number, required: true },
     message: { type: String, trim: true, maxlength: 500 },
@@ -220,6 +227,7 @@ const bookingSchema = new Schema(
     timeSlot: { type: String, enum: TIME_SLOTS, required: true },
     notes: { type: String, trim: true, maxlength: 1000 },
     priceCents: { type: Number, required: true },
+    currency: currencyField,
     feeCents: { type: Number, required: true },
     totalCents: { type: Number, required: true },
     status: { type: String, enum: BOOKING_STATUSES, required: true, index: true },
@@ -253,6 +261,7 @@ const transactionSchema = new Schema(
     description: { type: String, required: true },
     type: { type: String, enum: ["charge", "refund"], required: true },
     amountCents: { type: Number, required: true },
+    currency: currencyField,
     /** "test" for cards, or "wallet". */
     provider: { type: String, required: true },
     providerReference: String,
@@ -298,6 +307,7 @@ const walletSchema = new Schema(
       },
     ],
     balanceCents: { type: Number, required: true, default: 0, min: 0 },
+    currency: currencyField,
   },
   { timestamps: true },
 )
@@ -316,6 +326,7 @@ const walletEntrySchema = new Schema(
     type: { type: String, enum: WALLET_ENTRY_TYPES, required: true },
     /** Signed: positive adds to the balance, negative spends from it. */
     amountCents: { type: Number, required: true },
+    currency: currencyField,
     balanceAfterCents: { type: Number, required: true },
     description: { type: String, required: true },
     subjectKind: { type: String, enum: ["bill", "gift", "booking"] },
@@ -379,6 +390,8 @@ const planSchema = new Schema(
     nextRunAt: { type: Date, required: true },
     status: { type: String, enum: ["active", "paused", "cancelled"], default: "active", required: true },
     bill: { provider: String, accountNumber: String, amountCents: Number },
+    /** Currency of the amounts this plan pays; every order it places is in it. */
+    currency: currencyField,
     gift: { productId: Schema.Types.ObjectId, quantity: Number, message: String },
     booking: { offeringId: Schema.Types.ObjectId, timeSlot: String, notes: String },
     runs: { type: Number, default: 0 },

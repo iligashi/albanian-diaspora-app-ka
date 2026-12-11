@@ -1,5 +1,6 @@
 import "server-only"
 import type { z } from "zod"
+import { DEFAULT_CURRENCY } from "../domain/money"
 import { Offering, Product, User, Vendor, type VendorDoc } from "../models"
 import type { offeringSchema, productSchema, vendorProfileSchema } from "../validation"
 import { AppError, notify } from "./core"
@@ -39,7 +40,8 @@ export async function saveProduct(userId: string, input: z.infer<typeof productS
     if (res.matchedCount === 0) throw new AppError("Product not found.")
     return
   }
-  await Product.create({ ...data, vendor: vendor._id })
+  // Shops in Kosovo price in euros; the currency is fixed when the item is listed.
+  await Product.create({ ...data, currency: DEFAULT_CURRENCY, vendor: vendor._id })
 }
 
 export async function saveOffering(userId: string, input: z.infer<typeof offeringSchema>, offeringId?: string) {
@@ -58,5 +60,5 @@ export async function saveOffering(userId: string, input: z.infer<typeof offerin
     if (res.matchedCount === 0) throw new AppError("Service not found.")
     return
   }
-  await Offering.create({ ...data, vendor: vendor._id })
+  await Offering.create({ ...data, currency: DEFAULT_CURRENCY, vendor: vendor._id })
 }

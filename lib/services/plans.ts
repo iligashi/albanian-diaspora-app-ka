@@ -1,6 +1,7 @@
 import "server-only"
 import { addDays, startOfDay } from "date-fns"
 import { Types } from "mongoose"
+import { DEFAULT_CURRENCY } from "../domain/money"
 import { MAX_CONSECUTIVE_FAILURES, nextOccurrenceAfter, runAtFor, type PlanInterval, type PlanKind } from "../domain/plans"
 import { Plan, type PlanDoc } from "../models"
 import { formatDate } from "../utils"
@@ -32,6 +33,8 @@ export async function createPlan(customerId: string, input: PlanInput) {
   const nextOccurrence = nextOccurrenceAfter(input.firstOccurrence, input.interval)
   return Plan.create({
     customer: customerId,
+    // Every order a plan places is priced in euros today (see lib/domain/money.ts).
+    currency: DEFAULT_CURRENCY,
     kind: input.kind,
     title: input.title,
     recipientId: input.recipientId,
