@@ -25,7 +25,7 @@ delivery-proof media.
 The code is already in a fairly good place on some roadmap principles:
 
 - Money is integer minor units with an explicit `currency` on every record, computed through the `Money` value object (`lib/domain/money.ts`).
-- Orders snapshot the recipient and line items.
+- Orders snapshot the recipient (with their notes for vendors), the line items (name, category, description, price), the shop or provider name and the pricing. Those fields are immutable after creation (task 14).
 - Order lifecycles are explicit state machines with compare-and-set transitions.
 - Wallet debits are guarded atomically.
 - Plans are claimed atomically.

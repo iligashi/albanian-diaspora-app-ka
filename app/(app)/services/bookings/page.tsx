@@ -7,7 +7,8 @@ import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primiti
 import { Button } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
-import { Booking, Vendor } from "@/lib/models"
+import { Booking } from "@/lib/models"
+import { vendorNamesFor } from "@/lib/order-names"
 import { formatDate } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Bookings" }
@@ -15,9 +16,7 @@ export const metadata: Metadata = { title: "Bookings" }
 export default async function BookingsPage() {
   const user = await requireUser("customer")
   const bookings = await Booking.find({ customer: user.id }).sort({ date: -1 }).limit(100).lean()
-  const vendors = new Map(
-    (await Vendor.find({ _id: { $in: bookings.map((b) => b.vendor) } }).select("businessName").lean()).map((v) => [v._id.toString(), v.businessName]),
-  )
+  const providerName = await vendorNamesFor(bookings)
 
   return (
     <>
@@ -48,7 +47,7 @@ export default async function BookingsPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{b.offeringTitle}</p>
                   <p className="truncate text-xs text-muted-foreground">
-                    {formatDate(b.date)}, {b.timeSlot} · {b.recipient.fullName}, {b.recipient.city} · {vendors.get(b.vendor.toString())}
+                    {formatDate(b.date)}, {b.timeSlot} · {b.recipient.fullName}, {b.recipient.city} · {providerName(b)}
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-1">

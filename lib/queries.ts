@@ -1,7 +1,7 @@
 import "server-only"
 import { startOfMonth } from "date-fns"
 import { Types } from "mongoose"
-import { getBillProvider } from "./domain/catalog"
+import { billProviderName } from "./order-names"
 import { Bill, Booking, GiftOrder, Transaction } from "./models"
 
 /**
@@ -36,7 +36,7 @@ export async function customerActivity(customerId: string, limit = 8): Promise<A
       kind: "bill" as const,
       id: b._id.toString(),
       reference: b.reference,
-      title: `${getBillProvider(b.provider)?.name ?? b.provider} bill`,
+      title: `${billProviderName(b)} bill`,
       subtitle: `For ${b.recipient.fullName}`,
       status: b.status,
       totalCents: b.totalCents,

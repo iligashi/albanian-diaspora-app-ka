@@ -215,7 +215,13 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 - Records written before the currency was stored are treated as EUR; `npm run backfill:currency -- --apply` writes it onto them (a dry run without `--apply`).
 - Every charge and refund is written to a `Transaction` ledger; wallet movements also go to a `WalletEntry` ledger with the balance after each entry.
 - Wallet debits are a single atomic update guarded by `balanceCents >= amount`, so siblings paying at the same moment can never overdraw it. Refunds of wallet payments return to the wallet.
-- Orders store a **snapshot** of the recipient and line items, so editing a family member or product never rewrites history.
+- Orders store a **snapshot** of what they were placed for, so editing a family member or product, or renaming a shop, never rewrites history:
+  - the recipient, including their notes for vendors;
+  - each item's name, category, description and unit price;
+  - the shop's or provider's name, and the bill provider's name;
+  - the prices and the fee rule.
+
+  These fields are `immutable` in the schema, so Mongoose drops any later update to them, nested paths included. Only status, events, proof photos, voice notes and reviews change after an order is placed. The shop's phone number is deliberately read live, because it's for contacting them now. For orders placed before the names were saved, `npm run backfill:snapshots -- --apply` fills in today's shop and provider names (a dry run without `--apply`).
 
 ### Recurring plans and scheduled jobs
 

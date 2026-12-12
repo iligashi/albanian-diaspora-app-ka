@@ -4,6 +4,7 @@ import { SubNav } from "@/components/shared/filters"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { getBillProvider } from "@/lib/domain/catalog"
+import { billProviderName } from "@/lib/order-names"
 import { formatMoney } from "@/lib/money"
 import { Bill, User } from "@/lib/models"
 import { formatDateTime } from "@/lib/utils"
@@ -46,7 +47,7 @@ export default async function AdminBillsPage({ searchParams }: { searchParams: P
               <article key={b._id.toString()} className="flex flex-col gap-4 rounded-xl border bg-card p-5 lg:flex-row lg:items-center">
                 <div className="grid flex-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[1.2fr_1fr_auto]">
                   <div>
-                    <p className="font-semibold">{provider?.name}</p>
+                    <p className="font-semibold">{billProviderName(b)}</p>
                     <p className="text-xs text-muted-foreground">
                       {b.reference} · paid {formatDateTime(b.createdAt)}
                     </p>

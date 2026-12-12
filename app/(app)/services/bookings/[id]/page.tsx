@@ -23,6 +23,8 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
   const booking = await Booking.findOne({ _id: id, customer: user.id }).lean()
   if (!booking) notFound()
   const vendor = await Vendor.findById(booking.vendor).lean()
+  // The name the booking was made with; the phone number is the provider's current one.
+  const providerName = booking.vendorName || vendor?.businessName || "Deleted provider"
 
   const ended = ["declined", "cancelled"].includes(booking.status) ? humanize(booking.status) : undefined
   const actions = availableActions(bookingMachine, booking.status, "customer")
@@ -40,7 +42,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
         <div className="mb-6 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
           <p>
-            <strong>Booking requested.</strong> {vendor?.businessName} will confirm shortly. We&apos;ll let you know.
+            <strong>Booking requested.</strong> {providerName} will confirm shortly. We&apos;ll let you know.
           </p>
         </div>
       )}
@@ -79,7 +81,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
               items={[
                 ["Where", `${booking.recipient.fullName}, ${booking.recipient.addressLine}, ${booking.recipient.city}`],
                 ["When", `${formatDate(booking.date)}, ${booking.timeSlot}`],
-                ["Provider", vendor ? `${vendor.businessName} · ${vendor.phone}` : null],
+                ["Provider", vendor ? `${providerName} · ${vendor.phone}` : providerName],
                 ["Category", humanize(booking.category)],
                 ["Your notes", booking.notes],
               ]}

@@ -49,10 +49,11 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               items={[
                 ["Customer", customer ? `${customer.firstName} ${customer.lastName} · ${customer.email}` : "Deleted account"],
                 ["Customer phone", customer?.phone || "Not given"],
-                ["Shop", vendor ? `${vendor.businessName} (${humanize(vendor.status)})` : "Deleted shop"],
+                ["Shop", shopLabel(order.vendorName, vendor)],
                 ["Shop phone", vendor?.phone ?? "Not given"],
                 ["Recipient", `${order.recipient.fullName} · ${order.recipient.phone}`],
                 ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
+                ["Delivery notes", order.recipient.notes],
               ]}
             />
           </Section>
@@ -118,4 +119,12 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
       </div>
     </>
   )
+}
+
+/** The shop name the order was placed with, its current status, and its current name if it has been renamed since. */
+function shopLabel(orderedFrom: string | null | undefined, vendor: { businessName: string; status: string } | null) {
+  if (!vendor) return orderedFrom ? `${orderedFrom} (deleted)` : "Deleted shop"
+  const name = orderedFrom || vendor.businessName
+  const renamed = orderedFrom && orderedFrom !== vendor.businessName ? `, now "${vendor.businessName}"` : ""
+  return `${name} (${humanize(vendor.status)}${renamed})`
 }

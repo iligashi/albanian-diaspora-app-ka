@@ -1,5 +1,5 @@
 import "server-only"
-import { getBillProvider } from "../domain/catalog"
+import { billProviderName } from "../order-names"
 import { billMachine } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
@@ -18,7 +18,7 @@ export async function settleBill(billId: string, settlementReference: string, by
     note: settlementReference,
     set: { settlementReference, settledAt: new Date() },
   })
-  const provider = getBillProvider(bill.provider)?.name ?? bill.provider
+  const provider = billProviderName(bill)
   await notify(bill.customer, `Bill ${bill.reference} paid`, `${provider} confirmed the payment. Receipt: ${settlementReference}.`, `/bills/${bill._id}`)
 }
 

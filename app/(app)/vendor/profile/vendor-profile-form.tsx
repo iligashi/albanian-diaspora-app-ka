@@ -38,6 +38,8 @@ export function VendorProfileForm({ existing, allowServices }: { existing: Exist
   return (
     <form action={action} className="max-w-3xl space-y-6 rounded-xl border bg-card p-5 sm:p-6" noValidate>
       <FormError state={state} />
+      {/* Outside the fieldset: a disabled fieldset doesn't submit its inputs, hidden ones included. */}
+      {existing && <input type="hidden" name="kind" value={existing.kind} />}
       <fieldset disabled={!!existing}>
         <legend className="mb-2 text-sm font-medium">What do you offer?</legend>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -58,7 +60,6 @@ export function VendorProfileForm({ existing, allowServices }: { existing: Exist
             </label>
           ))}
         </div>
-        {existing && <input type="hidden" name="kind" value={existing.kind} />}
         {existing && <p className="mt-2 text-xs text-muted-foreground">Contact support to change what your business offers.</p>}
       </fieldset>
 

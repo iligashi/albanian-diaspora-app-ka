@@ -22,6 +22,8 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
   const order = await GiftOrder.findOne({ _id: id, customer: user.id }).lean()
   if (!order) notFound()
   const vendor = await Vendor.findById(order.vendor).lean()
+  // The name the order was placed with; the phone number is the shop's current one.
+  const shopName = order.vendorName || vendor?.businessName || "Deleted shop"
 
   const lastProgress = lastProgressStatus(order.events, GIFT_STEPS)
   const ended = ["rejected", "cancelled"].includes(order.status) ? humanize(order.status) : undefined
@@ -40,7 +42,7 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
         <div className="mb-6 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
           <p>
-            <strong>Order placed.</strong> {vendor?.businessName} has been notified and will confirm shortly.
+            <strong>Order placed.</strong> {shopName} has been notified and will confirm shortly.
           </p>
         </div>
       )}
@@ -70,7 +72,7 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
                 ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
                 ["Phone", order.recipient.phone],
                 ["Delivery date", formatDate(order.deliveryDate)],
-                ["Shop", vendor ? `${vendor.businessName} · ${vendor.phone}` : null],
+                ["Shop", vendor ? `${shopName} · ${vendor.phone}` : shopName],
                 ["Message", order.message ? <span className="whitespace-pre-line italic">“{order.message}”</span> : null],
               ]}
             />
