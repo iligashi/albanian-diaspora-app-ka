@@ -182,6 +182,25 @@ Bills, gifts and bookings all follow the same sequence:
 - Responses use `Cache-Control: private` and a sandboxing CSP.
 - Missing: re-encoding, EXIF/GPS stripping, malware scanning, signed short-lived URLs, and an access audit.
 
+### 6.7 Concurrent writes (roadmap §3.4, task 17)
+
+Every write that two people, two tabs or a person and a background job can make at once is conditional. If the condition no longer holds, the write changes nothing and the person is told, rather than one change silently undoing another. A refused write throws `ConflictError` (`lib/services/core.ts`); server actions return its message with the code `stale_state`, the same code as a refused status change.
+
+| Write | Guard |
+|---|---|
+| Order status changes (`transition()`) | Compare-and-set on the current status (see 6.1). |
+| Edits from a form: product, service, business profile, family member | Explicit `version` field. The form sends the version it was opened with (pinned when the form opens); the update matches it and increments it. A stale save is refused with "changed somewhere else… open it again". Records from before the field existed count as version 0. A missing version is rejected, never defaulted. |
+| Shop approve/suspend, account enable/disable (admin) | Applies only if the status actually changes, so a repeat doesn't notify twice or overwrite who made the change and when. |
+| Plan pause/resume/cancel (customer) | Allowed moves only (cancelled is final), and compare-and-set on the status read. The runner pauses a failing plan only while it is still active, so it can't revive a plan the customer cancelled meanwhile. |
+| Plan runs | Claimed with a conditional update that also advances the next run (6.4). |
+| Delivery and job photos | The step and the 6-photo limit are checked again in the write, after the upload. A refused upload's file is deleted. |
+| Booking rating recount | Written only if its review count isn't lower than the stored one, so a slower recount can't overwrite a newer one. |
+| Wallet debits, invites, joins; referral rewards | Conditional updates (6.5). |
+| Deadline alerts | Claimed per (order, deadline), retried if not sent (6.1). |
+| Uniqueness (one shop per user, order references, emails) | Unique indexes. |
+
+Left as last-write-wins, on purpose: a person's own account profile and notification read state. Both are edited only by their owner and hold nothing another person depends on.
+
 ## 7. Verified risks (roadmap §1.3)
 
 Each risk below was confirmed by reading the code. Severity is for a launch with real money.

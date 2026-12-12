@@ -22,6 +22,8 @@ export type CatalogItem = {
   description: string
   active: boolean
   durationMinutes: string
+  /** The version this copy was loaded at; sent back so a save over a newer change is refused. */
+  version: number
 }
 
 export function CatalogItemDialog({ kind, item }: { kind: "gifts" | "services"; item?: CatalogItem }) {
@@ -54,6 +56,8 @@ export function CatalogItemDialog({ kind, item }: { kind: "gifts" | "services"; 
 function CatalogForm({ kind, item, onDone }: { kind: "gifts" | "services"; item?: CatalogItem; onDone: () => void }) {
   const save = kind === "gifts" ? saveProductAction : saveOfferingAction
   const [state, action] = useActionState(save.bind(null, item?.id), {})
+  // Pinned when the form opens: a refresh in the background mustn't turn a stale form into a current one.
+  const [version] = useState(item?.version)
   useActionFeedback(state, onDone)
   const v = { ...item, ...state.values }
   const e = state.fieldErrors ?? {}
@@ -63,6 +67,7 @@ function CatalogForm({ kind, item, onDone }: { kind: "gifts" | "services"; item?
   return (
     <form action={action} className="space-y-4" noValidate>
       <FormError state={state} />
+      {version !== undefined && <input type="hidden" name="version" value={version} />}
       <Field label={kind === "gifts" ? "Product name" : "Service title"} name={titleField} error={e[titleField]}>
         <Input id={titleField} name={titleField} defaultValue={(state.values?.[titleField] as string) ?? item?.title} />
       </Field>

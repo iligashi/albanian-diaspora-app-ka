@@ -1,0 +1,179 @@
+/**
+ * Conditional updates and version checks (roadmap task 17, §3.4) against a real
+ * (in-memory) MongoDB: a form saved over a newer change is refused instead of
+ * silently undoing it, status changes apply once when two people act at once, and
+ * checks made before a slow step are repeated in the write itself.
+ * Run with `npm run test:integration`.
+ */
+import { after, before, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import mongoose, { Types } from "mongoose"
+import { MongoMemoryServer } from "mongodb-memory-server"
+
+process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
+process.env.MONGODB_URI ??= "mongodb://unused"
+
+let M: typeof import("../models")
+let orders: typeof import("./orders")
+let vendorSvc: typeof import("./vendor")
+let adminSvc: typeof import("./admin")
+let plans: typeof import("./plans")
+let media: typeof import("./media")
+let server: MongoMemoryServer
+let arbenId: string
+let floraUserId: string
+let adminId: string
+
+const CONFLICT = { name: "ConflictError", code: "stale_state" }
+
+/** Of several attempts made at once, how many succeeded; the rest must be conflicts. */
+async function winners(attempts: Promise<unknown>[]) {
+  const results = await Promise.allSettled(attempts)
+  for (const r of results) if (r.status === "rejected") assert.equal((r.reason as { code?: string }).code, "stale_state", String(r.reason))
+  return results.filter((r) => r.status === "fulfilled").length
+}
+
+before(async () => {
+  M = await import("../models")
+  orders = await import("./orders")
+  vendorSvc = await import("./vendor")
+  adminSvc = await import("./admin")
+  plans = await import("./plans")
+  media = await import("./media")
+  server = await MongoMemoryServer.create()
+  await mongoose.connect(server.getUri("concurrency-tests"))
+  await (await import("../seed")).seedDemoData()
+  arbenId = (await M.User.findOne({ email: "arben@demo.test" }).lean())!._id.toString()
+  floraUserId = (await M.User.findOne({ email: "flora@demo.test" }).lean())!._id.toString()
+  adminId = (await M.User.findOne({ role: "admin" }).lean())!._id.toString()
+})
+
+after(async () => {
+  await mongoose.disconnect()
+  await server?.stop()
+})
+
+describe("forms carry the version they were opened with", () => {
+  const productForm = (price: number) => ({ name: "Seasonal bouquet", category: "flowers" as const, price, description: "Fresh seasonal flowers.", active: true })
+
+  it("a save from an older copy of a product is refused and leaves the newer price", async () => {
+    const vendor = (await M.Vendor.findOne({ user: floraUserId }).lean())!
+    const product = (await M.Product.findOne({ vendor: vendor._id }).lean())!
+    const id = product._id.toString()
+    const opened = product.version ?? 0
+
+    await vendorSvc.saveProduct(floraUserId, productForm(4000), { id, version: opened })
+    await assert.rejects(vendorSvc.saveProduct(floraUserId, productForm(3500), { id, version: opened }), CONFLICT)
+
+    const stored = (await M.Product.findById(id).lean())!
+    assert.equal(stored.priceCents, 4000, "the stale save didn't undo the price change")
+    assert.equal(stored.version, opened + 1)
+  })
+
+  it("of two saves from the same copy, exactly one wins", async () => {
+    const product = (await M.Product.findOne({ name: "Seasonal bouquet" }).lean())!
+    const id = product._id.toString()
+    const version = product.version ?? 0
+    assert.equal(await winners([4100, 4200, 4300].map((p) => vendorSvc.saveProduct(floraUserId, productForm(p), { id, version }))), 1)
+    assert.equal((await M.Product.findById(id).lean())!.version, version + 1)
+  })
+
+  it("records saved before versions existed count as version 0", async () => {
+    const product = (await M.Product.findOne({ name: "Seasonal bouquet" }).lean())!
+    await M.Product.collection.updateOne({ _id: product._id }, { $unset: { version: "" } })
+    await vendorSvc.saveProduct(floraUserId, productForm(3600), { id: product._id.toString(), version: 0 })
+    const stored = (await M.Product.findById(product._id).lean())!
+    assert.equal(stored.version, 1)
+    assert.equal(stored.priceCents, 3600)
+  })
+
+  it("an unknown product is still 'not found', not a conflict", async () => {
+    await assert.rejects(vendorSvc.saveProduct(floraUserId, productForm(1), { id: new Types.ObjectId().toString(), version: 0 }), /not found/)
+  })
+
+  it("a family member's address fixed in one tab isn't undone by a stale form in another", async () => {
+    const recipient = (await M.Recipient.findOne({ owner: arbenId }).lean())!
+    const id = recipient._id.toString()
+    const opened = recipient.version ?? 0
+    const form = (addressLine: string) => ({ fullName: recipient.fullName, relationship: recipient.relationship, phone: recipient.phone ?? undefined, city: recipient.city, addressLine, notes: undefined, birthdayMonth: undefined, birthdayDay: undefined })
+
+    await orders.saveRecipient(arbenId, form("Rr. e Re 1, hyrja 2") as never, { id, version: opened })
+    await assert.rejects(orders.saveRecipient(arbenId, form("Old address 9") as never, { id, version: opened }), CONFLICT)
+    assert.equal((await M.Recipient.findById(id).lean())!.addressLine, "Rr. e Re 1, hyrja 2")
+
+    assert.equal(await winners(["A 1", "B 2"].map((a) => orders.saveRecipient(arbenId, form(a) as never, { id, version: opened + 1 }))), 1)
+  })
+
+  it("the business profile needs the version once it exists, and refuses an old one", async () => {
+    const vendor = (await M.Vendor.findOne({ user: floraUserId }).lean())!
+    const form = (description: string) => ({ businessName: vendor.businessName, kind: vendor.kind, phone: vendor.phone, city: vendor.city, serviceCities: vendor.serviceCities, description })
+    const opened = vendor.version ?? 0
+
+    await assert.rejects(vendorSvc.saveVendorProfile(floraUserId, form("No version") as never), CONFLICT)
+    await vendorSvc.saveVendorProfile(floraUserId, form("Open every day") as never, opened)
+    await assert.rejects(vendorSvc.saveVendorProfile(floraUserId, form("Stale") as never, opened), CONFLICT)
+    const stored = (await M.Vendor.findById(vendor._id).lean())!
+    assert.equal(stored.description, "Open every day")
+    assert.equal(stored.status, vendor.status, "support's decisions aren't part of the profile form")
+  })
+})
+
+describe("status changes apply once", () => {
+  it("two admins suspending a shop at once: one change, one message to the shop", async () => {
+    const vendor = (await M.Vendor.findOne({ user: floraUserId }).lean())!
+    const before = await M.Notification.countDocuments({ user: floraUserId, title: "Your business was suspended" })
+    assert.equal(await winners([1, 2].map(() => adminSvc.setVendorStatus(adminId, vendor._id.toString(), "suspended", "Checking paperwork"))), 1)
+    assert.equal(await M.Notification.countDocuments({ user: floraUserId, title: "Your business was suspended" }), before + 1)
+    await adminSvc.setVendorStatus(adminId, vendor._id.toString(), "approved")
+    await assert.rejects(adminSvc.setVendorStatus(adminId, vendor._id.toString(), "approved"), CONFLICT)
+  })
+
+  it("repeating an account change keeps who made it and when", async () => {
+    const mira = (await M.User.findOne({ role: "customer", email: { $ne: "arben@demo.test" } }).lean())!
+    await adminSvc.setUserStatus(adminId, mira._id.toString(), "disabled")
+    const first = (await M.User.findById(mira._id).lean())!.statusChangedAt
+    await assert.rejects(adminSvc.setUserStatus(adminId, mira._id.toString(), "disabled"), CONFLICT)
+    assert.equal((await M.User.findById(mira._id).lean())!.statusChangedAt?.getTime(), first?.getTime())
+    await adminSvc.setUserStatus(adminId, mira._id.toString(), "active")
+  })
+
+  it("a plan paused and cancelled at once ends up in one of the two, never resurrected", async () => {
+    const plan = (await M.Plan.findOne({ customer: arbenId, status: "active" }).lean())!
+    const id = plan._id.toString()
+    assert.equal(await winners([plans.setPlanStatus(arbenId, id, "cancelled"), plans.setPlanStatus(arbenId, id, "paused")]), 1)
+    const status = (await M.Plan.findById(id).lean())!.status
+    assert.ok(status === "cancelled" || status === "paused")
+    await assert.rejects(plans.setPlanStatus(arbenId, id, status === "paused" ? "paused" : "active"), status === "paused" ? CONFLICT : /not found/)
+  })
+})
+
+describe("checks made before a slow step are repeated in the write", () => {
+  it("two photos uploaded at once onto 5 stop at 6, and the refused file is removed", async () => {
+    const vendor = (await M.Vendor.findOne({ user: floraUserId }).lean())!
+    const productId = (await M.Product.findOne({ vendor: vendor._id, active: true }).lean())!._id.toString()
+    const recipientId = (await M.Recipient.findOne({ owner: arbenId, city: { $in: vendor.serviceCities } }).lean())!._id.toString()
+    const deliveryDate = new Date(Date.now() + 3 * 864e5)
+    const order = await orders.placeGiftOrder(arbenId, { productId, quantity: 1, recipientId, deliveryDate, message: undefined })
+    await orders.updateGiftOrder({ id: floraUserId, role: "vendor" }, order._id.toString(), "accepted")
+    await M.GiftOrder.updateOne({ _id: order._id }, { $set: { proofPhotos: Array.from({ length: 5 }, () => new Types.ObjectId()) } })
+
+    const photo = () => ({ buffer: Buffer.from("not really a jpeg"), contentType: "image/jpeg", kind: "photo" as const })
+    const shop = { id: floraUserId, role: "vendor" as const }
+    assert.equal(await winners([1, 2].map(() => media.addProof(shop, "gift", order._id.toString(), photo()))), 1)
+
+    assert.equal((await M.GiftOrder.findById(order._id).lean())!.proofPhotos.length, 6)
+    assert.equal(await M.Media.countDocuments({ subjectId: order._id }), 1, "the losing upload's record was removed")
+    assert.equal(await mongoose.connection.db!.collection("media.files").countDocuments({ filename: `gift-${order._id}` }), 1, "and its file")
+  })
+
+  it("a slower rating recount doesn't overwrite a newer one", async () => {
+    const booking = (await M.Booking.findOne({ customer: arbenId }).lean())!
+    await M.Booking.updateOne({ _id: booking._id }, { $set: { status: "completed" } })
+    // As if another review's recount, which saw more reviews, had already been written.
+    await M.Vendor.updateOne({ _id: booking.vendor }, { $set: { ratingCount: 50, ratingAverage: 4.2 } })
+    await orders.reviewBooking(arbenId, { bookingId: booking._id.toString(), rating: 1, comment: undefined })
+    const vendor = (await M.Vendor.findById(booking.vendor).lean())!
+    assert.equal(vendor.ratingCount, 50)
+    assert.equal(vendor.ratingAverage, 4.2)
+  })
+})

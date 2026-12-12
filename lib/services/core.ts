@@ -15,6 +15,35 @@ export class AppError extends Error {
   }
 }
 
+/**
+ * A write was refused because the record changed since the person loaded it (another
+ * tab, device or person). Shown like any AppError, plus the `stale_state` code.
+ */
+export class ConflictError extends AppError {
+  readonly code = "stale_state" as const
+  constructor(message: string) {
+    super(message)
+    this.name = "ConflictError"
+  }
+}
+
+/** The record a form edits and the version it was opened with. */
+export type Editing = { id: string; version: number }
+
+/** Filter for a record still at the version a form was opened with. Records from before versions existed count as 0. */
+export function atVersion(version: number) {
+  return { version: version === 0 ? { $in: [0, null] } : version }
+}
+
+/** The update half of a versioned save: the new values, and the next version. */
+export function nextVersion(set: Record<string, unknown>, unset?: Record<string, 1>) {
+  return { $set: set, $inc: { version: 1 }, ...(unset ? { $unset: unset } : {}) }
+}
+
+/** Message for a versioned save that lost to a newer one. */
+export const CHANGED_ELSEWHERE = (what: string, reopen: string) =>
+  `${what} was changed somewhere else (another tab, device or person) since you opened it, so your changes weren't saved. ${reopen} to see the latest version.`
+
 export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string) {
   await Notification.create({ user: userId, title, body, href })
 }

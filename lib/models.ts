@@ -70,6 +70,13 @@ export const User = model("User", userSchema)
 
 // ---------------------------------------------------------------- recipients (family in Kosovo)
 
+/**
+ * Optimistic concurrency for records people edit through forms. The form sends the
+ * version it was opened with; the update matches it and increments it. Records saved
+ * before this field existed read as version 0.
+ */
+const versionField = { type: Number, default: 0, min: 0 }
+
 const recipientSchema = new Schema(
   {
     owner: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
@@ -84,6 +91,8 @@ const recipientSchema = new Schema(
       month: { type: Number, min: 1, max: 12 },
       day: { type: Number, min: 1, max: 31 },
     },
+    /** Bumped by every edit from a form, so a save based on an older copy is refused (lib/services/core.ts, atVersion). */
+    version: versionField,
   },
   { timestamps: true },
 )
@@ -140,6 +149,8 @@ const vendorSchema = new Schema(
     statusChangedAt: Date,
     ratingAverage: { type: Number, default: 0 },
     ratingCount: { type: Number, default: 0 },
+    /** Bumped by every edit from a form, so a save based on an older copy is refused (lib/services/core.ts, atVersion). */
+    version: versionField,
   },
   { timestamps: true },
 )
@@ -155,6 +166,8 @@ const productSchema = new Schema(
     priceCents: { type: Number, required: true, min: 0 },
     currency: currencyField,
     active: { type: Boolean, default: true },
+    /** Bumped by every edit from a form, so a save based on an older copy is refused (lib/services/core.ts, atVersion). */
+    version: versionField,
   },
   { timestamps: true },
 )
@@ -172,6 +185,8 @@ const offeringSchema = new Schema(
     currency: currencyField,
     durationMinutes: { type: Number, min: 15 },
     active: { type: Boolean, default: true },
+    /** Bumped by every edit from a form, so a save based on an older copy is refused (lib/services/core.ts, atVersion). */
+    version: versionField,
   },
   { timestamps: true },
 )

@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation"
 import { ZodError, type z } from "zod"
 import { TransitionError, type TransitionErrorCode } from "./domain/workflow"
 import { connectDB } from "./db"
-import { AppError } from "./services/core"
+import { AppError, ConflictError } from "./services/core"
 
 export type ActionState = {
   ok?: boolean
@@ -66,6 +66,7 @@ export async function runAction(fn: () => Promise<ActionState | void>): Promise<
     unstable_rethrow(error)
     if (error instanceof ValidationFailed) return { fieldErrors: error.fieldErrors, values: error.values }
     if (error instanceof TransitionError) return { error: error.message, code: error.code }
+    if (error instanceof ConflictError) return { error: error.message, code: error.code }
     if (error instanceof AppError) return { error: error.message }
     if (error instanceof ZodError) return { error: "That request wasn't valid. Refresh the page and try again." }
     console.error("[action] unexpected error", error)

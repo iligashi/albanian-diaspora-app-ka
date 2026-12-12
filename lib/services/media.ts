@@ -3,7 +3,7 @@ import { Readable } from "node:stream"
 import mongoose, { Types } from "mongoose"
 import { GIFT_PROOF_STEPS, type Actor } from "../domain/workflow"
 import { Booking, GiftOrder, Media, Vendor, type BookingDoc, type GiftOrderDoc, type MediaDoc } from "../models"
-import { AppError, notify } from "./core"
+import { AppError, ConflictError, notify } from "./core"
 import { assertOrderAccess, NOT_FOUND } from "./orders"
 
 /**
@@ -61,6 +61,16 @@ export async function attachVoiceNote(customerId: string, orderId: Types.ObjectI
   return media
 }
 
+const MAX_PROOF_PHOTOS = 6
+
+/** Removes a stored file that ended up attached to nothing. */
+async function discard(media: { _id: Types.ObjectId; file: Types.ObjectId }) {
+  await Media.deleteOne({ _id: media._id })
+  await bucket()
+    .delete(media.file)
+    .catch((error: unknown) => console.error("[media] couldn't delete orphaned file", media.file.toString(), error))
+}
+
 /** Steps at which delivery or job photos can be added: from acceptance (or the job starting) onwards. */
 const PROOF_STEPS: Record<"gift" | "booking", readonly string[]> = { gift: GIFT_PROOF_STEPS, booking: ["in_progress", "completed"] }
 
@@ -72,14 +82,20 @@ export async function addProof(user: { id: string; role: Actor }, kind: "gift" |
   await assertOrderAccess(user, order)
   const step = kind === "gift" ? (order as GiftOrderDoc).fulfilmentStatus : (order as BookingDoc).status
   if (!step || !PROOF_STEPS[kind].includes(step)) throw new AppError(kind === "gift" ? "Add photos once you've accepted the order." : "Add photos once the job has started.")
-  if ((order.proofPhotos?.length ?? 0) >= 6) throw new AppError("You can add up to 6 photos.")
+  if ((order.proofPhotos?.length ?? 0) >= MAX_PROOF_PHOTOS) throw new AppError(`You can add up to ${MAX_PROOF_PHOTOS} photos.`)
 
   const media = await store(user.id, upload, { kind, id: order._id })
   const model = kind === "gift" ? GiftOrder : Booking
-  await (model as typeof GiftOrder).updateOne(
-    { _id: order._id },
+  // The checks above read the order before a slow upload. Repeat them in the write, so
+  // two uploads at once can't pass 6 photos and a cancelled order gets no new photo.
+  const res = await (model as typeof GiftOrder).updateOne(
+    { _id: order._id, [kind === "gift" ? "fulfilmentStatus" : "status"]: { $in: PROOF_STEPS[kind] }, [`proofPhotos.${MAX_PROOF_PHOTOS - 1}`]: { $exists: false } },
     { $push: { proofPhotos: media._id }, ...(kind === "booking" && note ? { $set: { reportNote: note } } : {}) },
   )
+  if (res.matchedCount === 0) {
+    await discard(media)
+    throw new ConflictError("The order changed while the photo was uploading (another photo was added, or its status changed). Refresh to see it.")
+  }
   const href = kind === "gift" ? `/gifts/orders/${order._id}` : `/services/bookings/${order._id}`
   await notify(order.customer, "New photo from home", kind === "gift" ? `See ${order.recipient.fullName.split(" ")[0]}'s delivery (${order.reference}).` : `The provider shared a photo from ${order.reference}.`, href)
   return media

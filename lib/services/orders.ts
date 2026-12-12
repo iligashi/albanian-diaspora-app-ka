@@ -8,7 +8,22 @@ import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/prici
 import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
-import { AppError, assertCanPay, charge, currencyOf, newCorrelationId, notify, refund, transition, type PaymentSource } from "./core"
+import {
+  AppError,
+  assertCanPay,
+  atVersion,
+  CHANGED_ELSEWHERE,
+  charge,
+  ConflictError,
+  currencyOf,
+  newCorrelationId,
+  nextVersion,
+  notify,
+  refund,
+  transition,
+  type Editing,
+  type PaymentSource,
+} from "./core"
 
 /** Options shared by every order: how to pay, and the recurring plan that created it (if any). */
 export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
@@ -33,19 +48,21 @@ async function notifyAdmins(title: string, body: string, href: string) {
 
 // ------------------------------------------------------------------ recipients
 
-export async function saveRecipient(customerId: string, form: z.infer<typeof recipientSchema>, recipientId?: string) {
+export async function saveRecipient(customerId: string, form: z.infer<typeof recipientSchema>, editing?: Editing) {
   const { birthdayMonth, birthdayDay, ...rest } = form
   if (Boolean(birthdayMonth) !== Boolean(birthdayDay)) throw new AppError("Choose both the day and the month of the birthday, or neither.")
   if (birthdayMonth && birthdayDay && birthdayDay > new Date(2024, birthdayMonth, 0).getDate()) throw new AppError("That birthday date doesn't exist.")
   const input = { ...rest, birthday: birthdayMonth && birthdayDay ? { month: birthdayMonth, day: birthdayDay } : undefined }
-  if (recipientId) {
+  if (editing) {
+    // Versioned: an address fixed in one tab must not be undone by a stale form in another.
     const updated = await Recipient.findOneAndUpdate(
-      { _id: recipientId, owner: customerId },
-      input.birthday ? { $set: input } : { $set: rest, $unset: { birthday: 1 } },
+      { _id: editing.id, owner: customerId, ...atVersion(editing.version) },
+      input.birthday ? nextVersion(input) : nextVersion(rest, { birthday: 1 }),
       { new: true },
     )
-    if (!updated) throw new AppError("Family member not found.")
-    return updated
+    if (updated) return updated
+    if (!(await Recipient.exists({ _id: editing.id, owner: customerId }))) throw new AppError("Family member not found.")
+    throw new ConflictError(CHANGED_ELSEWHERE("This family member", "Close this window and open it again"))
   }
   const count = await Recipient.countDocuments({ owner: customerId })
   if (count >= 25) throw new AppError("You can save up to 25 family members.")
@@ -346,10 +363,15 @@ export async function reviewBooking(customerId: string, input: z.infer<typeof re
     { $match: { vendor: updated.vendor, "review.rating": { $exists: true } } },
     { $group: { _id: null, avg: { $avg: "$review.rating" }, count: { $sum: 1 } } },
   ])
-  const vendor = await Vendor.findByIdAndUpdate(updated.vendor, {
-    ratingAverage: Math.round((stats?.avg ?? 0) * 10) / 10,
-    ratingCount: stats?.count ?? 0,
-  })
+  // Reviews are never removed, so a newer count is always at least as large. Only
+  // write if ours isn't older than what's stored: of two reviews landing at once,
+  // the run that saw both must not be overwritten by the one that saw one.
+  const count = stats?.count ?? 0
+  await Vendor.updateOne(
+    { _id: updated.vendor, $or: [{ ratingCount: { $lte: count } }, { ratingCount: { $exists: false } }] },
+    { $set: { ratingAverage: Math.round((stats?.avg ?? 0) * 10) / 10, ratingCount: count } },
+  )
+  const vendor = await Vendor.findById(updated.vendor).select("user").lean()
   if (vendor) await notify(vendor.user, "New review", `${input.rating}★ for ${updated.offeringTitle} (${updated.reference}).`, `/vendor/bookings/${updated._id}`)
   return updated
 }

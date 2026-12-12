@@ -41,6 +41,7 @@ export default async function FamilyPage({ searchParams }: { searchParams: Promi
               notes: r.notes ?? "",
               birthdayMonth: r.birthday?.month ? String(r.birthday.month) : "",
               birthdayDay: r.birthday?.day ? String(r.birthday.day) : "",
+              version: r.version ?? 0,
             }
             return (
               <article key={values.id} className="flex flex-col rounded-xl border bg-card p-5">

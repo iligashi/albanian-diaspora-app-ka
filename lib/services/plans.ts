@@ -5,7 +5,14 @@ import { DEFAULT_CURRENCY } from "../domain/money"
 import { MAX_CONSECUTIVE_FAILURES, nextOccurrenceAfter, runAtFor, type PlanInterval, type PlanKind } from "../domain/plans"
 import { Plan, type PlanDoc } from "../models"
 import { formatDate } from "../utils"
-import { AppError, notify, parsePaymentSource } from "./core"
+import { AppError, ConflictError, notify, parsePaymentSource } from "./core"
+
+/** Which plan statuses a customer may move a plan from, by target. Cancelled is final. */
+const PLAN_MOVES: Record<"active" | "paused" | "cancelled", readonly string[]> = {
+  active: ["paused"],
+  paused: ["active"],
+  cancelled: ["active", "paused"],
+}
 import { payBill, placeGiftOrder, requestBooking } from "./orders"
 
 /**
@@ -51,6 +58,7 @@ export async function createPlan(customerId: string, input: PlanInput) {
 export async function setPlanStatus(customerId: string, planId: string, status: "active" | "paused" | "cancelled") {
   const plan = await Plan.findOne({ _id: planId, customer: customerId, status: { $ne: "cancelled" } }).lean<PlanDoc>()
   if (!plan) throw new AppError("Plan not found.")
+  if (!PLAN_MOVES[status].includes(plan.status)) throw new ConflictError(`This plan is already ${plan.status}. Refresh to see its current state.`)
   const set: Record<string, unknown> = { status }
   if (status === "active") {
     // Resuming skips any occurrences that passed while paused.
@@ -58,7 +66,10 @@ export async function setPlanStatus(customerId: string, planId: string, status: 
     while (runAtFor(plan.kind, occurrence) < new Date()) occurrence = nextOccurrenceAfter(occurrence, plan.interval)
     Object.assign(set, { nextOccurrence: occurrence, nextRunAt: runAtFor(plan.kind, occurrence), consecutiveFailures: 0 })
   }
-  await Plan.updateOne({ _id: plan._id }, { $set: set })
+  // Compare-and-set on the status we read: a cancel in another tab, or the runner
+  // pausing the plan after repeated failures, must not be undone by a stale click.
+  const res = await Plan.updateOne({ _id: plan._id, status: plan.status }, { $set: set })
+  if (res.matchedCount === 0) throw new ConflictError("This plan was just changed, in another tab or by an automatic run. Refresh to see its current state.")
 }
 
 async function execute(plan: PlanDoc, occurrence: Date) {
@@ -130,15 +141,20 @@ export async function runDuePlans(now = new Date(), limit = 100) {
     if (error) {
       summary.failed++
       const failures = claimed.consecutiveFailures + 1
-      const pause = failures >= MAX_CONSECUTIVE_FAILURES
-      await Plan.updateOne(
-        { _id: claimed._id },
-        { $set: { consecutiveFailures: failures, lastResult: error, ...(pause ? { status: "paused" } : {}) } },
-      )
+      await Plan.updateOne({ _id: claimed._id }, { $set: { consecutiveFailures: failures, lastResult: error } })
+      // Only pause a plan that's still active: the customer may have cancelled or paused it while it ran.
+      // The message follows what actually happened, so it never contradicts their change.
+      const pauseAttempt = failures >= MAX_CONSECUTIVE_FAILURES ? await Plan.updateOne({ _id: claimed._id, status: "active" }, { $set: { status: "paused" } }) : null
+      const paused = (pauseAttempt?.modifiedCount ?? 0) > 0
+      const stopped = pauseAttempt !== null && !paused
       await notify(
         claimed.customer,
-        pause ? `Plan paused: ${claimed.title}` : `Plan couldn't run: ${claimed.title}`,
-        pause ? `It failed ${failures} times in a row (${error}). Fix it and resume the plan.` : `${error}. We'll try again next time.`,
+        paused ? `Plan paused: ${claimed.title}` : `Plan couldn't run: ${claimed.title}`,
+        paused
+          ? `It failed ${failures} times in a row (${error}). Fix it and resume the plan.`
+          : stopped
+            ? `${error}.`
+            : `${error}. We'll try again next time.`,
         href,
       )
     } else {

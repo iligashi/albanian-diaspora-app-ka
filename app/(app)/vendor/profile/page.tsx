@@ -32,6 +32,7 @@ export default async function VendorProfilePage() {
                 city: vendor.city,
                 serviceCities: vendor.serviceCities,
                 description: vendor.description ?? "",
+                version: vendor.version ?? 0,
               }
             : null
         }
