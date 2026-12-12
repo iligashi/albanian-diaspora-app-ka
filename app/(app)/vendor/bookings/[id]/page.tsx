@@ -67,6 +67,7 @@ export default async function VendorBookingPage({ params }: { params: Promise<{ 
                 ["Contact", booking.recipient.fullName],
                 ["Phone", booking.recipient.phone],
                 ["Address", `${booking.recipient.addressLine}, ${booking.recipient.city}`],
+                ["Home notes", booking.recipient.notes],
                 ["When", `${formatDate(booking.date)}, ${booking.timeSlot}`],
                 ["Customer notes", booking.notes],
                 ["Your payout", <span key="payout" className="tabular font-semibold">{formatMoney(booking.priceCents)}</span>],

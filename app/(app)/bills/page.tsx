@@ -4,7 +4,7 @@ import { Plus, Receipt } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { Button } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
-import { getBillProvider } from "@/lib/domain/catalog"
+import { billProviderName } from "@/lib/order-names"
 import { formatMoney } from "@/lib/money"
 import { Bill } from "@/lib/models"
 import { formatDate } from "@/lib/utils"
@@ -56,7 +56,7 @@ export default async function BillsPage() {
                 <tr key={b._id.toString()} className="hover:bg-muted/40">
                   <td className="px-5 py-3">
                     <Link href={`/bills/${b._id}`} className="font-medium hover:underline">
-                      {getBillProvider(b.provider)?.name ?? b.provider}
+                      {billProviderName(b)}
                     </Link>
                     <p className="text-xs text-muted-foreground">
                       {b.reference}

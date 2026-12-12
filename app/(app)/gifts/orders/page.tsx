@@ -7,7 +7,8 @@ import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primiti
 import { Button } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
-import { GiftOrder, Vendor } from "@/lib/models"
+import { GiftOrder } from "@/lib/models"
+import { vendorNamesFor } from "@/lib/order-names"
 import { formatDate } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Gift orders" }
@@ -15,9 +16,7 @@ export const metadata: Metadata = { title: "Gift orders" }
 export default async function GiftOrdersPage() {
   const user = await requireUser("customer")
   const orders = await GiftOrder.find({ customer: user.id }).sort({ createdAt: -1 }).limit(100).lean()
-  const vendors = new Map(
-    (await Vendor.find({ _id: { $in: orders.map((o) => o.vendor) } }).select("businessName").lean()).map((v) => [v._id.toString(), v.businessName]),
-  )
+  const shopName = await vendorNamesFor(orders)
 
   return (
     <>
@@ -45,7 +44,7 @@ export default async function GiftOrdersPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium">{o.items.map((i) => `${i.name}${i.quantity > 1 ? ` × ${i.quantity}` : ""}`).join(", ")}</p>
                   <p className="truncate text-xs text-muted-foreground">
-                    To {o.recipient.fullName} · {vendors.get(o.vendor.toString())} · delivery {formatDate(o.deliveryDate)}
+                    To {o.recipient.fullName} · {shopName(o)} · delivery {formatDate(o.deliveryDate)}
                   </p>
                 </div>
                 <div className="flex flex-col items-end gap-1">

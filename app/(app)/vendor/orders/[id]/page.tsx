@@ -91,6 +91,7 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
                 ["Recipient", order.recipient.fullName],
                 ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
                 ["Phone", order.recipient.phone],
+                ["Delivery notes", order.recipient.notes],
                 ["Deliver on", formatDate(order.deliveryDate)],
                 ["Card message", order.message ? <span className="whitespace-pre-line italic">“{order.message}”</span> : "No message"],
               ]}

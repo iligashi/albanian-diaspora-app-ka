@@ -3,6 +3,7 @@ import { startOfDay, subHours } from "date-fns"
 import { isValidObjectId, type Types } from "mongoose"
 import { ACCEPT_WITHIN_HOURS, acceptanceDeadline, lastDeliveryDayPastMorningCutoff, paidAt } from "../domain/deadlines"
 import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
+import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
 
 export const GIFT_ORDER_VIEWS = ["attention", "open", "all"] as const
@@ -75,19 +76,18 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   // paged; the other views page in the database.
   const query = GiftOrder.find(filter)
     .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
-    .select("reference status customer vendor recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
+    .select("reference status customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
   const orders = await (opts.view === "attention" ? query : query.limit(PAGE_SIZE)).lean()
   const matching = orders
     .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))
     .filter((r) => opts.view !== "attention" || r.attention)
   const rows = matching.slice(0, PAGE_SIZE)
 
-  const [customers, vendors] = await Promise.all([
+  const [customers, shopName] = await Promise.all([
     User.find({ _id: { $in: rows.map((r) => r.order.customer) } }).select("firstName lastName").lean(),
-    Vendor.find({ _id: { $in: rows.map((r) => r.order.vendor) } }).select("businessName").lean(),
+    vendorNamesFor(rows.map((r) => r.order)),
   ])
   const customerNames = new Map(customers.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]))
-  const vendorNames = new Map(vendors.map((v) => [v._id.toString(), v.businessName]))
 
   return {
     orders: rows.map(({ order: o, attention }) => ({
@@ -95,7 +95,7 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
       reference: o.reference,
       status: o.status,
       customerName: customerNames.get(o.customer.toString()) ?? "Unknown customer",
-      vendorName: vendorNames.get(o.vendor.toString()) ?? "Unknown shop",
+      vendorName: shopName(o),
       recipient: `${o.recipient.fullName}, ${o.recipient.city}`,
       deliveryDate: o.deliveryDate,
       totalCents: o.totalCents,

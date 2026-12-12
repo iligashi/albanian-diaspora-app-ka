@@ -24,10 +24,10 @@ import { BILL_STATUSES, BOOKING_STATUSES, GIFT_STATUSES } from "./domain/workflo
  */
 const feeRuleSchema = new Schema(
   {
-    version: { type: String, required: true },
-    basisPoints: { type: Number, required: true },
-    minimumCents: { type: Number, required: true },
-    maximumCents: { type: Number, required: true },
+    version: { type: String, required: true, immutable: true },
+    basisPoints: { type: Number, required: true, immutable: true },
+    minimumCents: { type: Number, required: true, immutable: true },
+    maximumCents: { type: Number, required: true, immutable: true },
   },
   { _id: false },
 )
@@ -92,11 +92,13 @@ export const Recipient = model("Recipient", recipientSchema)
 
 const recipientSnapshot = new Schema(
   {
-    recipientId: { type: Schema.Types.ObjectId, ref: "Recipient" },
-    fullName: { type: String, required: true },
-    phone: String,
-    city: { type: String, required: true },
-    addressLine: { type: String, required: true },
+    recipientId: { type: Schema.Types.ObjectId, ref: "Recipient", immutable: true },
+    fullName: { type: String, required: true, immutable: true },
+    phone: { type: String, immutable: true },
+    city: { type: String, required: true, immutable: true },
+    addressLine: { type: String, required: true, immutable: true },
+    /** The family member's "notes for vendors" (which floor, who to call first) when the order was placed. */
+    notes: { type: String, immutable: true },
   },
   { _id: false },
 )
@@ -173,19 +175,46 @@ export const Offering = model("Offering", offeringSchema)
 
 // ---------------------------------------------------------------- orders
 
+/**
+ * What an order was placed for: who, what, from whom and at what price. These
+ * fields are copied onto the order when it is created and never change after, so
+ * editing a product, renaming a shop or moving a family member never rewrites an
+ * order. Mongoose drops any update to them (`immutable`), including nested ones
+ * such as `recipient.city`, which is why each field of the snapshot sub-documents
+ * is marked too. Status, events, proof photos and reviews are the parts of an
+ * order that do change.
+ */
+const fixed = { immutable: true } as const
+const orderCurrency = { ...currencyField, ...fixed }
+
+/** A product as it was when ordered. */
+const giftItemSnapshot = new Schema(
+  {
+    product: { type: Schema.Types.ObjectId, ref: "Product", required: true, ...fixed },
+    name: { type: String, required: true, ...fixed },
+    category: { type: String, enum: GIFT_CATEGORIES, ...fixed },
+    description: { type: String, ...fixed },
+    unitPriceCents: { type: Number, required: true, ...fixed },
+    quantity: { type: Number, required: true, min: 1, max: 20, ...fixed },
+  },
+  { _id: false },
+)
+
 const billSchema = new Schema(
   {
-    reference: { type: String, required: true, unique: true },
-    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    recipient: { type: recipientSnapshot, required: true },
-    provider: { type: String, enum: BILL_PROVIDER_IDS, required: true },
-    accountNumber: { type: String, required: true, trim: true },
-    period: { type: String, trim: true },
-    amountCents: { type: Number, required: true, min: 1 },
-    currency: currencyField,
-    feeCents: { type: Number, required: true, min: 0 },
-    feeRule: feeRuleSchema,
-    totalCents: { type: Number, required: true, min: 1 },
+    reference: { type: String, required: true, unique: true, ...fixed },
+    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true, ...fixed },
+    recipient: { type: recipientSnapshot, required: true, ...fixed },
+    provider: { type: String, enum: BILL_PROVIDER_IDS, required: true, ...fixed },
+    /** The provider's name when the bill was paid; absent on bills from before it was recorded. */
+    providerName: { type: String, ...fixed },
+    accountNumber: { type: String, required: true, trim: true, ...fixed },
+    period: { type: String, trim: true, ...fixed },
+    amountCents: { type: Number, required: true, min: 1, ...fixed },
+    currency: orderCurrency,
+    feeCents: { type: Number, required: true, min: 0, ...fixed },
+    feeRule: { type: feeRuleSchema, ...fixed },
+    totalCents: { type: Number, required: true, min: 1, ...fixed },
     status: { type: String, enum: BILL_STATUSES, required: true, index: true },
     settlementReference: String,
     settledAt: Date,
@@ -199,26 +228,20 @@ export const Bill = model("Bill", billSchema)
 
 const giftOrderSchema = new Schema(
   {
-    reference: { type: String, required: true, unique: true },
-    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    vendor: { type: Schema.Types.ObjectId, ref: "Vendor", required: true, index: true },
-    recipient: { type: recipientSnapshot, required: true },
-    items: [
-      {
-        _id: false,
-        product: { type: Schema.Types.ObjectId, ref: "Product", required: true },
-        name: { type: String, required: true },
-        unitPriceCents: { type: Number, required: true },
-        quantity: { type: Number, required: true, min: 1, max: 20 },
-      },
-    ],
-    subtotalCents: { type: Number, required: true },
-    currency: currencyField,
-    feeCents: { type: Number, required: true },
-    feeRule: feeRuleSchema,
-    totalCents: { type: Number, required: true },
-    message: { type: String, trim: true, maxlength: 500 },
-    deliveryDate: { type: Date, required: true },
+    reference: { type: String, required: true, unique: true, ...fixed },
+    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true, ...fixed },
+    vendor: { type: Schema.Types.ObjectId, ref: "Vendor", required: true, index: true, ...fixed },
+    /** The shop's name when the order was placed; absent on orders from before it was recorded. */
+    vendorName: { type: String, ...fixed },
+    recipient: { type: recipientSnapshot, required: true, ...fixed },
+    items: { type: [giftItemSnapshot], ...fixed },
+    subtotalCents: { type: Number, required: true, ...fixed },
+    currency: orderCurrency,
+    feeCents: { type: Number, required: true, ...fixed },
+    feeRule: { type: feeRuleSchema, ...fixed },
+    totalCents: { type: Number, required: true, ...fixed },
+    message: { type: String, trim: true, maxlength: 500, ...fixed },
+    deliveryDate: { type: Date, required: true, ...fixed },
     voiceNote: { type: Schema.Types.ObjectId, ref: "Media" },
     proofPhotos: [{ type: Schema.Types.ObjectId, ref: "Media" }],
     plan: { type: Schema.Types.ObjectId, ref: "Plan" },
@@ -232,21 +255,24 @@ export const GiftOrder = model("GiftOrder", giftOrderSchema)
 
 const bookingSchema = new Schema(
   {
-    reference: { type: String, required: true, unique: true },
-    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    vendor: { type: Schema.Types.ObjectId, ref: "Vendor", required: true, index: true },
-    offering: { type: Schema.Types.ObjectId, ref: "Offering", required: true },
-    offeringTitle: { type: String, required: true },
-    category: { type: String, enum: SERVICE_CATEGORIES, required: true },
-    recipient: { type: recipientSnapshot, required: true },
-    date: { type: Date, required: true },
-    timeSlot: { type: String, enum: TIME_SLOTS, required: true },
-    notes: { type: String, trim: true, maxlength: 1000 },
-    priceCents: { type: Number, required: true },
-    currency: currencyField,
-    feeCents: { type: Number, required: true },
-    feeRule: feeRuleSchema,
-    totalCents: { type: Number, required: true },
+    reference: { type: String, required: true, unique: true, ...fixed },
+    customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true, ...fixed },
+    vendor: { type: Schema.Types.ObjectId, ref: "Vendor", required: true, index: true, ...fixed },
+    /** The provider's name when the booking was made; absent on bookings from before it was recorded. */
+    vendorName: { type: String, ...fixed },
+    offering: { type: Schema.Types.ObjectId, ref: "Offering", required: true, ...fixed },
+    offeringTitle: { type: String, required: true, ...fixed },
+    offeringDescription: { type: String, ...fixed },
+    category: { type: String, enum: SERVICE_CATEGORIES, required: true, ...fixed },
+    recipient: { type: recipientSnapshot, required: true, ...fixed },
+    date: { type: Date, required: true, ...fixed },
+    timeSlot: { type: String, enum: TIME_SLOTS, required: true, ...fixed },
+    notes: { type: String, trim: true, maxlength: 1000, ...fixed },
+    priceCents: { type: Number, required: true, ...fixed },
+    currency: orderCurrency,
+    feeCents: { type: Number, required: true, ...fixed },
+    feeRule: { type: feeRuleSchema, ...fixed },
+    totalCents: { type: Number, required: true, ...fixed },
     status: { type: String, enum: BOOKING_STATUSES, required: true, index: true },
     proofPhotos: [{ type: Schema.Types.ObjectId, ref: "Media" }],
     /** Short visit report from the provider, e.g. after a wellbeing check-in. */

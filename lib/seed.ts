@@ -2,7 +2,7 @@ import { addDays } from "date-fns"
 import { hashPassword } from "./auth/password"
 import { money } from "./domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "./domain/pricing"
-import type { City } from "./domain/catalog"
+import { getBillProvider, type City } from "./domain/catalog"
 import { nextOccurrenceAfter, runAtFor } from "./domain/plans"
 import { Bill, Booking, GiftOrder, Offering, Plan, Product, Recipient, Transaction, User, Vendor, Wallet, WalletEntry } from "./models"
 import { makeReference } from "./utils"
@@ -143,6 +143,7 @@ export async function seedDemoData() {
     phone: r.phone ?? undefined,
     city: r.city,
     addressLine: r.addressLine,
+    notes: r.notes || undefined,
   })
   const now = new Date()
 
@@ -152,6 +153,7 @@ export async function seedDemoData() {
     customer: arben._id,
     recipient: snapshot(mother),
     provider: "kesco",
+    providerName: getBillProvider("kesco")!.name,
     accountNumber: "1029384756",
     period: "October 2026",
     amountCents: billAmount,
@@ -172,8 +174,9 @@ export async function seedDemoData() {
     reference: makeReference("GF"),
     customer: arben._id,
     vendor: flora._id,
+    vendorName: flora.businessName,
     recipient: snapshot(mother),
-    items: [{ product: bouquet._id, name: bouquet.name, unitPriceCents: bouquet.priceCents, quantity: 1 }],
+    items: [{ product: bouquet._id, name: bouquet.name, category: bouquet.category, description: bouquet.description || undefined, unitPriceCents: bouquet.priceCents, quantity: 1 }],
     subtotalCents: giftPrice.subtotal.amount,
     ...quoteTotals(giftPrice),
     message: "Gëzuar ditëlindjen, nënë! Të duam shumë. — Arbeni",
@@ -190,8 +193,10 @@ export async function seedDemoData() {
     reference: makeReference("BK"),
     customer: arben._id,
     vendor: pastrim._id,
+    vendorName: pastrim.businessName,
     offering: clean._id,
     offeringTitle: clean.title,
+    offeringDescription: clean.description || undefined,
     category: clean.category,
     recipient: snapshot(grandpa),
     date: addDays(now, 4),

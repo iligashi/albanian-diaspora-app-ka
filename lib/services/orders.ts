@@ -15,8 +15,9 @@ export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
 
 const oid = (id: string) => new Types.ObjectId(id)
 
+/** The family member as they are when the order is placed (see the order schemas in lib/models.ts). */
 function snapshot(r: RecipientDoc) {
-  return { recipientId: r._id, fullName: r.fullName, phone: r.phone ?? undefined, city: r.city, addressLine: r.addressLine }
+  return { recipientId: r._id, fullName: r.fullName, phone: r.phone ?? undefined, city: r.city, addressLine: r.addressLine, notes: r.notes || undefined }
 }
 
 async function ownedRecipient(customerId: string, recipientId: string) {
@@ -71,6 +72,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     customer: customerId,
     recipient: snapshot(recipient),
     provider: input.provider,
+    providerName: provider.name,
     accountNumber: input.accountNumber,
     period: input.period,
     amountCents: amount.amount,
@@ -120,8 +122,18 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     reference: makeReference("GF"),
     customer: customerId,
     vendor: vendor._id,
+    vendorName: vendor.businessName,
     recipient: snapshot(recipient),
-    items: [{ product: product._id, name: product.name, unitPriceCents: unitPrice.amount, quantity: input.quantity }],
+    items: [
+      {
+        product: product._id,
+        name: product.name,
+        category: product.category,
+        description: product.description || undefined,
+        unitPriceCents: unitPrice.amount,
+        quantity: input.quantity,
+      },
+    ],
     subtotalCents: price.subtotal.amount,
     ...quoteTotals(price),
     message: input.message,
@@ -214,8 +226,10 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     reference: makeReference("BK"),
     customer: customerId,
     vendor: vendor._id,
+    vendorName: vendor.businessName,
     offering: offering._id,
     offeringTitle: offering.title,
+    offeringDescription: offering.description || undefined,
     category: offering.category,
     recipient: snapshot(recipient),
     date: input.date,
