@@ -7,7 +7,7 @@ import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/compon
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
 import { acceptanceDeadline, formatKosovoTime, paidAt } from "@/lib/domain/deadlines"
-import { availableActions, giftMachine } from "@/lib/domain/workflow"
+import { availableActions, giftMachine, unmetGuards } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { GiftOrder } from "@/lib/models"
 import { getVendorForUser } from "@/lib/services/vendor"
@@ -24,10 +24,11 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
   if (!isValidObjectId(id)) notFound()
   const order = await GiftOrder.findOne({ _id: id, vendor: vendor._id }).lean()
   if (!order) notFound()
-  const hasProof = (order.proofPhotos?.length ?? 0) > 0
-  // "Mark delivered" only appears once there's a photo; the server enforces the same rule.
-  const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor").filter((a) => a.to !== "delivered" || hasProof) : []
-  const needsProof = vendor.status === "approved" && order.status === "out_for_delivery" && !hasProof
+  // The machine's guards decide which buttons show: "Mark delivered" waits for a photo,
+  // and the server checks the same rule when the button is pressed.
+  const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0 }
+  const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor", facts) : []
+  const needsProof = vendor.status === "approved" && unmetGuards(giftMachine, order.status, "vendor", facts).includes("delivery_proof")
   const acceptBy = order.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(order), deliveryDate: order.deliveryDate }) : null
 
   return (

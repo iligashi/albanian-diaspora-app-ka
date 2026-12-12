@@ -25,8 +25,8 @@ export async function settleBill(billId: string, settlementReference: string, by
 export async function refundBill(billId: string, reason: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
   if (!bill) throw new AppError("Bill not found.")
-  await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", by, note: reason })
-  await refund("bill", bill._id)
+  const { correlationId } = await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", by, note: reason })
+  await refund("bill", bill._id, correlationId)
   await notify(bill.customer, `Bill ${bill.reference} refunded`, `We couldn't pay this bill: ${reason}. You've been refunded in full.`, `/bills/${bill._id}`)
 }
 

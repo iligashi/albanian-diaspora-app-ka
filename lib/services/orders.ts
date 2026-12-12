@@ -8,7 +8,7 @@ import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/prici
 import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
-import { AppError, assertCanPay, charge, currencyOf, notify, refund, transition, type PaymentSource } from "./core"
+import { AppError, assertCanPay, charge, currencyOf, newCorrelationId, notify, refund, transition, type PaymentSource } from "./core"
 
 /** Options shared by every order: how to pay, and the recurring plan that created it (if any). */
 export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
@@ -67,6 +67,8 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   // Utility bills in Kosovo are in euros.
   const amount = money(input.amount, DEFAULT_CURRENCY)
   const price = quoteBill(amount)
+  // One id for placing the order: its first events and the charge share it.
+  const correlationId = newCorrelationId()
   const bill = await Bill.create({
     reference: makeReference("BL"),
     customer: customerId,
@@ -79,13 +81,14 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     ...quoteTotals(price),
     status: billMachine.initial,
     plan: opts.planId,
-    events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
+    events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
   })
 
   const result = await charge(
     { kind: "bill", id: bill._id, reference: bill.reference, customer: bill.customer, description: `${provider.name} bill for ${recipient.fullName}` },
     price.total,
     opts.source,
+    correlationId,
   )
   const { updated } = await transition({
     model: Bill,
@@ -94,6 +97,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     to: result.ok ? "paid" : "payment_failed",
     actor: "system",
     note: result.ok ? undefined : result.reason,
+    correlationId,
   })
   if (result.ok) {
     await notifyAdmins("Bill to settle", `${bill.reference}: ${format(amount)} to ${provider.name}.`, "/admin/bills")
@@ -118,6 +122,8 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
 
   const unitPrice = money(product.priceCents, currencyOf(product))
   const price = quoteGift({ name: product.name, unitPrice }, input.quantity)
+  // One id for placing the order: its first events and the charge share it.
+  const correlationId = newCorrelationId()
   const order = await GiftOrder.create({
     reference: makeReference("GF"),
     customer: customerId,
@@ -140,13 +146,14 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     deliveryDate: input.deliveryDate,
     status: giftMachine.initial,
     plan: opts.planId,
-    events: [{ status: giftMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
+    events: [{ status: giftMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
   })
 
   const result = await charge(
     { kind: "gift", id: order._id, reference: order.reference, customer: order.customer, description: `${product.name} for ${recipient.fullName}` },
     price.total,
     opts.source,
+    correlationId,
   )
   const { updated } = await transition({
     model: GiftOrder,
@@ -155,6 +162,7 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     to: result.ok ? "placed" : "payment_failed",
     actor: "system",
     note: result.ok ? undefined : result.reason,
+    correlationId,
   })
   if (result.ok) {
     await notify(vendor.user, "New gift order", `${order.reference}: ${product.name} × ${input.quantity} for delivery on ${formatDate(input.deliveryDate)} in ${recipient.city}.`, `/vendor/orders/${order._id}`)
@@ -181,14 +189,12 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
   const order = await GiftOrder.findById(orderId).lean<GiftOrderDoc>()
   if (!order) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, order)
-  // Delivery proof is what customers pay us for: no photo, no "delivered". Photos are
-  // only ever added, so checking before the status update can't be raced.
-  if (to === "delivered" && (order.proofPhotos?.length ?? 0) === 0) {
-    throw new AppError("Add at least one delivery photo before marking the order delivered.")
-  }
 
-  const { updated, refunds } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, by: user.id, note })
-  if (refunds) await refund("gift", order._id)
+  // The machine requires a delivery photo before "delivered" (lib/domain/workflow.ts).
+  // Photos are only ever added, so reading them before the status update can't be raced.
+  const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0 }
+  const { updated, refunds, correlationId } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, by: user.id, note, facts })
+  if (refunds) await refund("gift", order._id, correlationId)
 
   const message = GIFT_MESSAGES[to]
   if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, updated), `/gifts/orders/${order._id}`)
@@ -222,6 +228,8 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
   if (clash) throw new AppError("That time slot was just taken. Please pick another one.")
 
   const price = quoteBooking({ title: offering.title, price: money(offering.priceCents, currencyOf(offering)) })
+  // One id for placing the order: its first events and the charge share it.
+  const correlationId = newCorrelationId()
   const booking = await Booking.create({
     reference: makeReference("BK"),
     customer: customerId,
@@ -239,13 +247,14 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     ...quoteTotals(price),
     status: bookingMachine.initial,
     plan: opts.planId,
-    events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId }],
+    events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
   })
 
   const result = await charge(
     { kind: "booking", id: booking._id, reference: booking.reference, customer: booking.customer, description: `${offering.title} for ${recipient.fullName}` },
     price.total,
     opts.source,
+    correlationId,
   )
   const { updated } = await transition({
     model: Booking,
@@ -254,6 +263,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     to: result.ok ? "requested" : "payment_failed",
     actor: "system",
     note: result.ok ? undefined : result.reason,
+    correlationId,
   })
   if (result.ok) {
     await notify(vendor.user, "New booking request", `${booking.reference}: ${offering.title} on ${formatDate(input.date)}, ${input.timeSlot}, in ${recipient.city}.`, `/vendor/bookings/${booking._id}`)
@@ -274,8 +284,8 @@ export async function updateBooking(user: { id: string; role: Actor }, bookingId
   if (!booking) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, booking)
 
-  const { updated, refunds } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
-  if (refunds) await refund("booking", booking._id)
+  const { updated, refunds, correlationId } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
+  if (refunds) await refund("booking", booking._id, correlationId)
 
   const message = BOOKING_MESSAGES[to]
   if (message && user.role !== "customer") await notify(booking.customer, `Booking ${booking.reference}: ${humanize(to)}`, withReason(message, updated), `/services/bookings/${booking._id}`)

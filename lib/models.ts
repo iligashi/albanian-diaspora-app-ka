@@ -106,10 +106,14 @@ const recipientSnapshot = new Schema(
 const eventSchema = new Schema(
   {
     status: { type: String, required: true },
+    /** The status the order moved from; absent on the first event and on events from before it was recorded. */
+    from: String,
     actor: { type: String, enum: ["customer", "vendor", "admin", "system"], required: true },
     /** The user who made the change; absent for the system (payment results, scheduled jobs). */
     by: { type: Schema.Types.ObjectId, ref: "User" },
     note: String,
+    /** Ties this change to the ledger entries and other events of the same operation, e.g. a cancellation and its refund. */
+    correlationId: String,
     at: { type: Date, default: () => new Date() },
   },
   { _id: false },
@@ -300,6 +304,8 @@ const transactionSchema = new Schema(
     customer: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     subjectKind: { type: String, enum: SUBJECT_KINDS, required: true },
     subjectId: { type: Schema.Types.ObjectId, required: true },
+    /** The operation that created this entry; matches the order event it belongs to. */
+    correlationId: { type: String, index: true },
     subjectReference: { type: String, required: true },
     description: { type: String, required: true },
     type: { type: String, enum: ["charge", "refund"], required: true },

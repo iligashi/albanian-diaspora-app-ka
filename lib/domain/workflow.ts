@@ -4,9 +4,24 @@
  * Every status change in the app goes through `assertTransition`, so the rules
  * for who may move an order where live in one place (and are unit tested),
  * instead of being scattered across route handlers.
+ *
+ * Each machine is checked when it is defined (`validateMachine`): a mistake in a
+ * transition table fails at startup and in CI, not in front of a customer.
+ * docs/architecture/state-machines.md is generated from these tables.
  */
 
 export type Actor = "customer" | "vendor" | "admin" | "system"
+
+/**
+ * Facts the caller must establish before a transition is allowed. The machine
+ * names the requirement; the service, which can see the database, supplies the fact.
+ */
+export const GUARDS = {
+  /** Proof is what customers pay for: no photo, no "delivered". */
+  delivery_proof: "Add at least one delivery photo before marking the order delivered.",
+} as const
+export type Guard = keyof typeof GUARDS
+export type GuardFacts = Partial<Record<Guard, boolean>>
 
 type Transition<S extends string> = {
   to: S
@@ -17,19 +32,93 @@ type Transition<S extends string> = {
   refunds?: boolean
   /** The actor must say why (shared with the customer and kept in the order history). */
   requiresReason?: boolean
+  /** Facts that must hold, e.g. a delivery photo exists. */
+  requires?: readonly Guard[]
 }
 
 /** Shortest reason accepted where one is required, so "x" or "." doesn't count. */
 export const MIN_REASON_LENGTH = 3
 
-type Machine<S extends string> = {
+export type Machine<S extends string> = {
   name: string
   initial: S
+  /**
+   * States in which the customer hasn't paid yet. Only the system (acting on the
+   * payment result) moves an order out of them, and nothing moves an order back in:
+   * a browser redirect or a button can never mark an order paid.
+   */
+  unpaid: readonly S[]
   terminal: readonly S[]
   transitions: { [K in S]: readonly Transition<S>[] }
 }
 
+/** Structural rules every order machine must follow. Returns the problems found; empty means valid. */
+export function validateMachine<S extends string>(machine: Machine<S>): string[] {
+  const problems: string[] = []
+  const states = Object.keys(machine.transitions) as S[]
+  const known = new Set(states)
+  const at = (from: S, t: Transition<S>) => `${machine.name}: ${from} → ${t.to} (${t.actors.join(", ")})`
+
+  if (!known.has(machine.initial)) problems.push(`${machine.name}: initial state "${machine.initial}" is not a state`)
+  if (!machine.unpaid.includes(machine.initial)) problems.push(`${machine.name}: the initial state must be unpaid`)
+  for (const s of [...machine.unpaid, ...machine.terminal]) if (!known.has(s)) problems.push(`${machine.name}: "${s}" is not a state`)
+
+  for (const from of states) {
+    const out = machine.transitions[from]
+    const terminal = machine.terminal.includes(from)
+    if (terminal && out.length > 0) problems.push(`${machine.name}: terminal state "${from}" has transitions out; terminal states can't be reopened`)
+    if (!terminal && out.length === 0) problems.push(`${machine.name}: "${from}" has no way out but isn't terminal`)
+    const seen = new Set<string>()
+    for (const t of out) {
+      if (!known.has(t.to)) problems.push(`${at(from, t)}: unknown target`)
+      if (t.to === from) problems.push(`${at(from, t)}: a state can't transition to itself`)
+      if (t.actors.length === 0) problems.push(`${at(from, t)}: no actor may perform it`)
+      for (const actor of t.actors) {
+        const key = `${t.to}|${actor}`
+        if (seen.has(key)) problems.push(`${at(from, t)}: duplicate rule for ${actor}`)
+        seen.add(key)
+      }
+      const people = t.actors.filter((a) => a !== "system")
+      if (people.length > 0 && !t.label) problems.push(`${at(from, t)}: people need a button label`)
+      if (people.length === 0 && t.label) problems.push(`${at(from, t)}: only the system performs it, so it has no button`)
+      if (machine.unpaid.includes(from) && people.length > 0) problems.push(`${at(from, t)}: only the payment result may move an unpaid order`)
+      if (!machine.unpaid.includes(from) && machine.unpaid.includes(t.to)) problems.push(`${at(from, t)}: a paid order can't become unpaid again`)
+      if (t.refunds && machine.unpaid.includes(from)) problems.push(`${at(from, t)}: nothing to refund before payment`)
+      if (t.refunds && !machine.terminal.includes(t.to)) problems.push(`${at(from, t)}: a refund must end the order`)
+      if (t.refunds && t.actors.some((a) => a === "vendor" || a === "admin") && !t.requiresReason) {
+        problems.push(`${at(from, t)}: a shop or support refund must say why`)
+      }
+    }
+  }
+
+  // Every state is reachable from the initial one, and every state can still reach an end.
+  const reachable = new Set<S>([machine.initial])
+  const queue = [machine.initial]
+  while (queue.length > 0) {
+    for (const t of machine.transitions[queue.shift()!] ?? []) {
+      if (reachable.has(t.to)) continue
+      reachable.add(t.to)
+      queue.push(t.to)
+    }
+  }
+  for (const s of states) if (!reachable.has(s)) problems.push(`${machine.name}: "${s}" can't be reached from "${machine.initial}"`)
+  const canFinish = new Set<S>(machine.terminal)
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const s of states) {
+      if (canFinish.has(s) || !machine.transitions[s].some((t) => canFinish.has(t.to))) continue
+      canFinish.add(s)
+      changed = true
+    }
+  }
+  for (const s of states) if (!canFinish.has(s)) problems.push(`${machine.name}: "${s}" can never reach a terminal state`)
+  return problems
+}
+
 function defineMachine<S extends string>(machine: Machine<S>) {
+  const problems = validateMachine(machine)
+  if (problems.length) throw new Error(`Invalid ${machine.name} state machine:\n- ${problems.join("\n- ")}`)
   return machine
 }
 
@@ -39,6 +128,7 @@ export type BillStatus = (typeof BILL_STATUSES)[number]
 export const billMachine = defineMachine<BillStatus>({
   name: "bill",
   initial: "awaiting_payment",
+  unpaid: ["awaiting_payment", "payment_failed"],
   terminal: ["settled", "refunded"],
   transitions: {
     awaiting_payment: [
@@ -71,6 +161,7 @@ export type GiftStatus = (typeof GIFT_STATUSES)[number]
 export const giftMachine = defineMachine<GiftStatus>({
   name: "gift order",
   initial: "awaiting_payment",
+  unpaid: ["awaiting_payment", "payment_failed"],
   terminal: ["delivered", "rejected", "cancelled"],
   transitions: {
     awaiting_payment: [
@@ -89,7 +180,7 @@ export const giftMachine = defineMachine<GiftStatus>({
       { to: "out_for_delivery", actors: ["vendor"], label: "Out for delivery" },
       { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true },
     ],
-    out_for_delivery: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered" }],
+    out_for_delivery: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered", requires: ["delivery_proof"] }],
     delivered: [],
     rejected: [],
     cancelled: [],
@@ -111,6 +202,7 @@ export type BookingStatus = (typeof BOOKING_STATUSES)[number]
 export const bookingMachine = defineMachine<BookingStatus>({
   name: "booking",
   initial: "awaiting_payment",
+  unpaid: ["awaiting_payment", "payment_failed"],
   terminal: ["completed", "declined", "cancelled"],
   transitions: {
     awaiting_payment: [
@@ -160,8 +252,18 @@ export function lastProgressStatus(events: Array<{ status: string }>, steps: Arr
   return [...events].reverse().find((e) => steps.some((s) => s.status === e.status))?.status ?? steps[0].status
 }
 
+/**
+ * Why a transition was refused, as a stable code callers and clients can rely on
+ * (the message is for people and may be reworded).
+ */
+export const TRANSITION_ERROR_CODES = ["not_allowed", "reason_required", "guard_failed", "stale_state"] as const
+export type TransitionErrorCode = (typeof TRANSITION_ERROR_CODES)[number]
+
 export class TransitionError extends Error {
-  constructor(message: string) {
+  constructor(
+    readonly code: TransitionErrorCode,
+    message: string,
+  ) {
     super(message)
     this.name = "TransitionError"
   }
@@ -171,23 +273,37 @@ export function findTransition<S extends string>(machine: Machine<S>, from: S, t
   return machine.transitions[from]?.find((t) => t.to === to && t.actors.includes(actor))
 }
 
-/** Checks the move is allowed for this actor and, where the rule demands one, that a reason was given. */
-export function assertTransition<S extends string>(machine: Machine<S>, from: S, to: S, actor: Actor, note?: string) {
+/**
+ * Checks the move is allowed for this actor, that a reason was given where the rule
+ * demands one, and that the facts it requires hold. Throws a `TransitionError`.
+ */
+export function assertTransition<S extends string>(machine: Machine<S>, from: S, to: S, actor: Actor, note?: string, facts: GuardFacts = {}) {
   const transition = findTransition(machine, from, to, actor)
   if (!transition) {
-    throw new TransitionError(`A ${actor} cannot move a ${machine.name} from "${from}" to "${to}".`)
+    throw new TransitionError("not_allowed", `A ${actor} cannot move a ${machine.name} from "${from}" to "${to}".`)
   }
   if (transition.requiresReason && (note?.trim().length ?? 0) < MIN_REASON_LENGTH) {
-    throw new TransitionError("Please give a short reason. It's shared with the customer.")
+    throw new TransitionError("reason_required", "Please give a short reason. It's shared with the customer.")
   }
+  const unmet = transition.requires?.find((guard) => facts[guard] !== true)
+  if (unmet) throw new TransitionError("guard_failed", GUARDS[unmet])
   return transition
 }
 
-/** Transitions a given actor can trigger from the current status (drives the action buttons in the UI). */
-export function availableActions<S extends string>(machine: Machine<S>, from: S, actor: Exclude<Actor, "system">) {
-  return machine.transitions[from].filter((t) => t.actors.includes(actor) && t.label) as Array<
-    Transition<S> & { label: string }
-  >
+/**
+ * Transitions a given actor can trigger from the current status (drives the action
+ * buttons in the UI). Pass `facts` to leave out the ones whose guards don't hold yet.
+ */
+export function availableActions<S extends string>(machine: Machine<S>, from: S, actor: Exclude<Actor, "system">, facts?: GuardFacts) {
+  return machine.transitions[from].filter(
+    (t) => t.actors.includes(actor) && t.label && (!facts || (t.requires ?? []).every((guard) => facts[guard] === true)),
+  ) as Array<Transition<S> & { label: string }>
+}
+
+/** Guards that stop this actor's next steps from the current status, e.g. a missing delivery photo. */
+export function unmetGuards<S extends string>(machine: Machine<S>, from: S, actor: Exclude<Actor, "system">, facts: GuardFacts): Guard[] {
+  const guards = machine.transitions[from].filter((t) => t.actors.includes(actor)).flatMap((t) => t.requires ?? [])
+  return [...new Set(guards)].filter((guard) => facts[guard] !== true)
 }
 
 export function isTerminal<S extends string>(machine: Machine<S>, status: S) {

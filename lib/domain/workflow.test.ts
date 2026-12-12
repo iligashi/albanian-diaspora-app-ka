@@ -14,7 +14,7 @@ describe("gift order workflow", () => {
   it("lets the vendor walk an order from placed to delivered", () => {
     assertTransition(giftMachine, "placed", "accepted", "vendor")
     assertTransition(giftMachine, "accepted", "out_for_delivery", "vendor")
-    assertTransition(giftMachine, "out_for_delivery", "delivered", "vendor")
+    assertTransition(giftMachine, "out_for_delivery", "delivered", "vendor", undefined, { delivery_proof: true })
   })
 
   it("refunds when a vendor rejects or a customer cancels", () => {
