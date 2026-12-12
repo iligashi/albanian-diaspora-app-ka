@@ -51,14 +51,24 @@ export function kosovoTimeOn(day: Date, hour: number) {
   return new Date(guess.getTime() - zoneOffsetMinutes(guess, KOSOVO_TIME_ZONE) * 60_000)
 }
 
+const kosovoCalendarDate = new Intl.DateTimeFormat("en-CA", { timeZone: KOSOVO_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" })
+
+/**
+ * The Kosovo calendar day containing `instant`, as stored for delivery and booking
+ * dates: 12:00 UTC on that day. Two instants on the same local day give the same value,
+ * which is what lets the database compare days exactly (e.g. one booking per slot).
+ */
+export function kosovoDay(instant: Date) {
+  return new Date(`${kosovoCalendarDate.format(instant)}T12:00:00Z`)
+}
+
 /**
  * The latest delivery date (as stored, 12:00 UTC on the day) whose `hour`:00 Kosovo
  * cut-off has already passed at `now`. Orders delivering on or before it are past
  * that cut-off; orders after it aren't. Lets the database pre-filter late orders.
  */
 export function lastDeliveryDayPastCutoff(hour: number, now: Date) {
-  const local = new Intl.DateTimeFormat("en-CA", { timeZone: KOSOVO_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(now)
-  const today = new Date(`${local}T12:00:00Z`)
+  const today = kosovoDay(now)
   if (kosovoTimeOn(today, hour) <= now) return today
   return new Date(today.getTime() - 24 * 3_600_000)
 }

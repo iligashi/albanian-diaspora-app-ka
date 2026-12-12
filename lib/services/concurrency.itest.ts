@@ -177,3 +177,72 @@ describe("checks made before a slow step are repeated in the write", () => {
     assert.equal(vendor.ratingAverage, 4.2)
   })
 })
+
+describe("one open booking per provider slot (a database invariant)", () => {
+  let offeringId: string
+  let recipientId: string
+  let vendorId: Types.ObjectId
+  const day = (n: number, hourUtc = 12) => {
+    const d = new Date()
+    d.setUTCDate(d.getUTCDate() + n)
+    d.setUTCHours(hourUtc, 0, 0, 0)
+    return d
+  }
+  const request = (date: Date, timeSlot: "08:00–10:00" | "10:00–12:00" = "08:00–10:00") =>
+    orders.requestBooking(arbenId, { offeringId, recipientId, date, timeSlot, notes: undefined })
+
+  before(async () => {
+    const offering = (await M.Offering.findOne({ active: true }).lean())!
+    const provider = (await M.Vendor.findById(offering.vendor).lean())!
+    offeringId = offering._id.toString()
+    vendorId = provider._id
+    recipientId = (await M.Recipient.findOne({ owner: arbenId, city: { $in: provider.serviceCities } }).lean())!._id.toString()
+  })
+
+  it("of five requests at once for the same slot, one gets it and only that one is charged", async () => {
+    const date = day(20)
+    const charges = () => M.Transaction.countDocuments({ subjectKind: "booking", type: "charge" })
+    const before = await charges()
+    const results = await Promise.allSettled(Array.from({ length: 5 }, () => request(date)))
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 1)
+    for (const r of results) if (r.status === "rejected") assert.match(String(r.reason), /just taken/)
+    assert.equal(await M.Booking.countDocuments({ vendor: vendorId, date, timeSlot: "08:00–10:00" }), 1)
+    assert.equal(await charges(), before + 1, "nobody was charged for a slot they didn't get")
+  })
+
+  it("compares Kosovo days, so a date stored at another hour of the same day still clashes", async () => {
+    const booked = await request(day(21))
+    assert.equal(booked.date.getUTCHours(), 12, "stored at 12:00 UTC on the day")
+    // 23:30 UTC the evening before is already that day in Kosovo.
+    const lateEvening = new Date(day(21).getTime() - 12.5 * 3_600_000)
+    await assert.rejects(request(lateEvening), /just taken/)
+    // Another slot that day is free.
+    await request(day(21), "10:00–12:00")
+  })
+
+  it("a cancelled, declined or unpaid booking frees the slot", async () => {
+    const first = await request(day(22))
+    await orders.updateBooking({ id: arbenId, role: "customer" }, first._id.toString(), "cancelled")
+    const second = await request(day(22))
+    await M.Booking.collection.updateOne({ _id: second._id }, { $set: { status: "payment_failed" } })
+    await request(day(22))
+  })
+
+  it("is enforced by the database itself, not only by the service", async () => {
+    const held = (await M.Booking.findOne({ vendor: vendorId, date: day(20), status: "requested" }).lean())!
+    const { _id, reference, ...copy } = held
+    void _id
+    await assert.rejects(M.Booking.collection.insertOne({ ...copy, reference: `${reference}-COPY` }), { code: 11000 })
+  })
+
+  it("a booking can't move back into a slot someone else took meanwhile", async () => {
+    const W = await import("../domain/workflow")
+    const core = await import("./core")
+    const first = await request(day(23))
+    await M.Booking.collection.updateOne({ _id: first._id }, { $set: { status: "payment_failed" } })
+    await request(day(23))
+    const stale = (await M.Booking.findById(first._id).lean())!
+    await assert.rejects(core.transition({ model: M.Booking, machine: W.bookingMachine, doc: stale, to: "requested", actor: "system" }), CONFLICT)
+    assert.equal((await M.Booking.findById(first._id).lean())!.status, "payment_failed")
+  })
+})

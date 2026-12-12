@@ -292,6 +292,13 @@ export const bookingMachine = defineMachine<BookingStatus>({
   },
 })
 
+/**
+ * Bookings that hold their provider's date and time slot: from the moment the booking
+ * is created (while it's being paid) until it ends. A failed payment, a decline or a
+ * cancellation frees the slot. Enforced by a partial unique index (lib/models.ts).
+ */
+export const SLOT_HOLDING_BOOKING = ["awaiting_payment", "requested", "confirmed", "in_progress"] as const satisfies readonly BookingStatus[]
+
 /** Happy-path steps shown in the progress tracker. */
 export const GIFT_STEPS = [
   { status: "pending_acceptance", label: "Order placed" },

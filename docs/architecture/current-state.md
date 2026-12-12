@@ -35,7 +35,7 @@ Its main gaps against the roadmap:
 
 - There is no real payment integration.
 - Order creation and charging are not idempotent.
-- Booking slots, wallet top-ups and refunds have no database-enforced invariants.
+- Wallet top-ups and refunds have no database-enforced invariants. Booking slots have one since task 18.
 - Side effects run inline instead of through an outbox.
 - Authorization is role checks plus per-query scoping, not a policy layer.
 
@@ -197,6 +197,7 @@ Every write that two people, two tabs or a person and a background job can make 
 | Booking rating recount | Written only if its review count isn't lower than the stored one, so a slower recount can't overwrite a newer one. |
 | Wallet debits, invites, joins; referral rewards | Conditional updates (6.5). |
 | Deadline alerts | Claimed per (order, deadline), retried if not sent (6.1). |
+| Booking slots | Partial unique index `one_open_booking_per_slot` on `{vendor, date, timeSlot}` for bookings that hold a slot (`SLOT_HOLDING_BOOKING`: from creation, while being paid, until they end). Dates are stored as 12:00 UTC on the Kosovo day (`kosovoDay`), so one day always compares equal. A clash returns "That time slot was just taken" before anyone is charged; a booking that would move back into a taken slot is refused with `stale_state`. Needs MongoDB 6.0+. |
 | Uniqueness (one shop per user, order references, emails) | Unique indexes. |
 
 Left as last-write-wins, on purpose: a person's own account profile and notification read state. Both are edited only by their owner and hold nothing another person depends on.
@@ -207,7 +208,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 
 | # | Risk | Evidence | Severity | Roadmap task |
 |---|---|---|---|---|
-| R1 | **Booking double-allocation.** Two requests for the same vendor, date and slot can both pass `Booking.exists(...)` and both `create`. No unique index or reservation document prevents it. | `requestBooking` in `lib/services/orders.ts` | High (before bookings launch) | 18 |
+| R1 | ~~**Booking double-allocation.**~~ **Fixed in task 18.** Two requests for the same vendor, date and slot could both pass `Booking.exists(...)` and both `create`. Now a partial unique index refuses the second one (see 6.7). | `requestBooking` in `lib/services/orders.ts` | Fixed | 18 |
 | R2 | **Non-idempotent order placement.** A double submit or retried request creates two orders and charges twice. There is no idempotency key on order or charge creation. | `payBill` / `placeGiftOrder` / `requestBooking`; `charge()` | Critical | 20, 21 |
 | R3 | **Charge and order status can diverge.** The order is created, then charged, then transitioned in separate writes. A crash after a successful charge leaves the order in `awaiting_payment`, with a succeeded `Transaction` and no recovery job. | `lib/services/orders.ts`, `lib/services/core.ts` | Critical | 20, 23, 24 |
 | R4 | **Payment is simulated, and nothing stops it running in production.** `PAYMENT_PROVIDER` only accepts `"test"` and defaults to it. Production now refuses card payments with the test provider unless `ALLOW_TEST_PAYMENTS=true` (demo deployments only). | `lib/env.ts`, `lib/payments.ts` | High until a real provider exists | 7, 8, 20, 22 |

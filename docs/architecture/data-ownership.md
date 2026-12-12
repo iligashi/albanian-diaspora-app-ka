@@ -17,7 +17,7 @@ that module's application contract or react to its events.
 | `products` | catalog | `vendor.saveProduct` | `vendor`; `{category, active}` | none | Price is mutable; orders snapshot it. Edits are versioned (`version`). |
 | `offerings` | catalog | `vendor.saveOffering` | `vendor`; `{category, active}` | none | Edits are versioned (`version`). |
 | `giftorders` | orders (+ fulfilment) | `orders.placeGiftOrder`, `updateGiftOrder` via `core.transition`, `media.addProof`, `media.attachVoiceNote` | `reference` unique; `customer`; `vendor`; `paymentStatus`; `fulfilmentStatus` | recipient snapshot (name, phone, address, notes for vendors), gift message, voice note | Payment and fulfilment have separate statuses and machines; missed deadlines are recorded in `escalations`. Events are embedded. What the order was placed for (recipient, items, shop name, prices) is immutable after creation. |
-| `bookings` | orders (+ scheduling, fulfilment, reviews) | `orders.requestBooking`, `updateBooking`, `reviewBooking`, `media.addProof` | `reference` unique; `customer`; `vendor`; `status` | recipient snapshot, notes, report note | **No unique `{vendor, date, timeSlot}` constraint (R1).** |
+| `bookings` | orders (+ scheduling, fulfilment, reviews) | `orders.requestBooking`, `updateBooking`, `reviewBooking`, `media.addProof` | `reference` unique; `customer`; `vendor`; `status`; `{vendor, date, timeSlot}` unique (partial) | recipient snapshot, notes, report note | One open booking per `{vendor, date, timeSlot}`: partial unique index `one_open_booking_per_slot` (task 18, fixes R1). Dates are stored as 12:00 UTC on the Kosovo day. |
 | `bills` | bills (deferred) | `orders.payBill`, `admin.settleBill`, `admin.refundBill` | `reference` unique; `customer`; `status` | recipient snapshot, **utility account number** | Account numbers should be classified as financial identifiers. |
 | `transactions` | payments | `core.charge`, `core.refund` | `customer`; `{subjectKind, subjectId}` | none beyond the description | Currently both the charge log and the refund log. Stores `currency` with every amount (task 12). There is no idempotency key and no unique `providerReference`. |
 | `wallets` | wallet (deferred) | `wallet.*` | `members.user`; `{owner, kind}` | none | `balanceCents` is mutable and not derived from the ledger (R5). |
@@ -30,7 +30,7 @@ that module's application contract or react to its events.
 
 ## Gaps that need indexes or constraints (feed Phase 1)
 
-- **`bookings`:** a unique partial index on `{vendor, date, timeSlot}` for active statuses, or a separate reservation collection. Fixes R1.
+- ~~**`bookings`:** a unique partial index on `{vendor, date, timeSlot}` for active statuses.~~ Done in task 18 (fixes R1).
 - **`transactions`:**
   - a unique `idempotencyKey`;
   - a unique `{provider, providerReference}` once a real provider exists.
