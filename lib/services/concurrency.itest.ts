@@ -246,3 +246,61 @@ describe("one open booking per provider slot (a database invariant)", () => {
     assert.equal((await M.Booking.findById(first._id).lean())!.status, "payment_failed")
   })
 })
+
+describe("slots held by an interrupted booking are released from the ledger", () => {
+  let holds: typeof import("./booking-holds")
+  let offeringId: string
+  let recipientId: string
+  const day = (n: number) => {
+    const d = new Date()
+    d.setUTCDate(d.getUTCDate() + n)
+    d.setUTCHours(12, 0, 0, 0)
+    return d
+  }
+  const request = (date: Date) => orders.requestBooking(arbenId, { offeringId, recipientId, date, timeSlot: "08:00–10:00", notes: undefined })
+  /** As if placement stopped right after creating the booking: still awaiting payment, created `minutes` ago. */
+  const interrupt = (id: Types.ObjectId, minutes: number) =>
+    M.Booking.collection.updateOne({ _id: id }, { $set: { status: "awaiting_payment", createdAt: new Date(Date.now() - minutes * 60_000) } })
+
+  before(async () => {
+    holds = await import("./booking-holds")
+    const offering = (await M.Offering.findOne({ active: true }).lean())!
+    const provider = (await M.Vendor.findById(offering.vendor).lean())!
+    offeringId = offering._id.toString()
+    recipientId = (await M.Recipient.findOne({ owner: arbenId, city: { $in: provider.serviceCities } }).lean())!._id.toString()
+  })
+
+  it("goes ahead when the charge succeeded, is released when it failed or was never recorded, and leaves fresh holds alone", async () => {
+    const paid = await request(day(30))
+    await interrupt(paid._id, 20)
+
+    const declined = await request(day(31))
+    await interrupt(declined._id, 20)
+    await M.Transaction.updateOne({ subjectId: declined._id, type: "charge" }, { $set: { status: "failed", failureReason: "Card declined" } })
+
+    const lost = await request(day(32))
+    await interrupt(lost._id, 20)
+    await M.Transaction.deleteMany({ subjectId: lost._id })
+
+    const fresh = await request(day(33))
+    await interrupt(fresh._id, 1)
+
+    const summary = await holds.releaseAbandonedBookingHolds()
+    assert.deepEqual(summary, { checked: 3, confirmed: 1, failed: 1, unknown: 1 })
+
+    assert.equal((await M.Booking.findById(paid._id).lean())!.status, "requested")
+    const failed = (await M.Booking.findById(declined._id).lean())!
+    assert.equal(failed.status, "payment_failed")
+    assert.equal(failed.events.at(-1)!.note, "Card declined")
+    assert.equal((await M.Booking.findById(lost._id).lean())!.status, "payment_failed")
+    assert.ok(await M.Notification.exists({ title: `Check payment for ${lost.reference}` }), "support checks the provider; nothing is refunded automatically")
+    assert.equal(await M.Transaction.countDocuments({ subjectId: { $in: [declined._id, lost._id] }, type: "refund" }), 0)
+    assert.equal((await M.Booking.findById(fresh._id).lean())!.status, "awaiting_payment")
+
+    // The released slots can be booked again; the confirmed one can't.
+    await request(day(31))
+    await request(day(32))
+    await assert.rejects(request(day(30)), /just taken/)
+    assert.deepEqual(await holds.releaseAbandonedBookingHolds(), { checked: 0, confirmed: 0, failed: 0, unknown: 0 }, "nothing left to do on a second run")
+  })
+})
