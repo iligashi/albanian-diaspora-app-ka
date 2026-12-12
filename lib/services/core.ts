@@ -1,6 +1,7 @@
 import "server-only"
+import { randomUUID } from "node:crypto"
 import type { Model, Types } from "mongoose"
-import { assertTransition, type Actor } from "../domain/workflow"
+import { assertTransition, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
 import { Notification, Transaction, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
 import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
@@ -42,8 +43,11 @@ export function currencyOf(record: { currency?: string | null }): Currency {
   return (record.currency as Currency | undefined) ?? DEFAULT_CURRENCY
 }
 
+/** A new id for one operation (placing an order, cancelling it), shared by its events and ledger entries. */
+export const newCorrelationId = () => randomUUID()
+
 /** Charges the customer and records the attempt in the ledger, whatever the outcome. */
-export async function charge(subject: Subject, amount: Money, source: PaymentSource = { type: "card" }) {
+export async function charge(subject: Subject, amount: Money, source: PaymentSource = { type: "card" }, correlationId?: string) {
   const { debitWallet, rewardReferral } = await import("./wallet")
   let provider: string
   let result: { ok: true; providerReference: string } | { ok: false; reason: string }
@@ -60,6 +64,7 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
     subjectKind: subject.kind,
     subjectId: subject.id,
     subjectReference: subject.reference,
+    correlationId,
     description: subject.description,
     type: "charge",
     amountCents: amount.amount,
@@ -78,7 +83,7 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
  * Refunds the successful charge for a subject back to where it came from (card
  * or wallet). Safe to call twice: it refuses to refund more than was charged.
  */
-export async function refund(kind: SubjectKind, id: Types.ObjectId) {
+export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string) {
   const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
   const original = charges.find((t) => t.type === "charge")
   if (!original) return
@@ -103,6 +108,7 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId) {
     subjectId: id,
     subjectReference: original.subjectReference,
     description: `Refund: ${original.description}`,
+    correlationId,
     type: "refund",
     amountCents: amount.amount,
     currency: amount.currency,
@@ -136,18 +142,20 @@ export async function transition<S extends string, D extends StatusDoc<S>>(opts:
   /** Id of the user making the change, kept on the event for the audit trail. */
   by?: string
   note?: string
+  /** Facts the transition's guards need, e.g. `{ delivery_proof: true }`. */
+  facts?: GuardFacts
+  /** The operation this change belongs to; a new one is made when absent. */
+  correlationId?: string
   set?: Record<string, unknown>
 }) {
   const { model, machine, doc, to, actor, by, set } = opts
   const note = opts.note?.trim() || undefined
-  const rule = assertTransition(machine, doc.status, to, actor, note)
+  const correlationId = opts.correlationId ?? newCorrelationId()
+  const rule = assertTransition(machine, doc.status, to, actor, note, opts.facts)
+  const event = { status: to, from: doc.status, actor, by, note, correlationId, at: new Date() }
   const updated = await model
-    .findOneAndUpdate(
-      { _id: doc._id, status: doc.status } as never,
-      { $set: { status: to, ...set }, $push: { events: { status: to, actor, by, note, at: new Date() } } } as never,
-      { new: true },
-    )
+    .findOneAndUpdate({ _id: doc._id, status: doc.status } as never, { $set: { status: to, ...set }, $push: { events: event } } as never, { returnDocument: "after" })
     .lean<D>()
-  if (!updated) throw new AppError("This item was just updated by someone else. Refresh and try again.")
-  return { updated, refunds: Boolean(rule.refunds) }
+  if (!updated) throw new TransitionError("stale_state", "This item was just updated by someone else. Refresh and try again.")
+  return { updated, refunds: Boolean(rule.refunds), correlationId }
 }

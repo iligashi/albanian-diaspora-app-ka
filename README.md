@@ -189,7 +189,7 @@ middleware.ts             role-based route protection
 
 ### Order workflows
 
-Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules.
+Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules. The machines are checked for structural mistakes when they load, every (from, to, actor) combination is tested, and refused moves return a stable error code. Diagrams and full tables are in [docs/architecture/state-machines.md](docs/architecture/state-machines.md), generated with `npm run docs:state-machines`.
 
 ```
 Gift order:  awaiting_payment → placed → accepted → out_for_delivery → delivered

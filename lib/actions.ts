@@ -1,7 +1,7 @@
 import "server-only"
 import { unstable_rethrow } from "next/navigation"
 import { ZodError, type z } from "zod"
-import { TransitionError } from "./domain/workflow"
+import { TransitionError, type TransitionErrorCode } from "./domain/workflow"
 import { connectDB } from "./db"
 import { AppError } from "./services/core"
 
@@ -9,6 +9,8 @@ export type ActionState = {
   ok?: boolean
   message?: string
   error?: string
+  /** Stable reason a status change was refused (see TRANSITION_ERROR_CODES), for clients that act on it. */
+  code?: TransitionErrorCode
   fieldErrors?: Record<string, string>
   /** Echo of submitted values so forms keep their input after a validation error. */
   values?: Record<string, string>
@@ -63,7 +65,8 @@ export async function runAction(fn: () => Promise<ActionState | void>): Promise<
   } catch (error) {
     unstable_rethrow(error)
     if (error instanceof ValidationFailed) return { fieldErrors: error.fieldErrors, values: error.values }
-    if (error instanceof AppError || error instanceof TransitionError) return { error: error.message }
+    if (error instanceof TransitionError) return { error: error.message, code: error.code }
+    if (error instanceof AppError) return { error: error.message }
     if (error instanceof ZodError) return { error: "That request wasn't valid. Refresh the page and try again." }
     console.error("[action] unexpected error", error)
     return { error: "Something went wrong on our side. Please try again." }

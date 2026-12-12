@@ -128,13 +128,18 @@ Gaps:
 | Gift | awaiting_payment → placed / payment_failed → accepted → out_for_delivery → delivered; placed → rejected / cancelled; accepted → cancelled (admin) | delivered, rejected, cancelled | rejected, cancelled |
 | Booking | awaiting_payment → requested / payment_failed → confirmed → in_progress → completed; requested → declined / cancelled; confirmed → cancelled | completed, declined, cancelled | declined, cancelled |
 
-- `transition()` in `lib/services/core.ts` checks the rule, then runs `findOneAndUpdate({_id, status: expected})`. That compare-and-set means concurrent transitions can't both win.
-- Each transition appends `{status, actor role, note, at}` to an embedded `events` array.
-- **Gaps:**
-  - The event records the actor's *role*, not the user id.
-  - Events have no correlation id.
-  - Payment state and fulfilment state share one `status` field.
-  - Delivery doesn't require proof.
+The full transition tables and diagrams are generated into [state-machines.md](state-machines.md).
+
+- `validateMachine` checks each machine when it is defined:
+  - only the system moves an unpaid order;
+  - terminal states have no way out;
+  - every state is reachable and can still finish;
+  - refunds end the order, and a shop or support refund needs a reason.
+- `transition()` in `lib/services/core.ts` checks the rule, the reason and any guard (a gift needs a delivery photo before `delivered`). It then runs `findOneAndUpdate({_id, status: expected})`. That compare-and-set means concurrent transitions can't both win.
+- Refusals throw a `TransitionError` with a stable `code`: `not_allowed`, `reason_required`, `guard_failed` or `stale_state`. Server actions return it as `ActionState.code`.
+- Each transition appends `{from, status, actor, by, note, correlationId, at}` to an embedded `events` array. The charge or refund it causes carries the same `correlationId` in the ledger.
+- Every (from, to, actor) combination is tested against a hand-written spec (`lib/domain/order-machines.test.ts`). Races between two actors are tested against a real database (`lib/services/order-transitions.itest.ts`).
+- **Gap:** payment state and fulfilment state still share one `status` field (roadmap task 16).
 
 ### 6.2 Order placement (`lib/services/orders.ts`)
 
