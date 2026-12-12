@@ -180,6 +180,12 @@ export const settleBillSchema = z.object({
 
 export const idSchema = objectId
 
+/**
+ * The version an edit form was opened with (a hidden field). Required, and never
+ * defaulted: a missing version must not quietly match an old record.
+ */
+export const versionSchema = z.string().regex(/^\d{1,9}$/, "Refresh the page and try again.").transform(Number)
+
 export const walletNameSchema = z.object({ name: required("Wallet name", 80) })
 export const walletInviteSchema = z.object({ walletId: objectId, email: z.string().trim().toLowerCase().email("Enter a valid email") })
 export const topUpSchema = z.object({ walletId: objectId, amount: money("Amount").pipe(z.number().min(500, "Top up at least €5")) })

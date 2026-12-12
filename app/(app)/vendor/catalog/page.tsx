@@ -32,6 +32,7 @@ export default async function CatalogPage() {
           description: p.description ?? "",
           active: p.active,
           durationMinutes: "",
+          version: p.version ?? 0,
         }))
       : (await Offering.find({ vendor: vendor._id }).sort({ createdAt: -1 }).lean()).map((o) => ({
           id: o._id.toString(),
@@ -41,6 +42,7 @@ export default async function CatalogPage() {
           description: o.description ?? "",
           active: o.active,
           durationMinutes: o.durationMinutes ? String(o.durationMinutes) : "",
+          version: o.version ?? 0,
         }))
   const noun = kind === "gifts" ? "product" : "service"
 

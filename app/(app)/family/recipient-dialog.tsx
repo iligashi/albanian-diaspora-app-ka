@@ -22,6 +22,8 @@ export type RecipientFormValues = {
   notes: string
   birthdayMonth?: string
   birthdayDay?: string
+  /** The version this copy was loaded at; sent back so a save over a newer change is refused. */
+  version: number
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -55,6 +57,8 @@ export function RecipientDialog({ recipient, defaultOpen = false }: { recipient?
 
 function RecipientForm({ recipient, onDone }: { recipient?: RecipientFormValues; onDone: () => void }) {
   const [state, action] = useActionState(saveRecipientAction.bind(null, recipient?.id), {})
+  // Pinned when the form opens: a refresh in the background mustn't turn a stale form into a current one.
+  const [version] = useState(recipient?.version)
   useActionFeedback(state, onDone)
   const v = { ...recipient, ...state.values }
   const e = state.fieldErrors ?? {}
@@ -62,6 +66,7 @@ function RecipientForm({ recipient, onDone }: { recipient?: RecipientFormValues;
   return (
     <form action={action} className="space-y-4" noValidate>
       <FormError state={state} />
+      {version !== undefined && <input type="hidden" name="version" value={version} />}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Full name" name="fullName" error={e.fullName}>
           <Input id="fullName" name="fullName" defaultValue={v.fullName} required />

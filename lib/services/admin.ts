@@ -3,7 +3,7 @@ import { billProviderName } from "../order-names"
 import { billMachine } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
-import { AppError, notify, refund, transition } from "./core"
+import { AppError, ConflictError, notify, refund, transition } from "./core"
 
 export async function settleBill(billId: string, settlementReference: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
@@ -37,12 +37,17 @@ export async function refundBill(billId: string, reason: string, by?: string) {
  */
 export async function setVendorStatus(adminId: string, vendorId: string, status: "approved" | "suspended", note?: string) {
   const now = new Date()
-  const vendor = await Vendor.findByIdAndUpdate(
-    vendorId,
+  // Conditional on actually changing the status, so two admins (or a double click)
+  // can't both apply it, notify the shop twice and alert about open orders twice.
+  const vendor = await Vendor.findOneAndUpdate(
+    { _id: vendorId, status: { $ne: status } },
     { $set: { status, reviewNote: note, statusChangedBy: adminId, statusChangedAt: now, ...(status === "approved" ? { approvedAt: now } : {}) } },
     { new: true },
   )
-  if (!vendor) throw new AppError("Vendor not found.")
+  if (!vendor) {
+    if (!(await Vendor.exists({ _id: vendorId }))) throw new AppError("Vendor not found.")
+    throw new ConflictError(`This business is already ${status}. Refresh to see its current status.`)
+  }
   await notify(
     vendor.user,
     status === "approved" ? "Your business is live" : "Your business was suspended",
@@ -69,6 +74,9 @@ export async function setVendorStatus(adminId: string, vendorId: string, status:
 
 export async function setUserStatus(adminId: string, userId: string, status: "active" | "disabled") {
   if (adminId === userId) throw new AppError("You can't disable your own account.")
-  const res = await User.updateOne({ _id: userId }, { $set: { status, statusChangedBy: adminId, statusChangedAt: new Date() } })
-  if (res.matchedCount === 0) throw new AppError("User not found.")
+  // Conditional on actually changing it, so the record of who changed it and when isn't overwritten by a repeat.
+  const res = await User.updateOne({ _id: userId, status: { $ne: status } }, { $set: { status, statusChangedBy: adminId, statusChangedAt: new Date() } })
+  if (res.matchedCount > 0) return
+  if (!(await User.exists({ _id: userId }))) throw new AppError("User not found.")
+  throw new ConflictError(`This account is already ${status}. Refresh to see its current status.`)
 }

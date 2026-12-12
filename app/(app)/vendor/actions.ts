@@ -9,7 +9,7 @@ import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { saveOffering, saveProduct, saveVendorProfile } from "@/lib/services/vendor"
 import { addProof, readUpload } from "@/lib/services/media"
-import { idSchema, offeringSchema, productSchema, proofSchema, vendorProfileSchema } from "@/lib/validation"
+import { idSchema, offeringSchema, productSchema, proofSchema, vendorProfileSchema, versionSchema } from "@/lib/validation"
 
 const note = z.string().trim().max(300).optional()
 
@@ -19,10 +19,20 @@ export async function saveVendorProfileAction(_: ActionState, formData: FormData
     const input = parseForm(vendorProfileSchema, formData, ["serviceCities"])
     // Service providers can't join while bookings are switched off.
     if (input.kind === "services") assertFeature("bookings")
-    await saveVendorProfile(user.id, input)
-    revalidatePath("/", "layout")
+    const version = formData.has("version") ? versionSchema.parse(formData.get("version")) : undefined
+    try {
+      await saveVendorProfile(user.id, input, version)
+    } finally {
+      // Also after a refused save, so a reload shows what's stored now.
+      revalidatePath("/", "layout")
+    }
     return { ok: true, message: "Business profile saved" }
   })
+}
+
+/** The item an edit form saves, with the version it was opened with; undefined when adding. */
+function editing(id: string | undefined, formData: FormData) {
+  return id ? { id: idSchema.parse(id), version: versionSchema.parse(formData.get("version")) } : undefined
 }
 
 /** Checkbox inputs only submit when ticked, so map presence to a boolean before validating. */
@@ -37,8 +47,11 @@ export async function saveProductAction(productId: string | undefined, _: Action
     const user = await requireUser("vendor")
     const { data, active } = withActive(formData)
     const input = parseForm(productSchema.omit({ active: true }), data)
-    await saveProduct(user.id, { ...input, active }, productId ? idSchema.parse(productId) : undefined)
-    revalidatePath("/vendor/catalog")
+    try {
+      await saveProduct(user.id, { ...input, active }, editing(productId, formData))
+    } finally {
+      revalidatePath("/vendor/catalog")
+    }
     return { ok: true, message: productId ? "Product updated" : "Product added" }
   })
 }
@@ -50,8 +63,11 @@ export async function saveOfferingAction(offeringId: string | undefined, _: Acti
     const { data, active } = withActive(formData)
     if (!data.get("durationMinutes")) data.delete("durationMinutes")
     const input = parseForm(offeringSchema.omit({ active: true }), data)
-    await saveOffering(user.id, { ...input, active }, offeringId ? idSchema.parse(offeringId) : undefined)
-    revalidatePath("/vendor/catalog")
+    try {
+      await saveOffering(user.id, { ...input, active }, editing(offeringId, formData))
+    } finally {
+      revalidatePath("/vendor/catalog")
+    }
     return { ok: true, message: offeringId ? "Service updated" : "Service added" }
   })
 }

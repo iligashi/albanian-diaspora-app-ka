@@ -17,6 +17,8 @@ type Existing = {
   city: string
   serviceCities: string[]
   description: string
+  /** The version the page loaded; sent back so a save over a newer change is refused. */
+  version: number
 } | null
 
 const KINDS = [
@@ -27,8 +29,12 @@ const KINDS = [
 export function VendorProfileForm({ existing, allowServices }: { existing: Existing; allowServices: boolean }) {
   const router = useRouter()
   const [state, action] = useActionState(saveVendorProfileAction, {})
+  // Pinned at load and advanced only by our own saves: a background refresh mustn't make a stale copy look current.
+  const [version, setVersion] = useState(existing?.version)
   useActionFeedback(state, () => {
     if (!existing) router.push("/vendor")
+    // A successful save moved the stored profile on by exactly one version.
+    else setVersion((v) => (v === undefined ? v : v + 1))
   })
   const v = state.values ?? {}
   const e = state.fieldErrors ?? {}
@@ -40,6 +46,7 @@ export function VendorProfileForm({ existing, allowServices }: { existing: Exist
       <FormError state={state} />
       {/* Outside the fieldset: a disabled fieldset doesn't submit its inputs, hidden ones included. */}
       {existing && <input type="hidden" name="kind" value={existing.kind} />}
+      {version !== undefined && <input type="hidden" name="version" value={version} />}
       <fieldset disabled={!!existing}>
         <legend className="mb-2 text-sm font-medium">What do you offer?</legend>
         <div className="grid gap-3 sm:grid-cols-2">

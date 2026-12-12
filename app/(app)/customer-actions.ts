@@ -12,14 +12,19 @@ import { assertFeature, isEnabled } from "@/lib/features"
 import { parsePaymentSource } from "@/lib/services/core"
 import { attachVoiceNote, readUpload } from "@/lib/services/media"
 import { createPlan } from "@/lib/services/plans"
-import { billSchema, bookingSchema, giftOrderSchema, idSchema, recipientSchema, reviewSchema } from "@/lib/validation"
+import { billSchema, bookingSchema, giftOrderSchema, idSchema, recipientSchema, reviewSchema, versionSchema } from "@/lib/validation"
 
 export async function saveRecipientAction(recipientId: string | undefined, _: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
     const user = await requireUser("customer")
     const input = parseForm(recipientSchema, formData)
-    await saveRecipient(user.id, input, recipientId ? idSchema.parse(recipientId) : undefined)
-    revalidatePath("/family")
+    const editing = recipientId ? { id: idSchema.parse(recipientId), version: versionSchema.parse(formData.get("version")) } : undefined
+    try {
+      await saveRecipient(user.id, input, editing)
+    } finally {
+      // Also after a refused save, so reopening the form shows what's stored now.
+      revalidatePath("/family")
+    }
     return { ok: true, message: recipientId ? "Changes saved" : `${input.fullName} added` }
   })
 }

@@ -102,7 +102,7 @@ describe("customers can't touch another customer's things", () => {
 
   it("can't edit or delete someone else's family member", async () => {
     const form = { fullName: "Renamed", city: "Prishtinë" as const, addressLine: "Somewhere 1", relationship: "other" as const }
-    await assert.rejects(orders.saveRecipient(mallory.id, form as never, arbenRecipient), NOT_FOUND)
+    await assert.rejects(orders.saveRecipient(mallory.id, form as never, { id: arbenRecipient, version: 0 }), NOT_FOUND)
     await assert.rejects(orders.deleteRecipient(mallory.id, arbenRecipient), NOT_FOUND)
     assert.ok(await M.Recipient.exists({ _id: arbenRecipient, fullName: { $ne: "Renamed" } }))
   })
@@ -175,7 +175,7 @@ describe("shops can't touch another shop's orders or catalogue", () => {
   it("can't edit another shop's product", async () => {
     const product = (await M.Product.findOne({ vendor: flora.vendorId }).lean())!
     await assert.rejects(
-      vendorSvc.saveProduct(dukagjini.userId, { name: "Hijacked", category: "flowers", price: 1, description: "x", active: false }, product._id.toString()),
+      vendorSvc.saveProduct(dukagjini.userId, { name: "Hijacked", category: "flowers", price: 1, description: "x", active: false }, { id: product._id.toString(), version: product.version ?? 0 }),
       NOT_FOUND,
     )
     assert.equal((await M.Product.findById(product._id).lean())!.name, product.name)

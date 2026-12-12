@@ -207,7 +207,7 @@ Bill:        awaiting_payment → paid → settled  (admin records provider rece
                                   └→ refunded (admin, refund)
 ```
 
-Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the expected current status), so two people acting at once can't both succeed and a refund can never happen twice.
+Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the expected current status), so two people acting at once can't both succeed and a refund can never happen twice. Records edited through forms (products, services, business profile, family members) carry a `version`: a save from a copy that changed since it was opened is refused instead of silently undoing the other change. Every concurrent-write guard is listed in [current-state.md §6.7](docs/architecture/current-state.md).
 
 ### Money
 
