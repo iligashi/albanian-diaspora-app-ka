@@ -6,8 +6,8 @@ import { ProofUpload } from "../../proof-upload"
 import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { acceptanceDeadline, formatKosovoTime, paidAt } from "@/lib/domain/deadlines"
-import { availableActions, giftMachine, unmetGuards } from "@/lib/domain/workflow"
+import { currentDeadline, DEADLINE_LABELS, formatKosovoTime, type Deadline } from "@/lib/domain/deadlines"
+import { availableActions, GIFT_PROOF_STEPS, giftFulfilmentMachine, unmetGuards } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { GiftOrder } from "@/lib/models"
 import { getVendorForUser } from "@/lib/services/vendor"
@@ -16,20 +16,28 @@ import { vendorGiftAction } from "../../actions"
 
 export const metadata: Metadata = { title: "Gift order" }
 
+const LATE: Record<Deadline, string> = {
+  acceptance: "The deadline to accept was",
+  dispatch: "This was due out for delivery by",
+  delivery: "This was due to be delivered by",
+}
+
 export default async function VendorOrderPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser("vendor")
   const vendor = await getVendorForUser(user.id)
   if (!vendor) redirect("/vendor")
   const { id } = await params
   if (!isValidObjectId(id)) notFound()
-  const order = await GiftOrder.findOne({ _id: id, vendor: vendor._id }).lean()
-  if (!order) notFound()
+  // Shops only ever see paid orders: fulfilment starts when the payment succeeds.
+  const order = await GiftOrder.findOne({ _id: id, vendor: vendor._id, fulfilmentStatus: { $exists: true } }).lean()
+  if (!order?.fulfilmentStatus) notFound()
+  const step = order.fulfilmentStatus
   // The machine's guards decide which buttons show: "Mark delivered" waits for a photo,
   // and the server checks the same rule when the button is pressed.
   const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0 }
-  const actions = vendor.status === "approved" ? availableActions(giftMachine, order.status, "vendor", facts) : []
-  const needsProof = vendor.status === "approved" && unmetGuards(giftMachine, order.status, "vendor", facts).includes("delivery_proof")
-  const acceptBy = order.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(order), deliveryDate: order.deliveryDate }) : null
+  const actions = vendor.status === "approved" ? availableActions(giftFulfilmentMachine, step, "vendor", facts) : []
+  const needsProof = vendor.status === "approved" && unmetGuards(giftFulfilmentMachine, step, "vendor", facts).includes("delivery_proof")
+  const deadline = currentDeadline(order)
 
   return (
     <>
@@ -37,23 +45,26 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
         title={order.reference}
         description={`Deliver by ${formatDate(order.deliveryDate)} in ${order.recipient.city}`}
         back={{ href: "/vendor/orders", label: "Gift orders" }}
-        actions={<StatusBadge status={order.status} className="text-sm" />}
+        actions={<StatusBadge status={step} className="text-sm" />}
       />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-6">
           {(actions.length > 0 || needsProof) && (
             <Section title="Next step">
               <div className="space-y-3 p-5">
-                {acceptBy &&
-                  (acceptBy > new Date() ? (
+                {deadline &&
+                  (deadline.by > new Date() ? (
                     <p className="text-sm text-muted-foreground">
-                      Accept or reject by <span className="font-medium text-foreground">{formatKosovoTime(acceptBy)}</span>. After that, support follows up with you.
+                      {DEADLINE_LABELS[deadline.deadline]} <span className="font-medium text-foreground">{formatKosovoTime(deadline.by)}</span>. After that, support follows up with you.
                     </p>
                   ) : (
                     <p className="text-sm font-medium text-destructive">
-                      The deadline to accept was {formatKosovoTime(acceptBy)}. Accept or reject now. Support can see it&apos;s late and may call you.
+                      {LATE[deadline.deadline]} {formatKosovoTime(deadline.by)}. Support can see it&apos;s late and may call you.
                     </p>
                   ))}
+                {actions.some((a) => a.to === "exception") && (
+                  <p className="text-sm text-muted-foreground">Can&apos;t deliver as planned? Report a problem and support will take it from there.</p>
+                )}
                 {needsProof && <p className="text-sm text-muted-foreground">Add a photo of the delivery below, then you can mark the order delivered.</p>}
                 <TransitionButtons actions={actions} run={vendorGiftAction.bind(null, order._id.toString())} withNote />
               </div>
@@ -64,7 +75,12 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
               <VoiceNote id={order.voiceNote} caption="Play this to the recipient when you hand over the gift." />
             </Section>
           )}
-          {["accepted", "out_for_delivery", "delivered"].includes(order.status) && (
+          {step === "exception" && (
+            <Section title="With support">
+              <p className="p-5 text-sm text-muted-foreground">You reported a problem with this order. Support will contact you and decide the next step.</p>
+            </Section>
+          )}
+          {(GIFT_PROOF_STEPS as readonly string[]).includes(step) && (
             <Section title="Delivery photos">
               <ProofGallery photos={order.proofPhotos ?? []} />
               {(order.proofPhotos?.length ?? 0) < 6 && <ProofUpload kind="gift" orderId={order._id.toString()} />}

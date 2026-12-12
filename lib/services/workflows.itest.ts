@@ -143,12 +143,12 @@ describe("card payments in production", () => {
 
   it("takes test payments in production only when a demo deployment opts in", async () => {
     asProduction(true)
-    assert.equal((await tryGiftOrder()).status, "placed")
+    assert.equal((await tryGiftOrder()).paymentStatus, "paid")
   })
 })
 
 describe("gift orders", () => {
-  it("walks from placed to delivered, driven by the vendor", async () => {
+  it("walks from paid to delivered, driven by the vendor", async () => {
     const product = await Product.findOne({ vendor: flora.id }).lean()
     const order = await orders.placeGiftOrder(customerId, {
       productId: product!._id.toString(),
@@ -157,23 +157,36 @@ describe("gift orders", () => {
       deliveryDate: inDays(3),
       message: "Për ty",
     })
-    assert.equal(order.status, "placed")
+    assert.equal(order.paymentStatus, "paid")
+    assert.equal(order.fulfilmentStatus, "pending_acceptance")
     assert.equal(order.subtotalCents, product!.priceCents * 2)
 
     const vendor = { id: flora.userId, role: "vendor" as const }
     await orders.updateGiftOrder(vendor, order._id.toString(), "accepted")
     // Once accepted, the customer can no longer cancel.
     await assert.rejects(orders.updateGiftOrder({ id: customerId, role: "customer" }, order._id.toString(), "cancelled"))
-    await orders.updateGiftOrder(vendor, order._id.toString(), "out_for_delivery")
+    await orders.updateGiftOrder(vendor, order._id.toString(), "preparing")
+    await orders.updateGiftOrder(vendor, order._id.toString(), "ready")
+    await orders.updateGiftOrder(vendor, order._id.toString(), "dispatched")
     // No photo yet: the shop can't claim delivery.
     await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "delivered"), /delivery photo/)
     const photo = (await media.readUpload(new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0])], "door.jpg"), "photo"))!
     await media.addProof(vendor, "gift", order._id.toString(), photo)
     const done = await orders.updateGiftOrder(vendor, order._id.toString(), "delivered")
-    assert.equal(done.status, "delivered")
+    assert.equal(done.fulfilmentStatus, "delivered")
+    assert.equal(done.paymentStatus, "paid")
     assert.deepEqual(
-      done.events.map((e) => e.status),
-      ["awaiting_payment", "placed", "accepted", "out_for_delivery", "delivered"],
+      done.events.map((e) => `${e.machine}:${e.status}`),
+      [
+        "gift_payment:awaiting_payment",
+        "gift_payment:paid",
+        "gift_fulfilment:pending_acceptance",
+        "gift_fulfilment:accepted",
+        "gift_fulfilment:preparing",
+        "gift_fulfilment:ready",
+        "gift_fulfilment:dispatched",
+        "gift_fulfilment:delivered",
+      ],
     )
   })
 
@@ -193,8 +206,10 @@ describe("gift orders", () => {
     assert.equal(await Transaction.countDocuments({ subjectId: order._id, type: "refund" }), 0)
 
     const rejected = await orders.updateGiftOrder(vendor, order._id.toString(), "rejected", "  Peonies are out of season  ")
-    const last = rejected.events.at(-1)!
+    const last = rejected.events.findLast((e) => e.machine === "gift_fulfilment")!
+    assert.equal(last.status, "rejected")
     assert.equal(last.note, "Peonies are out of season")
+    assert.equal(rejected.paymentStatus, "refunded")
     assert.equal(last.by?.toString(), flora.userId)
     assert.equal(rejected.events[0].by?.toString(), customerId)
     assert.ok(await Notification.exists({ user: customerId, body: /Reason: Peonies are out of season/ }))
@@ -314,7 +329,7 @@ describe("vendor approval", () => {
     assert.ok(await Notification.exists({ user: adminUser!._id, body: new RegExp(accepted.reference) }))
 
     await assert.rejects(orders.updateGiftOrder(vendor, placed._id.toString(), "accepted"), /suspended/)
-    await assert.rejects(orders.updateGiftOrder(vendor, accepted._id.toString(), "out_for_delivery"), /suspended/)
+    await assert.rejects(orders.updateGiftOrder(vendor, accepted._id.toString(), "preparing"), /suspended/)
 
     // Support cancels instead; the customer is refunded.
     await orders.updateGiftOrder({ id: adminUser!._id.toString(), role: "admin" }, accepted._id.toString(), "cancelled", "Shop suspended")
@@ -340,26 +355,31 @@ describe("vendor approval", () => {
     assert.equal((await adminOrders.findGiftOrders({ view: "all", q: ".*" })).orders.length, 0)
 
     // On track until the acceptance deadline (12h after payment here, as delivery is days away),
-    // then "not accepted"; overdue once the delivery date has passed.
+    // then "not accepted", and still that (the earliest missed step) after the delivery date.
     const hoursFromNow = (h: number) => new Date(Date.now() + h * 3_600_000)
     const listed = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.find((o) => o.reference === ref)
     assert.equal(await listed(new Date()), undefined)
     assert.equal(await listed(hoursFromNow(11)), undefined)
     assert.equal((await listed(hoursFromNow(13)))?.attention, "not_accepted")
-    assert.equal((await listed(inDays(5)))?.attention, "overdue")
+    assert.equal((await listed(inDays(5)))?.attention, "not_accepted")
     const row = (await adminOrders.findGiftOrders({ view: "all", q: ref })).orders[0]
-    assert.ok(row.acceptBy && Math.abs(row.acceptBy.getTime() - hoursFromNow(12).getTime()) < 60_000)
+    assert.equal(row.deadline?.deadline, "acceptance")
+    assert.ok(row.deadline && Math.abs(row.deadline.by.getTime() - hoursFromNow(12).getTime()) < 60_000)
 
     // A next-day delivery is flagged exactly at its own deadline, whichever rule sets it.
     const soon = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(1), message: undefined })
     const soonRow = (await adminOrders.findGiftOrders({ view: "all", q: soon.reference })).orders[0]
-    const at = (offsetMs: number) => new Date(soonRow.acceptBy!.getTime() + offsetMs)
+    const at = (offsetMs: number) => new Date(soonRow.deadline!.by.getTime() + offsetMs)
     const soonListed = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.some((o) => o.reference === soon.reference)
     assert.equal(await soonListed(at(-60_000)), false)
     assert.equal(await soonListed(at(60_000)), true)
 
-    // The detail names the user behind each event and lists the charge.
+    // Once accepted, the next deadline is being out for delivery on the day.
     await orders.updateGiftOrder({ id: flora.userId, role: "vendor" }, order._id.toString(), "accepted")
+    assert.equal(await listed(hoursFromNow(13)), undefined)
+    assert.equal((await listed(inDays(5)))?.attention, "not_dispatched")
+
+    // The detail names the user behind each event and lists the charge.
     const detail = await adminOrders.giftOrderDetail(order._id.toString())
     assert.match(detail!.events.at(-1)!.actor, /^vendor · /)
     assert.equal(detail!.transactions.find((t) => t.type === "charge")?.amountCents, order.totalCents)

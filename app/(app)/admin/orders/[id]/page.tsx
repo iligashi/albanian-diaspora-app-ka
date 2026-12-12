@@ -1,10 +1,11 @@
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { ProofGallery, VoiceNote } from "@/components/shared/proof"
-import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
+import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { availableActions, giftMachine } from "@/lib/domain/workflow"
+import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
+import { availableActions, giftFulfilmentMachine } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { giftOrderDetail } from "@/lib/services/admin-orders"
 import { formatDate, formatDateTime, humanize } from "@/lib/utils"
@@ -19,7 +20,8 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   const detail = await giftOrderDetail(id)
   if (!detail) notFound()
   const { order, customer, vendor, transactions, attention, events } = detail
-  const actions = availableActions(giftMachine, order.status, "admin")
+  const actions = order.fulfilmentStatus ? availableActions(giftFulfilmentMachine, order.fulfilmentStatus, "admin") : []
+  const deadline = currentDeadline(order)
 
   return (
     <>
@@ -30,7 +32,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
         actions={
           <div className="flex items-center gap-2">
             {attention && <AttentionBadge reason={attention} />}
-            <StatusBadge status={order.status} className="text-sm" />
+            <GiftStatusBadges order={order} className="text-sm" />
           </div>
         }
       />
@@ -39,11 +41,28 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
           {actions.length > 0 && (
             <Section title="Support actions">
               <div className="space-y-3 p-5">
-                <p className="text-sm text-muted-foreground">Cancelling refunds the customer in full and tells them your reason.</p>
+                <p className="text-sm text-muted-foreground">
+                  {order.fulfilmentStatus === "exception"
+                    ? "A problem was reported. Put the order back on track, confirm it delivered (say how you know, as there is no photo), or cancel it."
+                    : "Cancelling refunds the customer in full and tells them your reason."}
+                </p>
                 <TransitionButtons actions={actions} run={adminGiftAction.bind(null, order._id.toString())} withNote />
               </div>
             </Section>
           )}
+          <Section title="Status">
+            <DetailList
+              items={[
+                ["Payment", humanize(order.paymentStatus)],
+                ["Delivery step", order.fulfilmentStatus ? humanize(order.fulfilmentStatus) : "Not started (not paid)"],
+                ["Next deadline", deadline ? `${DEADLINE_LABELS[deadline.deadline]} ${formatKosovoTime(deadline.by)}` : "None"],
+                [
+                  "Support alerted",
+                  order.escalations?.length ? order.escalations.map((e) => `${humanize(e.deadline)} deadline missed, ${formatDateTime(e.at)}`).join("; ") : "Not yet",
+                ],
+              ]}
+            />
+          </Section>
           <Section title="People">
             <DetailList
               items={[

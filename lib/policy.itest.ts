@@ -267,8 +267,8 @@ describe("shops that aren't approved", () => {
 
   it("a suspended shop can't move its orders or add proof, and nothing changes", async () => {
     const flora = (await M.Vendor.findOne({ user: userIds.vendor }).lean())!
-    const order = await M.GiftOrder.findOne({ vendor: flora._id, status: "placed" }).lean()
-    assert.ok(order, "the seed has a placed order for Flora")
+    const order = await M.GiftOrder.findOne({ vendor: flora._id, fulfilmentStatus: "pending_acceptance" }).lean()
+    assert.ok(order, "the seed has an order waiting for Flora")
     await M.Vendor.updateOne({ _id: flora._id }, { $set: { status: "suspended" } })
     try {
       await signInAs("vendor")
@@ -282,7 +282,7 @@ describe("shops that aren't approved", () => {
       const proof = await vendor.uploadProofAction({}, form)
       assert.match(proof.error ?? "", /suspended/)
       const after = (await M.GiftOrder.findById(order._id).lean())!
-      assert.equal(after.status, "placed")
+      assert.equal(after.fulfilmentStatus, "pending_acceptance")
       assert.equal(after.proofPhotos?.length ?? 0, 0)
     } finally {
       await M.Vendor.updateOne({ _id: flora._id }, { $set: { status: "approved" } })

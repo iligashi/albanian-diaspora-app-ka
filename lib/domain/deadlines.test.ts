@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { acceptanceDeadline, kosovoTimeOn, lastDeliveryDayPastMorningCutoff, paidAt } from "./deadlines"
+import { acceptanceDeadline, confirmationWindowEnds, currentDeadline, kosovoTimeOn, lastDeliveryDayPastCutoff, missedDeadline, paidAt } from "./deadlines"
 
 // Delivery dates are stored at 12:00 UTC on the chosen day.
 const delivery = (day: string) => new Date(`${day}T12:00:00Z`)
@@ -30,16 +30,16 @@ describe("acceptanceDeadline", () => {
   })
 })
 
-describe("lastDeliveryDayPastMorningCutoff", () => {
+describe("lastDeliveryDayPastCutoff", () => {
   it("is today from 10:00 Kosovo time, yesterday before it", () => {
     // 10:00 Kosovo in December is 09:00 UTC.
-    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T08:59:00Z")).toISOString(), "2026-12-13T12:00:00.000Z")
-    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T09:00:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+    assert.equal(lastDeliveryDayPastCutoff(10, new Date("2026-12-14T08:59:00Z")).toISOString(), "2026-12-13T12:00:00.000Z")
+    assert.equal(lastDeliveryDayPastCutoff(10, new Date("2026-12-14T09:00:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
   })
 
   it("uses the Kosovo date, not the UTC date, around midnight", () => {
     // 23:30 UTC on the 14th is already 00:30 on the 15th in Kosovo, before that morning's cut-off.
-    assert.equal(lastDeliveryDayPastMorningCutoff(new Date("2026-12-14T23:30:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+    assert.equal(lastDeliveryDayPastCutoff(10, new Date("2026-12-14T23:30:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
   })
 })
 
@@ -49,5 +49,41 @@ describe("paidAt", () => {
     const placed = new Date("2026-12-10T08:00:03Z")
     assert.equal(paidAt({ createdAt, events: [{ status: "awaiting_payment", at: createdAt }, { status: "placed", at: placed }] }), placed)
     assert.equal(paidAt({ createdAt, events: [] }), createdAt)
+  })
+
+  it("reads the paid event on orders with separate payment and fulfilment", () => {
+    const createdAt = new Date("2026-12-10T08:00:00Z")
+    const paid = new Date("2026-12-10T08:00:02Z")
+    assert.equal(paidAt({ createdAt, events: [{ status: "awaiting_payment", at: createdAt }, { status: "paid", at: paid }, { status: "pending_acceptance", at: paid }] }), paid)
+  })
+})
+
+describe("currentDeadline and missedDeadline", () => {
+  // Delivery on Mon 14 Dec 2026, paid days earlier: acceptance falls 12h after payment.
+  const base = { deliveryDate: delivery("2026-12-14"), createdAt: new Date("2026-12-10T08:00:00Z"), events: [{ status: "paid", at: new Date("2026-12-10T08:00:00Z") }] }
+
+  it("follows the step the shop is at", () => {
+    assert.deepEqual(currentDeadline({ ...base, fulfilmentStatus: "pending_acceptance" }), { deadline: "acceptance", by: new Date("2026-12-10T20:00:00Z") })
+    // 16:00 and 20:00 Kosovo time in December are 15:00 and 19:00 UTC.
+    for (const step of ["accepted", "preparing", "ready"] as const) {
+      assert.deepEqual(currentDeadline({ ...base, fulfilmentStatus: step }), { deadline: "dispatch", by: new Date("2026-12-14T15:00:00Z") })
+    }
+    assert.deepEqual(currentDeadline({ ...base, fulfilmentStatus: "dispatched" }), { deadline: "delivery", by: new Date("2026-12-14T19:00:00Z") })
+  })
+
+  it("has none once finished or already with support", () => {
+    for (const step of ["delivered", "rejected", "cancelled", "exception", undefined] as const) {
+      assert.equal(currentDeadline({ ...base, fulfilmentStatus: step }), null)
+    }
+  })
+
+  it("is missed from the deadline itself, not a moment later", () => {
+    const order = { ...base, fulfilmentStatus: "dispatched" as const }
+    assert.equal(missedDeadline(order, new Date("2026-12-14T18:59:59Z")), null)
+    assert.equal(missedDeadline(order, new Date("2026-12-14T19:00:00Z")), "delivery")
+  })
+
+  it("gives the family 48 hours after delivery to report a problem", () => {
+    assert.equal(confirmationWindowEnds(new Date("2026-12-14T15:00:00Z")).toISOString(), "2026-12-16T15:00:00.000Z")
   })
 })

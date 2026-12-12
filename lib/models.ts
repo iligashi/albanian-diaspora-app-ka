@@ -10,7 +10,7 @@ import {
 } from "./domain/catalog"
 import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { PLAN_INTERVALS } from "./domain/plans"
-import { BILL_STATUSES, BOOKING_STATUSES, GIFT_STATUSES } from "./domain/workflow"
+import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES } from "./domain/workflow"
 
 /**
  * Money fields (`…Cents`) are integer minor units, and every record that holds money
@@ -114,6 +114,8 @@ const eventSchema = new Schema(
     note: String,
     /** Ties this change to the ledger entries and other events of the same operation, e.g. a cancellation and its refund. */
     correlationId: String,
+    /** Which machine the change belongs to (`gift_payment`, `gift_fulfilment`, …); absent on events from before it was recorded. */
+    machine: String,
     at: { type: Date, default: () => new Date() },
   },
   { _id: false },
@@ -249,7 +251,17 @@ const giftOrderSchema = new Schema(
     voiceNote: { type: Schema.Types.ObjectId, ref: "Media" },
     proofPhotos: [{ type: Schema.Types.ObjectId, ref: "Media" }],
     plan: { type: Schema.Types.ObjectId, ref: "Plan" },
-    status: { type: String, enum: GIFT_STATUSES, required: true, index: true },
+    /** What happened to the money (lib/domain/workflow.ts, giftPaymentMachine). */
+    paymentStatus: { type: String, enum: GIFT_PAYMENT_STATUSES, required: true, index: true },
+    /** What the shop is doing (giftFulfilmentMachine). Absent until the order is paid. */
+    fulfilmentStatus: { type: String, enum: FULFILMENT_STATUSES, index: true },
+    /** Deadlines support has been alerted about, at most once each (lib/services/escalations.ts). */
+    escalations: [
+      new Schema(
+        { deadline: { type: String, enum: ["acceptance", "dispatch", "delivery"], required: true }, at: { type: Date, default: () => new Date() } },
+        { _id: false },
+      ),
+    ],
     events: [eventSchema],
   },
   { timestamps: true },

@@ -21,9 +21,9 @@ export type ActionButton = { to: string; label: string; refunds?: boolean; requi
 type Result = { ok?: boolean; error?: string; message?: string }
 
 /**
- * Renders the workflow actions the current user may take. Destructive ones
- * (anything that refunds) ask for confirmation and a note, which is required
- * when the workflow rule says so.
+ * Renders the workflow actions the current user may take. Actions that refund or
+ * need a reason open a dialog first: refunds ask for confirmation, and the note is
+ * required when the workflow rule says so.
  */
 export function TransitionButtons({
   actions,
@@ -50,8 +50,8 @@ export function TransitionButtons({
     })
   }
 
-  const primary = actions.filter((a) => !a.refunds)
-  const destructive = actions.filter((a) => a.refunds)
+  const primary = actions.filter((a) => !a.refunds && !a.requiresReason)
+  const withDialog = actions.filter((a) => a.refunds || a.requiresReason)
 
   return (
     <>
@@ -62,7 +62,7 @@ export function TransitionButtons({
             {a.label}
           </Button>
         ))}
-        {destructive.map((a) => (
+        {withDialog.map((a) => (
           <Button key={a.to} variant="outline" disabled={pending} onClick={() => setConfirming(a)}>
             {a.label}
           </Button>
@@ -73,7 +73,11 @@ export function TransitionButtons({
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{confirming?.label}?</DialogTitle>
-            <DialogDescription>This can&apos;t be undone. The customer is refunded in full automatically.</DialogDescription>
+            <DialogDescription>
+              {confirming?.refunds
+                ? "This can't be undone. The customer is refunded in full automatically."
+                : "Your reason is kept in the order history and shared with the customer."}
+            </DialogDescription>
           </DialogHeader>
           {(withNote || confirming?.requiresReason) && (
             <div className="space-y-1.5">
@@ -86,7 +90,7 @@ export function TransitionButtons({
               Keep it
             </Button>
             <Button
-              variant="destructive"
+              variant={confirming?.refunds ? "destructive" : "default"}
               disabled={pending || (!!confirming?.requiresReason && note.trim().length < MIN_REASON_LENGTH)}
               onClick={() => confirming && execute(confirming, note)}
             >

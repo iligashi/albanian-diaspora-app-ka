@@ -189,12 +189,15 @@ middleware.ts             role-based route protection
 
 ### Order workflows
 
-Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules. The machines are checked for structural mistakes when they load, every (from, to, actor) combination is tested, and refused moves return a stable error code. Diagrams and full tables are in [docs/architecture/state-machines.md](docs/architecture/state-machines.md), generated with `npm run docs:state-machines`.
+Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules. The machines are checked for structural mistakes when they load, every (from, to, actor) combination is tested, and refused moves return a stable error code. Diagrams and full tables are in [docs/architecture/state-machines.md](docs/architecture/state-machines.md), generated with `npm run docs:state-machines`. A gift order keeps its payment status and its fulfilment status in separate fields. Missed fulfilment deadlines alert support through `/api/cron/daily` and never cancel anything by themselves.
 
 ```
-Gift order:  awaiting_payment → placed → accepted → out_for_delivery → delivered
-                                  ├→ rejected  (vendor, refund)
-                                  └→ cancelled (customer/admin, refund)
+Gift payment:      awaiting_payment → paid → refunded (system, once the refund has gone through)
+                                └→ payment_failed → paid
+Gift fulfilment:   (starts when paid) pending_acceptance → accepted → preparing → ready → dispatched → delivered
+                                        ├→ rejected  (vendor, refund)        (photo required)
+                                        └→ cancelled (customer/admin, refund)
+                   any step from accepted to dispatched → exception (vendor/admin, reason) → support decides
 
 Booking:     awaiting_payment → requested → confirmed → in_progress → completed → review
                                   ├→ declined  (vendor, refund)

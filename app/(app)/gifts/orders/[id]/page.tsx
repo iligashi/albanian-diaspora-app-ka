@@ -3,14 +3,15 @@ import { notFound } from "next/navigation"
 import { isValidObjectId } from "mongoose"
 import { CheckCircle2 } from "lucide-react"
 import { ProofGallery, VoiceNote } from "@/components/shared/proof"
-import { DetailList, PageHeader, PriceBreakdown, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
+import { DetailList, GiftStatusBadges, PageHeader, PriceBreakdown, Section, Timeline } from "@/components/shared/primitives"
 import { ProgressSteps } from "@/components/shared/progress-steps"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { availableActions, GIFT_STEPS, giftMachine, lastProgressStatus } from "@/lib/domain/workflow"
+import { confirmationWindowEnds } from "@/lib/domain/deadlines"
+import { availableActions, GIFT_STEPS, giftFulfilmentMachine, lastProgressStatus } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { GiftOrder, Vendor } from "@/lib/models"
-import { formatDate, humanize } from "@/lib/utils"
+import { formatDate, formatDateTime, humanize } from "@/lib/utils"
 import { cancelGiftOrderAction } from "../../../customer-actions"
 
 export const metadata: Metadata = { title: "Gift order" }
@@ -25,9 +26,11 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
   // The name the order was placed with; the phone number is the shop's current one.
   const shopName = order.vendorName || vendor?.businessName || "Deleted shop"
 
+  const step = order.fulfilmentStatus
   const lastProgress = lastProgressStatus(order.events, GIFT_STEPS)
-  const ended = ["rejected", "cancelled"].includes(order.status) ? humanize(order.status) : undefined
-  const actions = availableActions(giftMachine, order.status, "customer")
+  const ended = step === "rejected" || step === "cancelled" ? humanize(step) : undefined
+  const actions = step ? availableActions(giftFulfilmentMachine, step, "customer") : []
+  const deliveredAt = step === "delivered" ? order.events.findLast((e) => e.status === "delivered")?.at : undefined
 
   return (
     <>
@@ -35,10 +38,10 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
         title={order.items.map((i) => i.name).join(", ")}
         description={`${order.reference} · for ${order.recipient.fullName}`}
         back={{ href: "/gifts/orders", label: "My orders" }}
-        actions={<StatusBadge status={order.status} className="text-sm" />}
+        actions={<GiftStatusBadges order={order} className="text-sm" />}
       />
 
-      {isNew && order.status === "placed" && (
+      {isNew && step === "pending_acceptance" && (
         <div className="mb-6 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
           <CheckCircle2 className="mt-0.5 size-5 shrink-0" />
           <p>
@@ -47,15 +50,24 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
         </div>
       )}
 
-      {order.status !== "payment_failed" && (
+      {step === "exception" && (
+        <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          There&apos;s a problem with this delivery. Our support team is on it and will keep you posted.
+        </div>
+      )}
+
+      {step && (
         <div className="mb-6 rounded-xl border bg-card p-5">
-          <ProgressSteps steps={GIFT_STEPS} status={ended ? lastProgress : order.status} endedAs={ended} />
+          <ProgressSteps steps={GIFT_STEPS} status={ended || step === "exception" ? lastProgress : step} endedAs={ended} />
+          {deliveredAt && (
+            <p className="mt-4 text-sm text-muted-foreground">Something not right? Contact support by {formatDateTime(confirmationWindowEnds(deliveredAt))}.</p>
+          )}
         </div>
       )}
 
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-6">
-          {(order.proofPhotos?.length || ["out_for_delivery", "delivered"].includes(order.status)) && (
+          {(order.proofPhotos?.length || step === "dispatched" || step === "delivered") && (
             <Section title="Photos from home">
               <ProofGallery photos={order.proofPhotos ?? []} emptyText="The shop can share a photo when they deliver. You'll get a notification." />
             </Section>

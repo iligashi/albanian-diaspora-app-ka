@@ -14,8 +14,10 @@ import {
   BILL_STATUSES,
   bookingMachine,
   BOOKING_STATUSES,
-  giftMachine,
-  GIFT_STATUSES,
+  FULFILMENT_STATUSES,
+  giftFulfilmentMachine,
+  GIFT_PAYMENT_STATUSES,
+  giftPaymentMachine,
   TransitionError,
   validateMachine,
   type Actor,
@@ -25,17 +27,33 @@ import {
 const ACTORS: readonly Actor[] = ["customer", "vendor", "admin", "system"]
 
 /** One line per allowed transition: "from → to: actor [, actor]". `!reason`, `!refund` and `!proof` flag rules. */
-const GIFT_SPEC = `
-awaiting_payment → placed: system
+const GIFT_PAYMENT_SPEC = `
+awaiting_payment → paid: system
 awaiting_payment → payment_failed: system
-payment_failed → placed: system
-placed → accepted: vendor
-placed → rejected: vendor !reason !refund
-placed → cancelled: customer !refund
-placed → cancelled: admin !reason !refund
-accepted → out_for_delivery: vendor
+payment_failed → paid: system
+paid → refunded: system
+`
+
+const GIFT_FULFILMENT_SPEC = `
+pending_acceptance → accepted: vendor
+pending_acceptance → rejected: vendor !reason !refund
+pending_acceptance → cancelled: customer !refund
+pending_acceptance → cancelled: admin !reason !refund
+accepted → preparing: vendor
+accepted → exception: vendor, admin !reason
 accepted → cancelled: admin !reason !refund
-out_for_delivery → delivered: vendor !proof
+preparing → ready: vendor
+preparing → exception: vendor, admin !reason
+preparing → cancelled: admin !reason !refund
+ready → dispatched: vendor
+ready → exception: vendor, admin !reason
+ready → cancelled: admin !reason !refund
+dispatched → delivered: vendor !proof
+dispatched → exception: vendor, admin !reason
+exception → preparing: admin
+exception → dispatched: admin
+exception → delivered: admin !reason
+exception → cancelled: admin !reason !refund
 `
 
 const BOOKING_SPEC = `
@@ -104,19 +122,21 @@ function checkAgainstSpec<S extends string>(machine: Machine<S>, states: readonl
 }
 
 describe("every (from, to, actor) matches the written spec", () => {
-  it("gift orders", () => checkAgainstSpec(giftMachine, GIFT_STATUSES, GIFT_SPEC))
+  it("gift payment", () => checkAgainstSpec(giftPaymentMachine, GIFT_PAYMENT_STATUSES, GIFT_PAYMENT_SPEC))
+  it("gift fulfilment", () => checkAgainstSpec(giftFulfilmentMachine, FULFILMENT_STATUSES, GIFT_FULFILMENT_SPEC))
   it("bookings", () => checkAgainstSpec(bookingMachine, BOOKING_STATUSES, BOOKING_SPEC))
   it("bills", () => checkAgainstSpec(billMachine, BILL_STATUSES, BILL_SPEC))
 })
 
 describe("the machines are structurally sound", () => {
-  for (const machine of [giftMachine, bookingMachine, billMachine] as Machine<string>[]) {
+  for (const machine of [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine] as Machine<string>[]) {
     it(`${machine.name} has no problems`, () => assert.deepEqual(validateMachine(machine), []))
   }
 })
 
 describe("validateMachine catches broken machines", () => {
   const base = (): Machine<string> => ({
+    key: "test",
     name: "test",
     initial: "new",
     unpaid: ["new"],
@@ -165,17 +185,17 @@ describe("validateMachine catches broken machines", () => {
 describe("transition errors carry a stable code", () => {
   it("is a TransitionError with code and message", () => {
     try {
-      assertTransition(giftMachine, "delivered", "cancelled", "admin", "Too late")
+      assertTransition(giftFulfilmentMachine, "delivered", "cancelled", "admin", "Too late")
       assert.fail("should throw")
     } catch (error) {
       assert.ok(error instanceof TransitionError)
       assert.equal(error.code, "not_allowed")
-      assert.match(error.message, /cannot move a gift order from "delivered"/)
+      assert.match(error.message, /cannot move a gift fulfilment from "delivered"/)
     }
   })
 
   it("names the missing proof", () => {
-    assert.throws(() => assertTransition(giftMachine, "out_for_delivery", "delivered", "vendor"), { code: "guard_failed", message: /delivery photo/ })
+    assert.throws(() => assertTransition(giftFulfilmentMachine, "dispatched", "delivered", "vendor"), { code: "guard_failed", message: /delivery photo/ })
   })
 })
 
@@ -183,15 +203,15 @@ describe("the UI asks the machine which steps are possible", () => {
   it("hides Mark delivered until there is a photo, and says what's missing", async () => {
     const { availableActions, unmetGuards } = await import("./workflow")
     assert.deepEqual(
-      availableActions(giftMachine, "out_for_delivery", "vendor", { delivery_proof: false }).map((a) => a.to),
-      [],
+      availableActions(giftFulfilmentMachine, "dispatched", "vendor", { delivery_proof: false }).map((a) => a.to),
+      ["exception"],
     )
-    assert.deepEqual(unmetGuards(giftMachine, "out_for_delivery", "vendor", {}), ["delivery_proof"])
+    assert.deepEqual(unmetGuards(giftFulfilmentMachine, "dispatched", "vendor", {}), ["delivery_proof"])
     assert.deepEqual(
-      availableActions(giftMachine, "out_for_delivery", "vendor", { delivery_proof: true }).map((a) => a.to),
-      ["delivered"],
+      availableActions(giftFulfilmentMachine, "dispatched", "vendor", { delivery_proof: true }).map((a) => a.to),
+      ["delivered", "exception"],
     )
-    assert.deepEqual(unmetGuards(giftMachine, "out_for_delivery", "vendor", { delivery_proof: true }), [])
-    assert.deepEqual(unmetGuards(giftMachine, "placed", "vendor", {}), [])
+    assert.deepEqual(unmetGuards(giftFulfilmentMachine, "dispatched", "vendor", { delivery_proof: true }), [])
+    assert.deepEqual(unmetGuards(giftFulfilmentMachine, "pending_acceptance", "vendor", {}), [])
   })
 })

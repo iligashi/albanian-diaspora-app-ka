@@ -3,7 +3,7 @@ import Link from "next/link"
 import { Gift } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
 import { GIFT_TABS } from "@/components/shared/nav"
-import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
+import { EmptyState, GiftStatusBadges, PageHeader } from "@/components/shared/primitives"
 import { Button } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
@@ -49,7 +49,7 @@ export default async function GiftOrdersPage() {
                 </div>
                 <div className="flex flex-col items-end gap-1">
                   <span className="tabular text-sm font-medium">{formatMoney(o.totalCents)}</span>
-                  <StatusBadge status={o.status} />
+                  <GiftStatusBadges order={o} />
                 </div>
               </Link>
             </li>

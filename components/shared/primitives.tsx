@@ -2,7 +2,7 @@ import Link from "next/link"
 import type { LucideIcon } from "lucide-react"
 import { CircleAlert, FlaskConical } from "lucide-react"
 import type { CardPayments } from "@/lib/domain/card-payments"
-import { statusTone, type StatusTone } from "@/lib/domain/workflow"
+import { giftOrderStatus, statusTone, type FulfilmentStatus, type GiftPaymentStatus, type StatusTone } from "@/lib/domain/workflow"
 import { cn, formatDateTime, humanize } from "@/lib/utils"
 
 export function Logo({ className, inverted = false }: { className?: string; inverted?: boolean }) {
@@ -65,6 +65,22 @@ export function StatusBadge({ status, className }: { status: string; className?:
       )}
     >
       {humanize(status)}
+    </span>
+  )
+}
+
+/** A gift order's status, plus "Refunded" once the money is back with the customer. */
+export function GiftStatusBadges({
+  order,
+  className,
+}: {
+  order: { paymentStatus: GiftPaymentStatus; fulfilmentStatus?: FulfilmentStatus | null }
+  className?: string
+}) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <StatusBadge status={giftOrderStatus(order)} className={className} />
+      {order.fulfilmentStatus && order.paymentStatus === "refunded" && <StatusBadge status="refunded" className={className} />}
     </span>
   )
 }

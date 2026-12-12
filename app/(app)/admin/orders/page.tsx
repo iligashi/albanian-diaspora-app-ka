@@ -2,11 +2,11 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { Gift } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
-import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
+import { EmptyState, GiftStatusBadges, PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
 import { findGiftOrders, GIFT_ORDER_VIEWS, type GiftOrderView } from "@/lib/services/admin-orders"
-import { formatKosovoTime } from "@/lib/domain/deadlines"
+import { DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
 import { formatDate, singleParam } from "@/lib/utils"
 import { AttentionBadge } from "./attention"
 
@@ -72,12 +72,16 @@ export default async function AdminOrdersPage({ searchParams }: { searchParams: 
                   <td className="px-5 py-3">{o.vendorName}</td>
                   <td className="px-5 py-3">
                     <p className="whitespace-nowrap">{formatDate(o.deliveryDate)}</p>
-                    {o.acceptBy && <p className="text-xs text-muted-foreground">Accept by {formatKosovoTime(o.acceptBy)}</p>}
+                    {o.deadline && (
+                      <p className="text-xs text-muted-foreground">
+                        {DEADLINE_LABELS[o.deadline.deadline]} {formatKosovoTime(o.deadline.by)}
+                      </p>
+                    )}
                   </td>
                   <td className="tabular px-5 py-3 text-right">{formatMoney(o.totalCents)}</td>
                   <td className="px-5 py-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={o.status} />
+                      <GiftStatusBadges order={o} />
                       {o.attention && <AttentionBadge reason={o.attention} />}
                     </div>
                   </td>

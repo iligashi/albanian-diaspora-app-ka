@@ -82,18 +82,20 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
 /**
  * Refunds the successful charge for a subject back to where it came from (card
  * or wallet). Safe to call twice: it refuses to refund more than was charged.
+ * Returns "refunded" once the whole charge is back with the customer, "none" when
+ * nothing was charged; throws when the provider refuses.
  */
-export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string) {
+export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string): Promise<"refunded" | "none"> {
   const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
   const original = charges.find((t) => t.type === "charge")
-  if (!original) return
+  if (!original) return "none"
   const currency = currencyOf(original)
   const alreadyRefunded = sum(
     charges.filter((t) => t.type === "refund").map((t) => money(t.amountCents, currencyOf(t))),
     currency,
   )
   const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
-  if (!isPositive(amount)) return
+  if (!isPositive(amount)) return "refunded"
 
   let result: { ok: true; providerReference: string } | { ok: false; reason: string }
   if (original.provider === "wallet" && original.wallet) {
@@ -119,24 +121,30 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationI
     failureReason: result.ok ? undefined : result.reason,
   })
   if (!result.ok) throw new AppError("The refund could not be processed. Please contact support.")
+  return "refunded"
 }
 
 type Machine<S extends string> = Parameters<typeof assertTransition<S>>[0]
 
-type StatusDoc<S extends string> = { _id: Types.ObjectId; status: S }
+/** An event recorded alongside a transition, e.g. fulfilment starting when the payment succeeds. */
+type AlsoRecord = { machine: Machine<string>; status: string }
 
 /**
  * Moves an order to a new status atomically.
  *
  * The update only matches if the document is still in the status we validated
- * against, so two people clicking at once can't both succeed (no double refunds,
- * no "delivered" order being cancelled).
+ * against (and matches `where`), so two people clicking at once can't both succeed
+ * (no double refunds, no "delivered" order being cancelled).
  */
-export async function transition<S extends string, D extends StatusDoc<S>>(opts: {
+export async function transition<S extends string, D extends { _id: Types.ObjectId }>(opts: {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   model: Model<any>
   machine: Machine<S>
   doc: D
+  /** The field holding this machine's status. Defaults to `status`. */
+  field?: string
+  /** Further conditions the document must still meet, e.g. `{ paymentStatus: "paid" }`. */
+  where?: Record<string, unknown>
   to: S
   actor: Actor
   /** Id of the user making the change, kept on the event for the audit trail. */
@@ -147,14 +155,25 @@ export async function transition<S extends string, D extends StatusDoc<S>>(opts:
   /** The operation this change belongs to; a new one is made when absent. */
   correlationId?: string
   set?: Record<string, unknown>
+  alsoRecord?: AlsoRecord[]
 }) {
   const { model, machine, doc, to, actor, by, set } = opts
+  const field = opts.field ?? "status"
+  const from = (doc as Record<string, unknown>)[field] as S
   const note = opts.note?.trim() || undefined
   const correlationId = opts.correlationId ?? newCorrelationId()
-  const rule = assertTransition(machine, doc.status, to, actor, note, opts.facts)
-  const event = { status: to, from: doc.status, actor, by, note, correlationId, at: new Date() }
+  const rule = assertTransition(machine, from, to, actor, note, opts.facts)
+  const at = new Date()
+  const events = [
+    { status: to, from, machine: machine.key, actor, by, note, correlationId, at },
+    ...(opts.alsoRecord ?? []).map((e) => ({ status: e.status, machine: e.machine.key, actor, by, correlationId, at })),
+  ]
   const updated = await model
-    .findOneAndUpdate({ _id: doc._id, status: doc.status } as never, { $set: { status: to, ...set }, $push: { events: event } } as never, { returnDocument: "after" })
+    .findOneAndUpdate(
+      { ...opts.where, _id: doc._id, [field]: from } as never,
+      { $set: { [field]: to, ...set }, $push: { events: { $each: events } } } as never,
+      { returnDocument: "after" },
+    )
     .lean<D>()
   if (!updated) throw new TransitionError("stale_state", "This item was just updated by someone else. Refresh and try again.")
   return { updated, refunds: Boolean(rule.refunds), correlationId }

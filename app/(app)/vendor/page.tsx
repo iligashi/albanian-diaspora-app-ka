@@ -46,7 +46,7 @@ export default async function VendorHome() {
     vendorOverview(vendor._id, vendor.kind),
     isGifts ? Product.countDocuments({ vendor: vendor._id, active: true }) : Offering.countDocuments({ vendor: vendor._id, active: true }),
     isGifts
-      ? GiftOrder.find({ vendor: vendor._id, status: { $in: [...VENDOR_GIFT_QUEUE.action, ...VENDOR_GIFT_QUEUE.active] } })
+      ? GiftOrder.find({ vendor: vendor._id, fulfilmentStatus: { $in: [...VENDOR_GIFT_QUEUE.action, ...VENDOR_GIFT_QUEUE.active] } })
           .sort({ deliveryDate: 1 })
           .limit(8)
           .lean()
@@ -56,7 +56,7 @@ export default async function VendorHome() {
               href: `/vendor/orders/${o._id}`,
               title: o.items.map((i) => `${i.name} × ${i.quantity}`).join(", "),
               meta: `${o.recipient.city} · deliver ${formatDate(o.deliveryDate)}`,
-              status: o.status,
+              status: o.fulfilmentStatus ?? o.paymentStatus,
             })),
           )
       : Booking.find({ vendor: vendor._id, status: { $in: [...VENDOR_BOOKING_QUEUE.action, ...VENDOR_BOOKING_QUEUE.active] } })

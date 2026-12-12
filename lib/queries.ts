@@ -1,6 +1,7 @@
 import "server-only"
 import { startOfMonth } from "date-fns"
 import { Types } from "mongoose"
+import { giftOrderStatus, OPEN_FULFILMENT } from "./domain/workflow"
 import { billProviderName } from "./order-names"
 import { Bill, Booking, GiftOrder, Transaction } from "./models"
 
@@ -9,7 +10,8 @@ import { Bill, Booking, GiftOrder, Transaction } from "./models"
  * fetch exactly the shape they render.
  */
 
-export const OPEN_GIFT = ["placed", "accepted", "out_for_delivery"] as const
+/** Gift orders the shop or support still has to finish. */
+export const OPEN_GIFT = { fulfilmentStatus: { $in: [...OPEN_FULFILMENT] } }
 export const OPEN_BOOKING = ["requested", "confirmed", "in_progress"] as const
 
 export type ActivityItem = {
@@ -49,7 +51,7 @@ export async function customerActivity(customerId: string, limit = 8): Promise<A
       reference: g.reference,
       title: g.items.map((i) => i.name).join(", "),
       subtitle: `For ${g.recipient.fullName}`,
-      status: g.status,
+      status: giftOrderStatus(g),
       totalCents: g.totalCents,
       date: g.createdAt,
       href: `/gifts/orders/${g._id}`,
@@ -72,7 +74,7 @@ export async function customerActivity(customerId: string, limit = 8): Promise<A
 export async function customerOverview(customerId: string) {
   const customer = new Types.ObjectId(customerId)
   const [openGifts, openBookings, billsInProgress, monthTotals, upcomingBookings, upcomingDeliveries] = await Promise.all([
-    GiftOrder.countDocuments({ customer, status: { $in: OPEN_GIFT } }),
+    GiftOrder.countDocuments({ customer, ...OPEN_GIFT }),
     Booking.countDocuments({ customer, status: { $in: OPEN_BOOKING } }),
     Bill.countDocuments({ customer, status: "paid" }),
     Transaction.aggregate<{ _id: string; total: number }>([
@@ -83,7 +85,7 @@ export async function customerOverview(customerId: string) {
       .sort({ date: 1 })
       .limit(3)
       .lean(),
-    GiftOrder.find({ customer, status: { $in: OPEN_GIFT } })
+    GiftOrder.find({ customer, ...OPEN_GIFT })
       .sort({ deliveryDate: 1 })
       .limit(3)
       .lean(),

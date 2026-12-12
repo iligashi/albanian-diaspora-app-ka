@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { ArrowRight, CalendarDays, Gift, PackageOpen, PartyPopper, Receipt, Truck, Users, Wallet, Wrench } from "lucide-react"
 import { ActivityList } from "@/components/shared/activity-list"
-import { EmptyState, PageHeader, Section, StatCard, StatusBadge } from "@/components/shared/primitives"
+import { EmptyState, GiftStatusBadges, PageHeader, Section, StatCard, StatusBadge } from "@/components/shared/primitives"
 import { Button } from "@/components/ui/button"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
@@ -165,7 +165,7 @@ export default async function DashboardPage() {
                           To {g.recipient.fullName} · {formatDate(g.deliveryDate)}
                         </p>
                       </div>
-                      <StatusBadge status={g.status} />
+                      <GiftStatusBadges order={g} />
                     </Link>
                   </li>
                 ))}

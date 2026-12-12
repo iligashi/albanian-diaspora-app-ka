@@ -1,7 +1,7 @@
 import "server-only"
 import { Readable } from "node:stream"
 import mongoose, { Types } from "mongoose"
-import type { Actor } from "../domain/workflow"
+import { GIFT_PROOF_STEPS, type Actor } from "../domain/workflow"
 import { Booking, GiftOrder, Media, Vendor, type BookingDoc, type GiftOrderDoc, type MediaDoc } from "../models"
 import { AppError, notify } from "./core"
 import { assertOrderAccess, NOT_FOUND } from "./orders"
@@ -61,14 +61,17 @@ export async function attachVoiceNote(customerId: string, orderId: Types.ObjectI
   return media
 }
 
+/** Steps at which delivery or job photos can be added: from acceptance (or the job starting) onwards. */
+const PROOF_STEPS: Record<"gift" | "booking", readonly string[]> = { gift: GIFT_PROOF_STEPS, booking: ["in_progress", "completed"] }
+
 /** Vendors add photos once the gift is on its way or the job has started; customers are notified. */
 export async function addProof(user: { id: string; role: Actor }, kind: "gift" | "booking", orderId: string, upload: NonNullable<Awaited<ReturnType<typeof readUpload>>>, note?: string) {
   if (user.role !== "vendor" && user.role !== "admin") throw new AppError("Only the provider can add photos.")
   const order = kind === "gift" ? await GiftOrder.findById(orderId).lean<GiftOrderDoc>() : await Booking.findById(orderId).lean<BookingDoc>()
   if (!order) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, order)
-  const allowed = kind === "gift" ? ["accepted", "out_for_delivery", "delivered"] : ["in_progress", "completed"]
-  if (!allowed.includes(order.status)) throw new AppError(kind === "gift" ? "Add photos once you've accepted the order." : "Add photos once the job has started.")
+  const step = kind === "gift" ? (order as GiftOrderDoc).fulfilmentStatus : (order as BookingDoc).status
+  if (!step || !PROOF_STEPS[kind].includes(step)) throw new AppError(kind === "gift" ? "Add photos once you've accepted the order." : "Add photos once the job has started.")
   if ((order.proofPhotos?.length ?? 0) >= 6) throw new AppError("You can add up to 6 photos.")
 
   const media = await store(user.id, upload, { kind, id: order._id })

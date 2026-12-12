@@ -8,7 +8,7 @@ import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { refundBill, setUserStatus, setVendorStatus, settleBill } from "@/lib/services/admin"
-import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
+import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
@@ -49,7 +49,7 @@ export async function setVendorStatusAction(vendorId: string, status: "approved"
 export async function adminGiftAction(orderId: string, to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
-    await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(GIFT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
+    await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
     return { ok: true, message: "Order updated. The customer has been notified." }
   })

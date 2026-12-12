@@ -58,46 +58,48 @@ Before approving, support confirms:
 The customer pays before the shop sees the order. A new paid order arrives as an in-app notification, "New gift order", and appears in `/vendor/orders`.
 
 ```
-placed ──accept──▶ accepted ──out for delivery──▶ out_for_delivery ──mark delivered──▶ delivered
-   │                  │                                                   (needs a photo)
-   └──reject──▶ rejected (refund)      support can cancel placed or accepted orders (refund)
+pending_acceptance ─accept─▶ accepted ─start preparing─▶ preparing ─ready─▶ ready ─out for delivery─▶ dispatched ─mark delivered─▶ delivered
+   │                                                                                                             (needs a photo)
+   └─reject─▶ rejected (refund)
+
+From accepted to dispatched: "Report a problem" ─▶ exception ─▶ support decides
+Support can cancel (with refund) at any step before dispatch, and from an exception.
 ```
 
 | Step | Deadline | Rule | Type |
 |---|---|---|---|
-| **Accept or reject** | **12 hours after payment, or 10:00 (Kosovo time) on the delivery day, whichever comes first.** This is the deadline set in [launch scope](../product/launch-scope.md). | Orders not accepted in time go to support's **Needs attention** queue. Support calls the shop. If the shop can't take it, support cancels with a reason and the customer is refunded in full; the customer can then order from another shop. Nothing is cancelled automatically. | The shop sees the deadline on the order page and missed orders are flagged to support (`acceptanceDeadline` in `lib/domain/deadlines.ts`). Accepting on time is policy. **Gap:** orders can't be reassigned to another shop; no alert to the shop before the deadline, no automatic escalation (roadmap §4.3, task 24) |
+| **Accept or reject** | **12 hours after payment, or 10:00 (Kosovo time) on the delivery day, whichever comes first.** This is the deadline set in [launch scope](../product/launch-scope.md). | Orders not accepted in time go to support's **Needs attention** queue. Support calls the shop. If the shop can't take it, support cancels with a reason and the customer is refunded in full; the customer can then order from another shop. Nothing is cancelled automatically. | The shop sees the deadline on the order page. When it passes, the scheduled job alerts support and reminds the shop, once (`escalateMissedDeadlines`). Accepting on time is policy. **Gap:** orders can't be reassigned to another shop; no reminder before the deadline (task 24) |
 | **Reject** only if you truly can't deliver. | Same as above | A reason is required and is shown to the customer, who is refunded in full automatically. | Enforced (`requiresReason`, #8) |
-| **Prepare.** | Before the delivery date | The order page shows items, recipient, address, phone, delivery date and the card message. Write the card message exactly as given. | Policy |
-| **Out for delivery** when the gift leaves the shop. | On the delivery date | The customer is notified. | Enforced (transition) |
+| **Start preparing**, then **Ready for delivery**. | Before the delivery date | The order page shows items, recipient, address, phone, delivery date and the card message. Write the card message exactly as given. | Enforced (each step is a transition); writing the card is policy |
+| **Out for delivery** when the gift leaves the shop. | **By 16:00 (Kosovo time) on the delivery date** | The customer is notified. Missing the time alerts support. | Enforced (transition, deadline alert) |
 | **Deliver and take a photo.** | On the delivery date | See §4. | Enforced: at least one photo before *delivered* (#9) |
-| **Mark delivered.** | Right after handing over | Only possible once a photo is added. The customer is notified. | Enforced (#9) |
+| **Mark delivered.** | Right after handing over, **by 20:00 on the delivery date** | Only possible once a photo is added. The customer is notified, and can report a problem to support for 48 hours. Missing the time alerts support. | Enforced (#9, deadline alert); the 48-hour window is shown to the customer, and handling reports is policy |
 
 **Customer cancellations:** a customer can cancel until the shop accepts. The shop is notified and must stop work. After acceptance, only support can cancel, with a reason.
 
 ### 3.1 When something goes wrong
 
-The app has no "exception" state yet (roadmap §4.2), so every problem below goes **to support by phone** with the order reference.
+Once the order is accepted, the shop uses **Report a problem** on the order page and says what happened. The order moves to *exception*. Support is notified, the family is told there's a problem, and the shop can't move the order any further. Support then decides: back to preparing, back out for delivery, confirm it delivered (with a reason, when there's no photo), or cancel it with a full refund. Call support as well when it's urgent.
 
 **What support can and can't do in the app today:**
 
-- An order that is *placed* or *accepted* can be cancelled from `/admin/orders`, with a reason, and the customer is refunded in full.
-- An order that is *out for delivery* **can't be cancelled or refunded by support**. Only the shop can move it, and only to *delivered*.
+- An order can be cancelled from `/admin/orders` with a reason, and a full refund, at any step before *dispatched* and from *exception*.
+- An order that is *dispatched* can't be cancelled directly. Support (or the shop) reports a problem first, and support then resolves the exception.
 - There is no way to add a note to an order without changing its status, and no way to move an order to another shop.
 
-So support records every decision that isn't a cancellation (a new date, a second attempt, a substitute, an escalation) in the **support case log outside the app**, under the order reference.
+So support records decisions the states don't capture (a new date, a substitute, who was called) in the **support case log outside the app**, under the order reference.
 
 | Situation | What the shop does | What support does |
 |---|---|---|
-| Can't make the item (out of stock, quality) after accepting | Call support **before** the delivery date. Don't substitute without approval. | Ask the customer: agreed substitute or new date (record it in the case log), or cancel with a full refund. |
-| Recipient not home | Try the phone number on the order. Wait at least 10 minutes. Don't leave the gift outside unless the recipient asked. Call support. | Contact the customer and agree on a second attempt or a neighbour. Record it in the case log. |
-| Wrong or unreachable address | Call support from the address. | Get the right address from the customer and agree on a second attempt, recorded in the case log. The order is *out for delivery*, so it can't be cancelled in the app; if there's no way to deliver, escalate to the business owner (see the gap below). |
-| Recipient refuses the gift | Take a photo of the gift (not the person), keep the gift, call support. | Agree on a retry with the customer, recorded in the case log. If the customer wants a refund instead, escalate to the business owner (see the gap below). |
-| Gift damaged in transit | Don't deliver it. Call support. | Agree on a replacement or new date. |
-| Late: the delivery date will be missed | Call support as soon as you know. | The order shows in **Needs attention** after the date anyway; update the customer proactively. |
+| Can't make the item (out of stock, quality) after accepting | Report a problem **before** the delivery date. Don't substitute without approval. | Ask the customer: agreed substitute or new date (record it in the case log), or cancel with a full refund. |
+| Recipient not home | Try the phone number on the order. Wait at least 10 minutes. Don't leave the gift outside unless the recipient asked. Report a problem. | Contact the customer and agree on a second attempt or a neighbour. Record it in the case log. |
+| Wrong or unreachable address | Report a problem from the address. | Get the right address from the customer and agree on a second attempt (back out for delivery), recorded in the case log. If there's no way to deliver, cancel with a refund. |
+| Recipient refuses the gift | Take a photo of the gift (not the person), keep the gift, report a problem. | Agree on a retry with the customer, recorded in the case log, or cancel with a refund. |
+| Gift damaged in transit | Don't deliver it. Report a problem. | Agree on a replacement or new date. |
+| Late: the delivery date will be missed | Report a problem as soon as you know. | Missed deadlines alert support anyway and the order shows in **Needs attention**; update the customer proactively. |
 
 **Gaps, launch blockers for the pilot:**
 
-- An *exception* state the shop can raise with a note, and that support can resolve by rescheduling, cancelling or refunding, **including after dispatch** (roadmap §4.2 and §4.3; journey doc "Recipient unreachable"). Today a failed delivery after dispatch has no refund path in the app.
 - Internal support notes on an order, separate from customer-visible messages (roadmap §12.3).
 - Reassigning an order to another shop.
 
@@ -111,7 +113,7 @@ Photos are the proof that the family paid for. The customer sees them on the ord
 |---|---|
 | At least one photo before the order can be marked delivered. | Enforced (#9) |
 | Up to 6 photos per order, JPEG, PNG or WebP, at most 6 MB each. Files are checked by content, not by name. | Enforced (`media.ts`) |
-| Photos can be added once the order is *accepted*, including after delivery. They can't be deleted or replaced by the shop. | Enforced (append-only `proofPhotos`) |
+| Photos can be added once the order is *accepted*, including during an exception and after delivery. They can't be deleted or replaced by the shop. | Enforced (append-only `proofPhotos`) |
 | **Photograph the gift at the door or in the recipient's hands.** The address or house should be recognisable to the family. | Policy |
 | **Only include the recipient's face if they agree.** Never photograph ID documents, other people's children, or the inside of the home beyond the doorway. | Policy |
 | **Turn off location tagging on the phone camera.** Photos aren't yet stripped of GPS data. | Policy. **Gap:** EXIF/GPS stripping and private object storage (roadmap §10, task 26) |
@@ -133,7 +135,7 @@ Support may suspend a shop, with a reason sent to the shop, for:
 | The shop disappears from customers immediately. | Enforced |
 | The shop can still see its orders but can't accept, dispatch, deliver, reject or add photos. | Enforced (#7) |
 | Every admin is notified with the open order references. They appear under the suspended shop in `/admin/vendors` and in **Needs attention** in `/admin/orders`. | Enforced (#7, #10) |
-| Support calls the shop about each open order. Orders already out for delivery are confirmed with the shop by phone (support can't cancel them in the app); placed or accepted ones are cancelled with a refund or wait for reinstatement. | Policy |
+| Support calls the shop about each open order. Orders already out for delivery are confirmed with the shop by phone; if they can't be delivered, support reports a problem and resolves it. Earlier ones are cancelled with a refund or wait for reinstatement. | Policy |
 | Reinstating restores access to the same open orders. | Enforced |
 
 ---

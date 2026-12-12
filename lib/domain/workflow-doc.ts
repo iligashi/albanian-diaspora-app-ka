@@ -1,4 +1,5 @@
-import { billMachine, bookingMachine, giftMachine, type Machine } from "./workflow"
+import { ACCEPT_BY_LOCAL_HOUR, ACCEPT_WITHIN_HOURS, CONFIRMATION_WINDOW_HOURS, DELIVER_BY_LOCAL_HOUR, DISPATCH_BY_LOCAL_HOUR } from "./deadlines"
+import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, type Machine } from "./workflow"
 
 /**
  * Renders docs/architecture/state-machines.md from the machines themselves, so the
@@ -6,7 +7,7 @@ import { billMachine, bookingMachine, giftMachine, type Machine } from "./workfl
  * the file; a unit test fails when it is out of date.
  */
 export function stateMachinesDoc() {
-  const sections = [giftMachine, bookingMachine, billMachine].map((m) => section(m as Machine<string>))
+  const sections = [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine].map((m) => section(m as Machine<string>))
   return `<!-- Generated from lib/domain/workflow.ts by \`npm run docs:state-machines\`. Do not edit by hand. -->
 
 # Order state machines
@@ -22,6 +23,28 @@ Every status change goes through \`assertTransition\` in [lib/domain/workflow.ts
 - **Refusals carry a stable code:** \`not_allowed\`, \`reason_required\`, \`guard_failed\` or \`stale_state\`.
 
 Each machine is checked for these rules when it is defined (\`validateMachine\`). Every (from, to, actor) combination is tested against a hand-written spec in [lib/domain/order-machines.test.ts](../../lib/domain/order-machines.test.ts).
+
+## Gift orders: payment and fulfilment
+
+A gift order has two statuses, each with its own machine: \`paymentStatus\` (what happened to the money) and \`fulfilmentStatus\` (what the shop is doing).
+
+- **Fulfilment starts with payment.** The update that marks the payment \`paid\` also sets fulfilment to \`pending_acceptance\`. An unpaid order has no fulfilment status, so shops never see it.
+- **Fulfilment only moves while paid.** Every fulfilment change is conditional on \`paymentStatus: "paid"\`.
+- **Refunds are their own step.** A cancellation or rejection ends fulfilment and runs the refund. Only once the money is back does the system move the payment to \`refunded\`, with the same \`correlationId\`. If the refund fails, the payment stays \`paid\` and support sees "Refund not completed".
+- **Exceptions go to support.** The shop or support can report a problem at any step from acceptance to delivery. Only support moves the order on from there: back on track, cancelled and refunded, or confirmed delivered without a photo. That last one is the authorised exception to the proof rule, and it needs a reason.
+
+### Deadlines
+
+All times are Kosovo time ([lib/domain/deadlines.ts](../../lib/domain/deadlines.ts)).
+
+| Step | Deadline |
+| --- | --- |
+| \`pending_acceptance\` | Accept or reject within ${ACCEPT_WITHIN_HOURS}h of payment, or by ${ACCEPT_BY_LOCAL_HOUR}:00 on the delivery day if that is sooner |
+| \`accepted\`, \`preparing\`, \`ready\` | Out for delivery by ${DISPATCH_BY_LOCAL_HOUR}:00 on the delivery day |
+| \`dispatched\` | Delivered by ${DELIVER_BY_LOCAL_HOUR}:00 on the delivery day |
+| \`delivered\` | The family can report a problem for ${CONFIRMATION_WINDOW_HOURS}h |
+
+A missed deadline never cancels or refunds the order by itself. \`escalateMissedDeadlines\` (run by \`/api/cron/daily\`) records the missed deadline on the order once and alerts support. For a missed acceptance deadline it also reminds the shop. The order then appears in the support queue under "Needs attention", where support decides what to do.
 
 ${sections.join("\n\n")}
 `
@@ -42,7 +65,7 @@ function section(machine: Machine<string>) {
   const title = machine.name[0].toUpperCase() + machine.name.slice(1)
   return `## ${title}
 
-Unpaid: ${machine.unpaid.map((s) => `\`${s}\``).join(", ")}. Terminal: ${machine.terminal.map((s) => `\`${s}\``).join(", ")}.
+${machine.unpaid ? `Unpaid: ${machine.unpaid.map((s) => `\`${s}\``).join(", ")}. ` : ""}Terminal: ${machine.terminal.map((s) => `\`${s}\``).join(", ")}.
 
 \`\`\`mermaid
 ${lines.join("\n")}

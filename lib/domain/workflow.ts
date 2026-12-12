@@ -40,14 +40,17 @@ type Transition<S extends string> = {
 export const MIN_REASON_LENGTH = 3
 
 export type Machine<S extends string> = {
+  /** Stable id, recorded on each event so a timeline mixing machines can be told apart. */
+  key: string
   name: string
   initial: S
   /**
    * States in which the customer hasn't paid yet. Only the system (acting on the
    * payment result) moves an order out of them, and nothing moves an order back in:
-   * a browser redirect or a button can never mark an order paid.
+   * a browser redirect or a button can never mark an order paid. Absent on machines
+   * that only start once the order is paid (gift fulfilment).
    */
-  unpaid: readonly S[]
+  unpaid?: readonly S[]
   terminal: readonly S[]
   transitions: { [K in S]: readonly Transition<S>[] }
 }
@@ -59,9 +62,10 @@ export function validateMachine<S extends string>(machine: Machine<S>): string[]
   const known = new Set(states)
   const at = (from: S, t: Transition<S>) => `${machine.name}: ${from} → ${t.to} (${t.actors.join(", ")})`
 
+  const unpaid: readonly S[] = machine.unpaid ?? []
   if (!known.has(machine.initial)) problems.push(`${machine.name}: initial state "${machine.initial}" is not a state`)
-  if (!machine.unpaid.includes(machine.initial)) problems.push(`${machine.name}: the initial state must be unpaid`)
-  for (const s of [...machine.unpaid, ...machine.terminal]) if (!known.has(s)) problems.push(`${machine.name}: "${s}" is not a state`)
+  if (machine.unpaid && !unpaid.includes(machine.initial)) problems.push(`${machine.name}: the initial state must be unpaid`)
+  for (const s of [...unpaid, ...machine.terminal]) if (!known.has(s)) problems.push(`${machine.name}: "${s}" is not a state`)
 
   for (const from of states) {
     const out = machine.transitions[from]
@@ -81,9 +85,9 @@ export function validateMachine<S extends string>(machine: Machine<S>): string[]
       const people = t.actors.filter((a) => a !== "system")
       if (people.length > 0 && !t.label) problems.push(`${at(from, t)}: people need a button label`)
       if (people.length === 0 && t.label) problems.push(`${at(from, t)}: only the system performs it, so it has no button`)
-      if (machine.unpaid.includes(from) && people.length > 0) problems.push(`${at(from, t)}: only the payment result may move an unpaid order`)
-      if (!machine.unpaid.includes(from) && machine.unpaid.includes(t.to)) problems.push(`${at(from, t)}: a paid order can't become unpaid again`)
-      if (t.refunds && machine.unpaid.includes(from)) problems.push(`${at(from, t)}: nothing to refund before payment`)
+      if (unpaid.includes(from) && people.length > 0) problems.push(`${at(from, t)}: only the payment result may move an unpaid order`)
+      if (!unpaid.includes(from) && unpaid.includes(t.to)) problems.push(`${at(from, t)}: a paid order can't become unpaid again`)
+      if (t.refunds && unpaid.includes(from)) problems.push(`${at(from, t)}: nothing to refund before payment`)
       if (t.refunds && !machine.terminal.includes(t.to)) problems.push(`${at(from, t)}: a refund must end the order`)
       if (t.refunds && t.actors.some((a) => a === "vendor" || a === "admin") && !t.requiresReason) {
         problems.push(`${at(from, t)}: a shop or support refund must say why`)
@@ -126,6 +130,7 @@ export const BILL_STATUSES = ["awaiting_payment", "paid", "settled", "payment_fa
 export type BillStatus = (typeof BILL_STATUSES)[number]
 
 export const billMachine = defineMachine<BillStatus>({
+  key: "bill",
   name: "bill",
   initial: "awaiting_payment",
   unpaid: ["awaiting_payment", "payment_failed"],
@@ -146,46 +151,100 @@ export const billMachine = defineMachine<BillStatus>({
   },
 })
 
-export const GIFT_STATUSES = [
-  "awaiting_payment",
-  "payment_failed",
-  "placed",
+/**
+ * A gift order runs two machines side by side (roadmap §4.2 and §4.3): what happened
+ * to the money, and what the shop is doing. They are separate fields on the order,
+ * so "paid" is never inferred from a delivery step and a delivery step never
+ * pretends to be a payment state.
+ *
+ * - Payment starts with the order. Only the system moves it, on the payment result
+ *   or after a refund has gone through.
+ * - Fulfilment starts when the payment succeeds (the same update sets both), and
+ *   fulfilment changes only apply while the order is paid.
+ */
+export const GIFT_PAYMENT_STATUSES = ["awaiting_payment", "payment_failed", "paid", "refunded"] as const
+export type GiftPaymentStatus = (typeof GIFT_PAYMENT_STATUSES)[number]
+
+export const giftPaymentMachine = defineMachine<GiftPaymentStatus>({
+  key: "gift_payment",
+  name: "gift payment",
+  initial: "awaiting_payment",
+  unpaid: ["awaiting_payment", "payment_failed"],
+  terminal: ["refunded"],
+  transitions: {
+    awaiting_payment: [
+      { to: "paid", actors: ["system"] },
+      { to: "payment_failed", actors: ["system"] },
+    ],
+    payment_failed: [{ to: "paid", actors: ["system"] }],
+    // Recorded once the refund has actually gone through, never before.
+    paid: [{ to: "refunded", actors: ["system"] }],
+    refunded: [],
+  },
+})
+
+export const FULFILMENT_STATUSES = [
+  "pending_acceptance",
   "accepted",
-  "out_for_delivery",
+  "preparing",
+  "ready",
+  "dispatched",
   "delivered",
   "rejected",
   "cancelled",
+  "exception",
 ] as const
-export type GiftStatus = (typeof GIFT_STATUSES)[number]
+export type FulfilmentStatus = (typeof FULFILMENT_STATUSES)[number]
 
-export const giftMachine = defineMachine<GiftStatus>({
-  name: "gift order",
-  initial: "awaiting_payment",
-  unpaid: ["awaiting_payment", "payment_failed"],
+/** Shared by every step where something can go wrong; support decides what happens next. */
+const REPORT_PROBLEM = { to: "exception", actors: ["vendor", "admin"], label: "Report a problem", requiresReason: true } as const
+const SUPPORT_CANCEL = { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true } as const
+
+export const giftFulfilmentMachine = defineMachine<FulfilmentStatus>({
+  key: "gift_fulfilment",
+  name: "gift fulfilment",
+  initial: "pending_acceptance",
   terminal: ["delivered", "rejected", "cancelled"],
   transitions: {
-    awaiting_payment: [
-      { to: "placed", actors: ["system"] },
-      { to: "payment_failed", actors: ["system"] },
-    ],
-    payment_failed: [{ to: "placed", actors: ["system"] }],
-    placed: [
+    pending_acceptance: [
       { to: "accepted", actors: ["vendor"], label: "Accept order" },
       { to: "rejected", actors: ["vendor"], label: "Reject", refunds: true, requiresReason: true },
       // Customers may change their mind before the shop accepts; support must always say why.
       { to: "cancelled", actors: ["customer"], label: "Cancel order", refunds: true },
-      { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true },
+      SUPPORT_CANCEL,
     ],
-    accepted: [
-      { to: "out_for_delivery", actors: ["vendor"], label: "Out for delivery" },
-      { to: "cancelled", actors: ["admin"], label: "Cancel order", refunds: true, requiresReason: true },
+    accepted: [{ to: "preparing", actors: ["vendor"], label: "Start preparing" }, REPORT_PROBLEM, SUPPORT_CANCEL],
+    preparing: [{ to: "ready", actors: ["vendor"], label: "Ready for delivery" }, REPORT_PROBLEM, SUPPORT_CANCEL],
+    ready: [{ to: "dispatched", actors: ["vendor"], label: "Out for delivery" }, REPORT_PROBLEM, SUPPORT_CANCEL],
+    dispatched: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered", requires: ["delivery_proof"] }, REPORT_PROBLEM],
+    // Only support moves an order out of an exception: back on track, cancelled and
+    // refunded, or confirmed delivered without a photo (the authorised exception to
+    // the proof rule, which needs a reason on the record).
+    exception: [
+      { to: "preparing", actors: ["admin"], label: "Back to preparing" },
+      { to: "dispatched", actors: ["admin"], label: "Back out for delivery" },
+      { to: "delivered", actors: ["admin"], label: "Confirm delivered", requiresReason: true },
+      SUPPORT_CANCEL,
     ],
-    out_for_delivery: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered", requires: ["delivery_proof"] }],
     delivered: [],
     rejected: [],
     cancelled: [],
   },
 })
+
+/** Steps at which the shop can add delivery photos: from acceptance on. */
+export const GIFT_PROOF_STEPS = ["accepted", "preparing", "ready", "dispatched", "exception", "delivered"] as const satisfies readonly FulfilmentStatus[]
+
+/** Fulfilment steps that are still in progress: the shop or support has something to do. */
+export const OPEN_FULFILMENT = ["pending_acceptance", "accepted", "preparing", "ready", "dispatched", "exception"] as const satisfies readonly FulfilmentStatus[]
+
+/**
+ * The one status to show for a gift order: the payment state until it is paid, then
+ * the fulfilment step. A refund shows as the step that caused it (rejected, cancelled).
+ */
+export function giftOrderStatus(order: { paymentStatus: GiftPaymentStatus; fulfilmentStatus?: FulfilmentStatus | null }): GiftPaymentStatus | FulfilmentStatus {
+  return order.fulfilmentStatus ?? order.paymentStatus
+}
 
 export const BOOKING_STATUSES = [
   "awaiting_payment",
@@ -200,6 +259,7 @@ export const BOOKING_STATUSES = [
 export type BookingStatus = (typeof BOOKING_STATUSES)[number]
 
 export const bookingMachine = defineMachine<BookingStatus>({
+  key: "booking",
   name: "booking",
   initial: "awaiting_payment",
   unpaid: ["awaiting_payment", "payment_failed"],
@@ -234,9 +294,11 @@ export const bookingMachine = defineMachine<BookingStatus>({
 
 /** Happy-path steps shown in the progress tracker. */
 export const GIFT_STEPS = [
-  { status: "placed", label: "Order placed" },
-  { status: "accepted", label: "Shop preparing" },
-  { status: "out_for_delivery", label: "Out for delivery" },
+  { status: "pending_acceptance", label: "Order placed" },
+  { status: "accepted", label: "Accepted" },
+  { status: "preparing", label: "Preparing" },
+  { status: "ready", label: "Ready" },
+  { status: "dispatched", label: "Out for delivery" },
   { status: "delivered", label: "Delivered" },
 ]
 
@@ -321,6 +383,11 @@ const TONES: Record<string, StatusTone> = {
   accepted: "info",
   confirmed: "info",
   out_for_delivery: "info",
+  pending_acceptance: "warning",
+  preparing: "info",
+  ready: "info",
+  dispatched: "info",
+  exception: "danger",
   in_progress: "info",
   settled: "success",
   delivered: "success",

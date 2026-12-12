@@ -1,7 +1,16 @@
 import "server-only"
-import { startOfDay, subHours } from "date-fns"
+import { subHours } from "date-fns"
 import { isValidObjectId, type Types } from "mongoose"
-import { ACCEPT_WITHIN_HOURS, acceptanceDeadline, lastDeliveryDayPastMorningCutoff, paidAt } from "../domain/deadlines"
+import {
+  ACCEPT_BY_LOCAL_HOUR,
+  ACCEPT_WITHIN_HOURS,
+  currentDeadline,
+  DELIVER_BY_LOCAL_HOUR,
+  DISPATCH_BY_LOCAL_HOUR,
+  lastDeliveryDayPastCutoff,
+  missedDeadline,
+} from "../domain/deadlines"
+import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus } from "../domain/workflow"
 import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
 import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
@@ -11,27 +20,69 @@ export type GiftOrderView = (typeof GIFT_ORDER_VIEWS)[number]
 
 const PAGE_SIZE = 100
 
-export type AttentionReason = "overdue" | "not_accepted" | "shop_suspended"
+export type AttentionReason = "shop_suspended" | "exception" | "refund_failed" | "not_delivered" | "not_dispatched" | "not_accepted"
 
 type AttentionInput = {
-  status: string
+  paymentStatus: GiftPaymentStatus
+  fulfilmentStatus?: FulfilmentStatus | null
   deliveryDate: Date
   createdAt: Date
   vendor: Types.ObjectId
   events?: Array<{ status: string; at?: Date | null }>
 }
 
+const MISSED: Record<NonNullable<ReturnType<typeof missedDeadline>>, AttentionReason> = {
+  acceptance: "not_accepted",
+  dispatch: "not_dispatched",
+  delivery: "not_delivered",
+}
+
+/** Cancelled or rejected, so the refund should have gone through, yet the money still counts as paid. */
+const REFUND_PENDING = { fulfilmentStatus: { $in: ["rejected", "cancelled"] }, paymentStatus: "paid" }
+
 /**
- * Why an open order needs support, or null when it's on track. Checked in order of
- * urgency: a suspended shop can't act at all, a missed date has already failed the
- * family, a missed acceptance deadline (launch scope) is a warning.
+ * Why an order needs support, or null when it's on track. Checked in order of
+ * urgency: a suspended shop can't act at all, a reported problem or a stuck refund
+ * is already hurting the family, a missed deadline (lib/domain/deadlines.ts) is a warning.
  */
 export function attentionReason(order: AttentionInput, inactiveVendors: Set<string>, now: Date): AttentionReason | null {
-  if (!(OPEN_GIFT as readonly string[]).includes(order.status)) return null
+  const step = order.fulfilmentStatus
+  if (step && (step === "rejected" || step === "cancelled") && order.paymentStatus === "paid") return "refund_failed"
+  if (!step || !(OPEN_FULFILMENT as readonly string[]).includes(step)) return null
   if (inactiveVendors.has(order.vendor.toString())) return "shop_suspended"
-  if (order.deliveryDate < startOfDay(now)) return "overdue"
-  if (order.status === "placed" && acceptanceDeadline({ paidAt: paidAt(order), deliveryDate: order.deliveryDate }) <= now) return "not_accepted"
-  return null
+  if (step === "exception") return "exception"
+  const missed = missedDeadline(order, now)
+  return missed ? MISSED[missed] : null
+}
+
+/**
+ * A database filter for orders that may need attention, so the queue doesn't load
+ * every open order. It may over-include ("12h after payment" is measured from
+ * creation, which is never after payment), never under-include; `attentionReason`
+ * makes the exact call.
+ */
+function attentionCandidates(inactiveVendorIds: Types.ObjectId[], now: Date) {
+  return {
+    $or: [
+      { ...OPEN_GIFT, vendor: { $in: inactiveVendorIds } },
+      { fulfilmentStatus: "exception" },
+      REFUND_PENDING,
+      ...lateCandidates(now).$or,
+    ],
+  }
+}
+
+/** Open orders whose current deadline may have passed (same caveat); the escalation job checks them exactly. */
+export function lateCandidates(now: Date): { $or: Record<string, unknown>[] } {
+  const pastCutoff = (hour: number) => ({ deliveryDate: { $lte: lastDeliveryDayPastCutoff(hour, now) } })
+  return {
+    $or: [
+      { fulfilmentStatus: "pending_acceptance", createdAt: { $lt: subHours(now, ACCEPT_WITHIN_HOURS) } },
+      { fulfilmentStatus: "pending_acceptance", ...pastCutoff(ACCEPT_BY_LOCAL_HOUR) },
+      { fulfilmentStatus: { $in: ["accepted", "preparing", "ready"] }, ...pastCutoff(DISPATCH_BY_LOCAL_HOUR) },
+      { fulfilmentStatus: "dispatched", ...pastCutoff(DELIVER_BY_LOCAL_HOUR) },
+    ],
+  }
 }
 
 /**
@@ -56,27 +107,19 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   const inactive = await Vendor.find({ status: { $ne: "approved" } }).select("_id").lean()
   const inactiveVendors = new Set(inactive.map((v) => v._id.toString()))
 
-  const filter: Record<string, unknown> = await searchFilter(opts.q)
-  if (opts.view === "open") filter.status = { $in: OPEN_GIFT }
-  if (opts.view === "attention") {
-    filter.status = { $in: OPEN_GIFT }
-    // Candidates for attentionReason. The morning cut-off is exact; "12h after payment"
-    // uses createdAt, which is never after payment, so it can only over-include (e.g. a
-    // retried payment). The exact rule is applied below, *before* the page limit, so
-    // false candidates can never push a flagged order off the page.
-    filter.$or = [
-      { vendor: { $in: inactive.map((v) => v._id) } },
-      { deliveryDate: { $lt: startOfDay(now) } },
-      { status: "placed", createdAt: { $lt: subHours(now, ACCEPT_WITHIN_HOURS) } },
-      { status: "placed", deliveryDate: { $lte: lastDeliveryDayPastMorningCutoff(now) } },
-    ]
+  // Candidates for attentionReason. The exact rule is applied below, *before* the page
+  // limit, so false candidates can never push a flagged order off the page.
+  const filter: Record<string, unknown> = {
+    ...(await searchFilter(opts.q)),
+    ...(opts.view === "open" && OPEN_GIFT),
+    ...(opts.view === "attention" && attentionCandidates(inactive.map((v) => v._id), now)),
   }
 
   // The attention view is bounded by open orders, so it is filtered in full and then
   // paged; the other views page in the database.
   const query = GiftOrder.find(filter)
     .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
-    .select("reference status customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
+    .select("reference paymentStatus fulfilmentStatus customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
   const orders = await (opts.view === "attention" ? query : query.limit(PAGE_SIZE)).lean()
   const matching = orders
     .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))
@@ -93,14 +136,15 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
     orders: rows.map(({ order: o, attention }) => ({
       id: o._id.toString(),
       reference: o.reference,
-      status: o.status,
+      paymentStatus: o.paymentStatus,
+      fulfilmentStatus: o.fulfilmentStatus,
       customerName: customerNames.get(o.customer.toString()) ?? "Unknown customer",
       vendorName: shopName(o),
       recipient: `${o.recipient.fullName}, ${o.recipient.city}`,
       deliveryDate: o.deliveryDate,
       totalCents: o.totalCents,
       attention,
-      acceptBy: o.status === "placed" ? acceptanceDeadline({ paidAt: paidAt(o), deliveryDate: o.deliveryDate }) : null,
+      deadline: currentDeadline(o),
     })),
     truncated: matching.length > PAGE_SIZE || (opts.view !== "attention" && orders.length === PAGE_SIZE),
   }

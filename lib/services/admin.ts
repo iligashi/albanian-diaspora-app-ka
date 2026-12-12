@@ -52,7 +52,7 @@ export async function setVendorStatus(adminId: string, vendorId: string, status:
   if (status !== "suspended") return 0
 
   const [gifts, bookings] = await Promise.all([
-    GiftOrder.find({ vendor: vendor._id, status: { $in: OPEN_GIFT } }).select("reference").lean(),
+    GiftOrder.find({ vendor: vendor._id, ...OPEN_GIFT }).select("reference").lean(),
     Booking.find({ vendor: vendor._id, status: { $in: OPEN_BOOKING } }).select("reference").lean(),
   ])
   const open = [...gifts, ...bookings].map((o) => o.reference)

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
 import { z } from "zod"
-import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
+import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
 import { deleteRecipient, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { getBillProvider } from "@/lib/domain/catalog"
 import { assertFeature, isEnabled } from "@/lib/features"
@@ -80,7 +80,7 @@ export async function placeGiftOrderAction(_: ActionState, formData: FormData): 
     const voice = isEnabled("voice_notes") ? await readUpload(formData.get("voiceNote"), "voice") : null
     const order = await placeGiftOrder(user.id, input, { source: parsePaymentSource(input.payWith) })
     id = order._id.toString()
-    if (order.status === "payment_failed") return
+    if (order.paymentStatus === "payment_failed") return
     if (voice) await attachVoiceNote(user.id, order._id, voice)
     if (input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
@@ -126,7 +126,7 @@ export async function requestBookingAction(_: ActionState, formData: FormData): 
 export async function cancelGiftOrderAction(orderId: string, to: string): Promise<ActionState> {
   return runAction(async () => {
     const user = await requireUser("customer")
-    await updateGiftOrder({ id: user.id, role: "customer" }, idSchema.parse(orderId), z.enum(GIFT_STATUSES).parse(to))
+    await updateGiftOrder({ id: user.id, role: "customer" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to))
     revalidatePath(`/gifts/orders/${orderId}`)
     return { ok: true, message: "Order cancelled. Your refund is on its way." }
   })
