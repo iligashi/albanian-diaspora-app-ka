@@ -10,10 +10,15 @@ const WHAT_WAS_MISSED: Record<Deadline, string> = {
   delivery: "hasn't been marked delivered",
 }
 
+/** A run that claimed an alert but didn't finish (crash, failed write) is retried after this long. */
+export const ALERT_RETRY_AFTER_MS = 10 * 60_000
+
 /**
  * Alerts support about gift orders that have missed a fulfilment deadline
- * (lib/domain/deadlines.ts). Each (order, deadline) pair is recorded on the order
- * and alerted at most once, so the job is safe to run as often as you like.
+ * (lib/domain/deadlines.ts). Each (order, deadline) pair is recorded on the order,
+ * and its alerts are claimed before sending and marked sent afterwards. So the job
+ * is safe to run as often as you like and from several places at once, and an alert
+ * that failed is sent by a later run instead of being lost.
  *
  * It changes nothing else: missing a deadline never cancels or refunds an order on
  * its own (roadmap §4.3). Support picks it up from the "Needs attention" queue and
@@ -26,24 +31,47 @@ export async function escalateMissedDeadlines(now = new Date()) {
   const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
 
   let escalated = 0
+  let failed = 0
   for (const order of candidates) {
     const deadline = missedDeadline(order, now)
-    if (!deadline || order.escalations?.some((e) => e.deadline === deadline)) continue
-    // Conditional on the step and on no earlier alert, so concurrent runs alert once
-    // and an order that moved on in the meantime isn't flagged for a step it left.
-    const claimed = await GiftOrder.updateOne(
-      { _id: order._id, fulfilmentStatus: order.fulfilmentStatus, "escalations.deadline": { $ne: deadline } },
-      { $push: { escalations: { deadline, at: now } } },
-    )
+    if (!deadline) continue
+    const existing = order.escalations?.find((e) => e.deadline === deadline)
+    if (existing?.notifiedAt) continue
+    // Conditional on the step, so an order that moved on isn't flagged for a step it
+    // left, and on no live claim, so concurrent runs alert once.
+    const claimed = existing
+      ? await GiftOrder.updateOne(
+          {
+            _id: order._id,
+            fulfilmentStatus: order.fulfilmentStatus,
+            escalations: { $elemMatch: { deadline, notifiedAt: { $exists: false }, alertingAt: { $lte: new Date(now.getTime() - ALERT_RETRY_AFTER_MS) } } },
+          },
+          { $set: { "escalations.$.alertingAt": now } },
+        )
+      : await GiftOrder.updateOne(
+          { _id: order._id, fulfilmentStatus: order.fulfilmentStatus, "escalations.deadline": { $ne: deadline } },
+          { $push: { escalations: { deadline, at: now, alertingAt: now } } },
+        )
     if (claimed.modifiedCount === 0) continue
-    escalated++
 
-    const href = `/admin/orders/${order._id}`
-    await Promise.all(admins.map((a) => notify(a._id, `Late: ${order.reference}`, `This order ${WHAT_WAS_MISSED[deadline]}.`, href)))
-    if (deadline === "acceptance") {
-      const vendor = await Vendor.findById(order.vendor).select("user").lean()
-      if (vendor) await notify(vendor.user, `Please answer ${order.reference}`, "The acceptance deadline has passed. Accept or reject the order so the family knows.", `/vendor/orders/${order._id}`)
+    try {
+      await sendAlerts(order, deadline, admins)
+      await GiftOrder.updateOne({ _id: order._id, "escalations.deadline": deadline }, { $set: { "escalations.$.notifiedAt": new Date() } })
+      escalated++
+    } catch (error) {
+      // Left claimed but not sent: a run after ALERT_RETRY_AFTER_MS tries again.
+      failed++
+      console.error("[escalations] alert failed", order.reference, deadline, error)
     }
   }
-  return { checked: candidates.length, escalated }
+  return { checked: candidates.length, escalated, failed }
+}
+
+async function sendAlerts(order: { _id: unknown; reference: string; vendor: unknown }, deadline: Deadline, admins: Array<{ _id: Parameters<typeof notify>[0] }>) {
+  const href = `/admin/orders/${order._id}`
+  await Promise.all(admins.map((a) => notify(a._id, `Late: ${order.reference}`, `This order ${WHAT_WAS_MISSED[deadline]}.`, href)))
+  if (deadline === "acceptance") {
+    const vendor = await Vendor.findById(order.vendor).select("user").lean()
+    if (vendor) await notify(vendor.user, `Please answer ${order.reference}`, "The acceptance deadline has passed. Accept or reject the order so the family knows.", `/vendor/orders/${order._id}`)
+  }
 }

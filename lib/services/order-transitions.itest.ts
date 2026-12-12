@@ -192,9 +192,30 @@ describe("missed deadlines alert support once and change nothing else", () => {
     assert.equal(after.paymentStatus, "paid")
     assert.equal(await M.Transaction.countDocuments({ subjectId: order._id, type: "refund" }), 0)
 
+    assert.ok(after.escalations[0].notifiedAt, "marked sent")
+
     // The next step has its own deadline: out for delivery by 16:00 Kosovo time on the day.
     await orders.updateGiftOrder(vendor, order._id.toString(), "accepted")
     assert.deepEqual((await mine(at(24 * 5))).escalations.map((e) => e.deadline), ["acceptance", "dispatch"])
+  })
+})
+
+describe("an alert that wasn't sent is retried, not lost", () => {
+  it("resends a claimed but unsent alert once its claim is stale, and leaves a fresh claim alone", async () => {
+    const order = await place()
+    const late = new Date(Date.now() + 13 * 3_600_000)
+    // As if a run had claimed the alert and then crashed before sending it.
+    await M.GiftOrder.updateOne({ _id: order._id }, { $push: { escalations: { deadline: "acceptance", at: late, alertingAt: late } } })
+
+    await escalations.escalateMissedDeadlines(new Date(late.getTime() + 60_000))
+    assert.equal(await M.Notification.countDocuments({ title: `Late: ${order.reference}` }), 0, "a claim younger than the retry window may still be sending")
+
+    await escalations.escalateMissedDeadlines(new Date(late.getTime() + escalations.ALERT_RETRY_AFTER_MS + 60_000))
+    assert.ok(await M.Notification.exists({ title: `Late: ${order.reference}` }))
+    const [entry] = (await reload(order._id)).escalations
+    assert.ok(entry.notifiedAt)
+    assert.equal(entry.at.getTime(), late.getTime(), "keeps when the deadline was first recorded")
+    assert.equal((await reload(order._id)).escalations.length, 1)
   })
 })
 

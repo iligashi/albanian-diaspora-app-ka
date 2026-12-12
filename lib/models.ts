@@ -258,7 +258,15 @@ const giftOrderSchema = new Schema(
     /** Deadlines support has been alerted about, at most once each (lib/services/escalations.ts). */
     escalations: [
       new Schema(
-        { deadline: { type: String, enum: ["acceptance", "dispatch", "delivery"], required: true }, at: { type: Date, default: () => new Date() } },
+        {
+          deadline: { type: String, enum: ["acceptance", "dispatch", "delivery"], required: true },
+          /** When the missed deadline was first recorded. */
+          at: { type: Date, default: () => new Date() },
+          /** When a run last claimed sending the alerts; a stale claim without `notifiedAt` is retried. */
+          alertingAt: Date,
+          /** When the alerts went out. */
+          notifiedAt: Date,
+        },
         { _id: false },
       ),
     ],
