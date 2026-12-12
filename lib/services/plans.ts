@@ -119,7 +119,7 @@ export async function runDuePlans(now = new Date(), limit = 100) {
     let reference: string | undefined
     try {
       const order = await execute(claimed, claimed.nextOccurrence)
-      if (order.status === "payment_failed") error = order.events.at(-1)?.note ?? "Payment failed"
+      if (("paymentStatus" in order ? order.paymentStatus : order.status) === "payment_failed") error = order.events.at(-1)?.note ?? "Payment failed"
       reference = order.reference
     } catch (e) {
       error = e instanceof AppError ? e.message : "Unexpected error"

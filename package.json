@@ -15,6 +15,7 @@
     "seed": "tsx scripts/seed.ts",
     "backfill:currency": "tsx scripts/backfill-currency.ts",
     "backfill:snapshots": "tsx scripts/backfill-order-snapshots.ts",
+    "backfill:fulfilment": "tsx scripts/backfill-gift-fulfilment.ts",
     "docs:state-machines": "tsx scripts/state-machines-doc.ts"
   },
   "engines": {

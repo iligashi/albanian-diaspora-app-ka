@@ -125,7 +125,8 @@ Gaps:
 | Machine | States | Terminal states | Transitions that refund |
 |---|---|---|---|
 | Bill | awaiting_payment → paid / payment_failed → settled / refunded | settled, refunded | paid → refunded (admin) |
-| Gift | awaiting_payment → placed / payment_failed → accepted → out_for_delivery → delivered; placed → rejected / cancelled; accepted → cancelled (admin) | delivered, rejected, cancelled | rejected, cancelled |
+| Gift payment (`paymentStatus`) | awaiting_payment → paid / payment_failed → paid → refunded (system only) | refunded | none (it records the refund) |
+| Gift fulfilment (`fulfilmentStatus`, from payment) | pending_acceptance → accepted → preparing → ready → dispatched → delivered; pending_acceptance → rejected / cancelled; accepted…ready → cancelled (admin); accepted…dispatched → exception → preparing / dispatched / delivered / cancelled (admin) | delivered, rejected, cancelled | rejected, cancelled |
 | Booking | awaiting_payment → requested / payment_failed → confirmed → in_progress → completed; requested → declined / cancelled; confirmed → cancelled | completed, declined, cancelled | declined, cancelled |
 
 The full transition tables and diagrams are generated into [state-machines.md](state-machines.md).
@@ -135,11 +136,12 @@ The full transition tables and diagrams are generated into [state-machines.md](s
   - terminal states have no way out;
   - every state is reachable and can still finish;
   - refunds end the order, and a shop or support refund needs a reason.
-- `transition()` in `lib/services/core.ts` checks the rule, the reason and any guard (a gift needs a delivery photo before `delivered`). It then runs `findOneAndUpdate({_id, status: expected})`. That compare-and-set means concurrent transitions can't both win.
+- `transition()` in `lib/services/core.ts` checks the rule, the reason and any guard (a gift needs a delivery photo before `delivered`). It then runs `findOneAndUpdate({_id, <field>: expected, ...where})`. That compare-and-set means concurrent transitions can't both win. Gift fulfilment changes also require `paymentStatus: "paid"`.
 - Refusals throw a `TransitionError` with a stable `code`: `not_allowed`, `reason_required`, `guard_failed` or `stale_state`. Server actions return it as `ActionState.code`.
-- Each transition appends `{from, status, actor, by, note, correlationId, at}` to an embedded `events` array. The charge or refund it causes carries the same `correlationId` in the ledger.
+- Each transition appends `{machine, from, status, actor, by, note, correlationId, at}` to an embedded `events` array. The charge or refund it causes carries the same `correlationId` in the ledger.
+- Fulfilment deadlines (accept, out for delivery, delivered; `lib/domain/deadlines.ts`) drive the support queue. `escalateMissedDeadlines` (run by `/api/cron/daily`) records each missed deadline on the order once (`escalations`) and alerts support. It never cancels or refunds.
 - Every (from, to, actor) combination is tested against a hand-written spec (`lib/domain/order-machines.test.ts`). Races between two actors are tested against a real database (`lib/services/order-transitions.itest.ts`).
-- **Gap:** payment state and fulfilment state still share one `status` field (roadmap task 16).
+- Gift orders from before task 16 have a single `status`; `npm run backfill:fulfilment` splits it. Their old events keep the old status names.
 
 ### 6.2 Order placement (`lib/services/orders.ts`)
 
@@ -148,13 +150,13 @@ Bills, gifts and bookings all follow the same sequence:
 1. Validate ownership of the recipient and that the product or offering is active and the vendor approved.
 2. `create` the order in `awaiting_payment`, with recipient and item snapshots and the subtotal, fee, total and fee rule from the quote in `lib/domain/pricing.ts` (the same function the checkout form uses).
 3. Charge synchronously with `charge()`, using the card provider or a wallet debit, and write a `Transaction`.
-4. Transition to `placed`, `requested` or `paid`, or to `payment_failed`.
+4. Transition to `requested` or `paid` (a gift's payment, which also starts its fulfilment at `pending_acceptance`), or to `payment_failed`.
 5. Notify the vendor or the admins inline.
 
 ### 6.3 Refunds
 
 - `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Either way it records a `Transaction`.
-- It is called **after** the status transition has committed.
+- It is called **after** the status transition has committed. For gifts, the payment moves to `refunded` only once `refund()` has succeeded; if it throws, the payment stays `paid` and the order shows as "Refund not completed" in the support queue.
 
 ### 6.4 Recurring plans (`lib/services/plans.ts`)
 

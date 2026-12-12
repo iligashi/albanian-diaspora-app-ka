@@ -19,7 +19,7 @@ export default async function AdminHome() {
     Bill.countDocuments({ status: "paid" }),
     Vendor.countDocuments({ status: "pending" }),
     User.countDocuments({ role: "customer" }),
-    GiftOrder.countDocuments({ status: { $in: OPEN_GIFT } }),
+    GiftOrder.countDocuments(OPEN_GIFT),
     Booking.countDocuments({ status: { $in: OPEN_BOOKING } }),
     Transaction.aggregate<{ _id: string; total: number }>([
       { $match: { status: "succeeded", createdAt: { $gte: monthStart } } },
@@ -29,7 +29,7 @@ export default async function AdminHome() {
     Promise.all([
       Bill.aggregate([{ $match: { status: { $in: ["paid", "settled"] }, createdAt: { $gte: monthStart } } }, { $group: { _id: null, t: { $sum: "$feeCents" } } }]),
       GiftOrder.aggregate([
-        { $match: { status: { $in: ["placed", "accepted", "out_for_delivery", "delivered"] }, createdAt: { $gte: monthStart } } },
+        { $match: { paymentStatus: "paid", createdAt: { $gte: monthStart } } },
         { $group: { _id: null, t: { $sum: "$feeCents" } } },
       ]),
       Booking.aggregate([

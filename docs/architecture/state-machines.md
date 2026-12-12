@@ -14,23 +14,75 @@ Every status change goes through `assertTransition` in [lib/domain/workflow.ts](
 
 Each machine is checked for these rules when it is defined (`validateMachine`). Every (from, to, actor) combination is tested against a hand-written spec in [lib/domain/order-machines.test.ts](../../lib/domain/order-machines.test.ts).
 
-## Gift order
+## Gift orders: payment and fulfilment
 
-Unpaid: `awaiting_payment`, `payment_failed`. Terminal: `delivered`, `rejected`, `cancelled`.
+A gift order has two statuses, each with its own machine: `paymentStatus` (what happened to the money) and `fulfilmentStatus` (what the shop is doing).
+
+- **Fulfilment starts with payment.** The update that marks the payment `paid` also sets fulfilment to `pending_acceptance`. An unpaid order has no fulfilment status, so shops never see it.
+- **Fulfilment only moves while paid.** Every fulfilment change is conditional on `paymentStatus: "paid"`.
+- **Refunds are their own step.** A cancellation or rejection ends fulfilment and runs the refund. Only once the money is back does the system move the payment to `refunded`, with the same `correlationId`. If the refund fails, the payment stays `paid` and support sees "Refund not completed".
+- **Exceptions go to support.** The shop or support can report a problem at any step from acceptance to delivery. Only support moves the order on from there: back on track, cancelled and refunded, or confirmed delivered without a photo. That last one is the authorised exception to the proof rule, and it needs a reason.
+
+### Deadlines
+
+All times are Kosovo time ([lib/domain/deadlines.ts](../../lib/domain/deadlines.ts)).
+
+| Step | Deadline |
+| --- | --- |
+| `pending_acceptance` | Accept or reject within 12h of payment, or by 10:00 on the delivery day if that is sooner |
+| `accepted`, `preparing`, `ready` | Out for delivery by 16:00 on the delivery day |
+| `dispatched` | Delivered by 20:00 on the delivery day |
+| `delivered` | The family can report a problem for 48h |
+
+A missed deadline never cancels or refunds the order by itself. `escalateMissedDeadlines` (run by `/api/cron/daily`) records the missed deadline on the order once and alerts support. For a missed acceptance deadline it also reminds the shop. The order then appears in the support queue under "Needs attention", where support decides what to do.
+
+## Gift payment
+
+Unpaid: `awaiting_payment`, `payment_failed`. Terminal: `refunded`.
 
 ```mermaid
 stateDiagram-v2
   [*] --> awaiting_payment
-  awaiting_payment --> placed: system
+  awaiting_payment --> paid: system
   awaiting_payment --> payment_failed: system
-  payment_failed --> placed: system
-  placed --> accepted: vendor
-  placed --> rejected: vendor (reason, refund)
-  placed --> cancelled: customer (refund)
-  placed --> cancelled: admin (reason, refund)
-  accepted --> out_for_delivery: vendor
+  payment_failed --> paid: system
+  paid --> refunded: system
+  refunded --> [*]
+```
+
+| From | To | Who | Button | Reason | Refund | Requires |
+| --- | --- | --- | --- | --- | --- | --- |
+| awaiting_payment | paid | system | — |  |  |  |
+| awaiting_payment | payment_failed | system | — |  |  |  |
+| payment_failed | paid | system | — |  |  |  |
+| paid | refunded | system | — |  |  |  |
+
+## Gift fulfilment
+
+Terminal: `delivered`, `rejected`, `cancelled`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending_acceptance
+  pending_acceptance --> accepted: vendor
+  pending_acceptance --> rejected: vendor (reason, refund)
+  pending_acceptance --> cancelled: customer (refund)
+  pending_acceptance --> cancelled: admin (reason, refund)
+  accepted --> preparing: vendor
+  accepted --> exception: vendor, admin (reason)
   accepted --> cancelled: admin (reason, refund)
-  out_for_delivery --> delivered: vendor (delivery_proof)
+  preparing --> ready: vendor
+  preparing --> exception: vendor, admin (reason)
+  preparing --> cancelled: admin (reason, refund)
+  ready --> dispatched: vendor
+  ready --> exception: vendor, admin (reason)
+  ready --> cancelled: admin (reason, refund)
+  dispatched --> delivered: vendor (delivery_proof)
+  dispatched --> exception: vendor, admin (reason)
+  exception --> preparing: admin
+  exception --> dispatched: admin
+  exception --> delivered: admin (reason)
+  exception --> cancelled: admin (reason, refund)
   delivered --> [*]
   rejected --> [*]
   cancelled --> [*]
@@ -38,16 +90,25 @@ stateDiagram-v2
 
 | From | To | Who | Button | Reason | Refund | Requires |
 | --- | --- | --- | --- | --- | --- | --- |
-| awaiting_payment | placed | system | — |  |  |  |
-| awaiting_payment | payment_failed | system | — |  |  |  |
-| payment_failed | placed | system | — |  |  |  |
-| placed | accepted | vendor | Accept order |  |  |  |
-| placed | rejected | vendor | Reject | yes | yes |  |
-| placed | cancelled | customer | Cancel order |  | yes |  |
-| placed | cancelled | admin | Cancel order | yes | yes |  |
-| accepted | out_for_delivery | vendor | Out for delivery |  |  |  |
+| pending_acceptance | accepted | vendor | Accept order |  |  |  |
+| pending_acceptance | rejected | vendor | Reject | yes | yes |  |
+| pending_acceptance | cancelled | customer | Cancel order |  | yes |  |
+| pending_acceptance | cancelled | admin | Cancel order | yes | yes |  |
+| accepted | preparing | vendor | Start preparing |  |  |  |
+| accepted | exception | vendor, admin | Report a problem | yes |  |  |
 | accepted | cancelled | admin | Cancel order | yes | yes |  |
-| out_for_delivery | delivered | vendor | Mark delivered |  |  | delivery_proof |
+| preparing | ready | vendor | Ready for delivery |  |  |  |
+| preparing | exception | vendor, admin | Report a problem | yes |  |  |
+| preparing | cancelled | admin | Cancel order | yes | yes |  |
+| ready | dispatched | vendor | Out for delivery |  |  |  |
+| ready | exception | vendor, admin | Report a problem | yes |  |  |
+| ready | cancelled | admin | Cancel order | yes | yes |  |
+| dispatched | delivered | vendor | Mark delivered |  |  | delivery_proof |
+| dispatched | exception | vendor, admin | Report a problem | yes |  |  |
+| exception | preparing | admin | Back to preparing |  |  |  |
+| exception | dispatched | admin | Back out for delivery |  |  |  |
+| exception | delivered | admin | Confirm delivered | yes |  |  |
+| exception | cancelled | admin | Cancel order | yes | yes |  |
 
 ## Booking
 

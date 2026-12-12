@@ -2,11 +2,11 @@ import "server-only"
 import { Types } from "mongoose"
 import { Bill, Booking, GiftOrder, Transaction, WalletEntry } from "./models"
 
-/** Statuses that mean the money was actually spent (not failed, refunded or cancelled). */
+/** Orders whose money was actually spent (not failed, refunded or cancelled). */
 const SPENT = {
-  bill: ["paid", "settled"],
-  gift: ["placed", "accepted", "out_for_delivery", "delivered"],
-  booking: ["requested", "confirmed", "in_progress", "completed"],
+  bill: { status: { $in: ["paid", "settled"] } },
+  gift: { paymentStatus: "paid" },
+  booking: { status: { $in: ["requested", "confirmed", "in_progress", "completed"] } },
 }
 
 export type YearReport = Awaited<ReturnType<typeof yearlyReport>>
@@ -25,9 +25,9 @@ export async function yearlyReport(customerId: string, year: number) {
       [Bill, SPENT.bill],
       [GiftOrder, SPENT.gift],
       [Booking, SPENT.booking],
-    ] as const).map(([model, statuses]) =>
+    ] as const).map(([model, spent]) =>
       (model as typeof Bill).aggregate<{ _id: string; total: number; count: number }>([
-        { $match: { customer, createdAt: range, status: { $in: statuses } } },
+        { $match: { customer, createdAt: range, ...spent } },
         { $group: { _id: "$recipient.fullName", total: { $sum: "$totalCents" }, count: { $sum: 1 } } },
       ]),
     ),

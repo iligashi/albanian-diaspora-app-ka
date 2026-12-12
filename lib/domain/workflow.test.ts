@@ -5,57 +5,78 @@ import {
   availableActions,
   billMachine,
   bookingMachine,
-  giftMachine,
+  FULFILMENT_STATUSES,
+  giftFulfilmentMachine,
+  giftOrderStatus,
+  giftPaymentMachine,
   isTerminal,
   TransitionError,
 } from "./workflow"
 
 describe("gift order workflow", () => {
-  it("lets the vendor walk an order from placed to delivered", () => {
-    assertTransition(giftMachine, "placed", "accepted", "vendor")
-    assertTransition(giftMachine, "accepted", "out_for_delivery", "vendor")
-    assertTransition(giftMachine, "out_for_delivery", "delivered", "vendor", undefined, { delivery_proof: true })
+  const fulfil = giftFulfilmentMachine
+  it("lets the vendor walk an order from acceptance to delivery", () => {
+    assertTransition(fulfil, "pending_acceptance", "accepted", "vendor")
+    assertTransition(fulfil, "accepted", "preparing", "vendor")
+    assertTransition(fulfil, "preparing", "ready", "vendor")
+    assertTransition(fulfil, "ready", "dispatched", "vendor")
+    assertTransition(fulfil, "dispatched", "delivered", "vendor", undefined, { delivery_proof: true })
   })
 
   it("refunds when a vendor rejects or a customer cancels", () => {
-    assert.equal(assertTransition(giftMachine, "placed", "rejected", "vendor", "Out of stock").refunds, true)
-    assert.equal(assertTransition(giftMachine, "placed", "cancelled", "customer").refunds, true)
+    assert.equal(assertTransition(fulfil, "pending_acceptance", "rejected", "vendor", "Out of stock").refunds, true)
+    assert.equal(assertTransition(fulfil, "pending_acceptance", "cancelled", "customer").refunds, true)
   })
 
   it("stops customers from cancelling once the vendor has accepted", () => {
-    assert.throws(() => assertTransition(giftMachine, "accepted", "cancelled", "customer"), TransitionError)
+    assert.throws(() => assertTransition(fulfil, "accepted", "cancelled", "customer"), TransitionError)
   })
 
   it("stops customers from marking their own order delivered", () => {
-    assert.throws(() => assertTransition(giftMachine, "out_for_delivery", "delivered", "customer"), TransitionError)
+    assert.throws(() => assertTransition(fulfil, "dispatched", "delivered", "customer"), TransitionError)
   })
 
-  it("only the system can confirm payment", () => {
-    assert.throws(() => assertTransition(giftMachine, "awaiting_payment", "placed", "customer"), TransitionError)
-    assertTransition(giftMachine, "awaiting_payment", "placed", "system")
+  it("only the system can confirm payment, and no one can move fulfilment back to unpaid", () => {
+    assert.throws(() => assertTransition(giftPaymentMachine, "awaiting_payment", "paid", "customer"), TransitionError)
+    assertTransition(giftPaymentMachine, "awaiting_payment", "paid", "system")
+    assert.ok(!(FULFILMENT_STATUSES as readonly string[]).includes("awaiting_payment"))
+  })
+
+  it("lets support confirm delivery of an exception without a photo, but only with a reason", () => {
+    assert.throws(() => assertTransition(fulfil, "exception", "delivered", "admin"), { code: "reason_required" })
+    assertTransition(fulfil, "exception", "delivered", "admin", "Recipient confirmed by phone")
+    assert.throws(() => assertTransition(fulfil, "exception", "delivered", "vendor", "Trust me"), { code: "not_allowed" })
+  })
+
+  it("shows the payment state until paid, then the fulfilment step", () => {
+    assert.equal(giftOrderStatus({ paymentStatus: "awaiting_payment" }), "awaiting_payment")
+    assert.equal(giftOrderStatus({ paymentStatus: "payment_failed", fulfilmentStatus: null }), "payment_failed")
+    assert.equal(giftOrderStatus({ paymentStatus: "paid", fulfilmentStatus: "preparing" }), "preparing")
+    assert.equal(giftOrderStatus({ paymentStatus: "refunded", fulfilmentStatus: "cancelled" }), "cancelled")
   })
 })
 
 describe("reasons", () => {
   it("requires a reason when a shop rejects or support cancels", () => {
-    assert.throws(() => assertTransition(giftMachine, "placed", "rejected", "vendor"), /reason/)
-    assert.throws(() => assertTransition(giftMachine, "placed", "rejected", "vendor", "  x "), /reason/)
-    assertTransition(giftMachine, "placed", "rejected", "vendor", "Out of stock")
-    assert.throws(() => assertTransition(giftMachine, "accepted", "cancelled", "admin"), /reason/)
-    assertTransition(giftMachine, "accepted", "cancelled", "admin", "Shop suspended")
+    assert.throws(() => assertTransition(giftFulfilmentMachine, "pending_acceptance", "rejected", "vendor"), /reason/)
+    assert.throws(() => assertTransition(giftFulfilmentMachine, "pending_acceptance", "rejected", "vendor", "  x "), /reason/)
+    assertTransition(giftFulfilmentMachine, "pending_acceptance", "rejected", "vendor", "Out of stock")
+    assert.throws(() => assertTransition(giftFulfilmentMachine, "accepted", "cancelled", "admin"), /reason/)
+    assertTransition(giftFulfilmentMachine, "accepted", "cancelled", "admin", "Shop suspended")
+    assert.throws(() => assertTransition(giftFulfilmentMachine, "ready", "exception", "vendor"), /reason/)
     assert.throws(() => assertTransition(bookingMachine, "requested", "declined", "vendor"), /reason/)
     assert.throws(() => assertTransition(billMachine, "paid", "refunded", "admin"), /reason/)
   })
 
   it("doesn't ask customers why they cancel before the shop accepts", () => {
-    assertTransition(giftMachine, "placed", "cancelled", "customer")
+    assertTransition(giftFulfilmentMachine, "pending_acceptance", "cancelled", "customer")
     assertTransition(bookingMachine, "requested", "cancelled", "customer")
   })
 
   it("tells the UI which actions need a reason", () => {
-    const reject = availableActions(giftMachine, "placed", "vendor").find((a) => a.to === "rejected")
+    const reject = availableActions(giftFulfilmentMachine, "pending_acceptance", "vendor").find((a) => a.to === "rejected")
     assert.equal(reject?.requiresReason, true)
-    const cancel = availableActions(giftMachine, "placed", "customer").find((a) => a.to === "cancelled")
+    const cancel = availableActions(giftFulfilmentMachine, "pending_acceptance", "customer").find((a) => a.to === "cancelled")
     assert.equal(cancel?.requiresReason, undefined)
   })
 })

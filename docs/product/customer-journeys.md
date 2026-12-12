@@ -71,20 +71,17 @@ sequenceDiagram
 
 ## Target order states (roadmap §4.2) compared with today
 
-| Target | Today's `GiftStatus` |
+| Target | Today (`paymentStatus` / `fulfilmentStatus`, task 16) |
 |---|---|
-| `awaiting_payment` | `awaiting_payment` |
-| `payment_failed` | `payment_failed` |
-| `paid` → `vendor_pending` | `placed` |
-| `accepted`, `preparing` | `accepted` |
-| `out_for_delivery` | `out_for_delivery` |
+| `awaiting_payment` | payment `awaiting_payment` |
+| `payment_failed` | payment `payment_failed` |
+| `paid` → `vendor_pending` | payment `paid`, fulfilment `pending_acceptance` |
+| `accepted`, `preparing` | `accepted`, `preparing`, `ready` |
+| `out_for_delivery` | `dispatched` |
 | `delivered` | `delivered` |
 | `vendor_rejected` | `rejected` |
-| `cancellation_requested` → `cancelled_refund_pending` → `cancelled_refunded` | `cancelled`. The refund outcome lives only in `transactions`. |
-| `exception` (fulfilment) | none |
-
-Splitting payment state from fulfilment state, and adding the refund-pending and exception
-states, happens in roadmap tasks 15–16.
+| `cancellation_requested` → `cancelled_refund_pending` → `cancelled_refunded` | fulfilment `cancelled`; payment stays `paid` until the refund succeeds, then `refunded`. Support sees "Refund not completed" in between. There is no "cancellation requested" step: only support cancels after acceptance. |
+| `exception` (fulfilment) | `exception`, raised by the shop or support with a reason and resolved by support |
 
 ## Engineering tasks this journey creates
 

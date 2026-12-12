@@ -165,7 +165,8 @@ describe("snapshot fields can't be changed after the order is created", () => {
   it("still lets the order move through its statuses", async () => {
     const order = await anOrder()
     const updated = await orders.updateGiftOrder({ id: arben, role: "customer" }, order._id.toString(), "cancelled")
-    assert.equal(updated.status, "cancelled")
+    assert.equal(updated.fulfilmentStatus, "cancelled")
+    assert.equal(updated.paymentStatus, "refunded")
     assert.equal(updated.totalCents, order.totalCents)
   })
 })

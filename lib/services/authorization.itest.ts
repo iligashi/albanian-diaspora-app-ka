@@ -112,7 +112,7 @@ describe("customers can't touch another customer's things", () => {
     const missing = await orders.updateGiftOrder(customer(mallory), new Types.ObjectId().toString(), "cancelled").catch((e: Error) => e.message)
     assert.equal(theirs, "Not found.")
     assert.equal(missing, theirs)
-    assert.equal((await M.GiftOrder.findById(order.id).lean())!.status, "placed")
+    assert.equal((await M.GiftOrder.findById(order.id).lean())!.fulfilmentStatus, "pending_acceptance")
   })
 
   it("can't open the voice note or photos on someone else's order", async () => {
@@ -162,7 +162,7 @@ describe("customers can't touch another customer's things", () => {
 describe("shops can't touch another shop's orders or catalogue", () => {
   it("can't move another shop's order", async () => {
     await assert.rejects(orders.updateGiftOrder(shop(dukagjini), order.id, "accepted"), { message: "Not found." })
-    assert.equal((await M.GiftOrder.findById(order.id).lean())!.status, "placed")
+    assert.equal((await M.GiftOrder.findById(order.id).lean())!.fulfilmentStatus, "pending_acceptance")
   })
 
   it("can't add photos to, or open media on, another shop's order", async () => {
@@ -191,7 +191,7 @@ describe("suspended shops", () => {
     await admin.setVendorStatus(adminId, flora.vendorId, "suspended", "Paperwork expired")
     try {
       assert.ok(await media.openMedia(shop(flora), order.voiceNote), "still sees its own order's media")
-      await assert.rejects(orders.updateGiftOrder(shop(flora), order.id, "out_for_delivery"), /suspended/)
+      await assert.rejects(orders.updateGiftOrder(shop(flora), order.id, "preparing"), /suspended/)
     } finally {
       await admin.setVendorStatus(adminId, flora.vendorId, "approved")
     }

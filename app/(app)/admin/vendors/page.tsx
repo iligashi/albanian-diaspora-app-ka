@@ -5,7 +5,7 @@ import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primiti
 import { Rating } from "@/components/shared/rating"
 import { TransitionButtons, type ActionButton } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { availableActions, bookingMachine, giftMachine } from "@/lib/domain/workflow"
+import { availableActions, bookingMachine, giftFulfilmentMachine, giftOrderStatus } from "@/lib/domain/workflow"
 import type { ActionState } from "@/lib/actions"
 import { Booking, GiftOrder, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
@@ -28,9 +28,9 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
   const [gifts, bookings] =
     view === "suspended"
       ? await Promise.all([
-          GiftOrder.find({ vendor: { $in: vendorIds }, status: { $in: OPEN_GIFT } })
+          GiftOrder.find({ vendor: { $in: vendorIds }, ...OPEN_GIFT })
             .sort({ deliveryDate: 1 })
-            .select("vendor reference status deliveryDate recipient.fullName recipient.city")
+            .select("vendor reference paymentStatus fulfilmentStatus deliveryDate recipient.fullName recipient.city")
             .lean(),
           Booking.find({ vendor: { $in: vendorIds }, status: { $in: OPEN_BOOKING } })
             .sort({ date: 1 })
@@ -43,9 +43,9 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
       key: o._id.toString(),
       vendor: o.vendor.toString(),
       reference: o.reference,
-      status: o.status,
+      status: giftOrderStatus(o),
       detail: `${o.recipient.fullName} · ${o.recipient.city} · ${formatDate(o.deliveryDate)}`,
-      actions: availableActions(giftMachine, o.status, "admin"),
+      actions: o.fulfilmentStatus ? availableActions(giftFulfilmentMachine, o.fulfilmentStatus, "admin") : [],
       run: adminGiftAction.bind(null, o._id.toString()),
       idle: "On its way: confirm delivery with the shop",
     })),

@@ -2,7 +2,7 @@ import "server-only"
 import { Types } from "mongoose"
 import type { z } from "zod"
 import { getBillProvider } from "../domain/catalog"
-import { billMachine, bookingMachine, giftMachine, type Actor, type BookingStatus, type GiftStatus } from "../domain/workflow"
+import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, TransitionError, type Actor, type BookingStatus, type FulfilmentStatus } from "../domain/workflow"
 import { DEFAULT_CURRENCY, format, money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
 import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
@@ -144,9 +144,11 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     ...quoteTotals(price),
     message: input.message,
     deliveryDate: input.deliveryDate,
-    status: giftMachine.initial,
+    paymentStatus: giftPaymentMachine.initial,
     plan: opts.planId,
-    events: [{ status: giftMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
+    events: [
+      { status: giftPaymentMachine.initial, machine: giftPaymentMachine.key, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId },
+    ],
   })
 
   const result = await charge(
@@ -155,14 +157,20 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     opts.source,
     correlationId,
   )
+  // Paying starts fulfilment in the same update, so the shop never sees an unpaid order.
   const { updated } = await transition({
     model: GiftOrder,
-    machine: giftMachine,
+    machine: giftPaymentMachine,
+    field: "paymentStatus",
     doc: order.toObject(),
-    to: result.ok ? "placed" : "payment_failed",
+    to: result.ok ? "paid" : "payment_failed",
     actor: "system",
     note: result.ok ? undefined : result.reason,
     correlationId,
+    ...(result.ok && {
+      set: { fulfilmentStatus: giftFulfilmentMachine.initial },
+      alsoRecord: [{ machine: giftFulfilmentMachine, status: giftFulfilmentMachine.initial }],
+    }),
   })
   if (result.ok) {
     await notify(vendor.user, "New gift order", `${order.reference}: ${product.name} × ${input.quantity} for delivery on ${formatDate(input.deliveryDate)} in ${recipient.city}.`, `/vendor/orders/${order._id}`)
@@ -176,28 +184,57 @@ function withReason(message: string, order: { events: Array<{ note?: string | nu
   return reason ? `${message} Reason: ${reason}` : message
 }
 
-const GIFT_MESSAGES: Partial<Record<GiftStatus, string>> = {
+/** What the family hears at each step. Preparing and ready aren't worth a notification. */
+const GIFT_MESSAGES: Partial<Record<FulfilmentStatus, string>> = {
   accepted: "The shop accepted your order and is preparing it.",
-  out_for_delivery: "Your gift is on its way.",
+  dispatched: "Your gift is on its way.",
   delivered: "Your gift was delivered.",
   rejected: "The shop couldn't fulfil your order. You've been refunded in full.",
   cancelled: "The order was cancelled and refunded in full.",
+  exception: "There's a problem with your delivery. Our support team is on it and will keep you posted.",
 }
 
-/** Moves a gift order. `actor` decides which transitions are allowed; ownership is checked here. */
-export async function updateGiftOrder(user: { id: string; role: Actor }, orderId: string, to: GiftStatus, note?: string) {
+/**
+ * Moves a gift order to its next fulfilment step. `actor` decides which steps are
+ * allowed; ownership is checked here. A step that refunds then runs the refund and,
+ * once the money is back with the customer, marks the payment refunded.
+ */
+export async function updateGiftOrder(user: { id: string; role: Actor }, orderId: string, to: FulfilmentStatus, note?: string) {
   const order = await GiftOrder.findById(orderId).lean<GiftOrderDoc>()
   if (!order) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, order)
+  if (!order.fulfilmentStatus) {
+    throw new TransitionError("not_allowed", "This order hasn't been paid, so there's nothing to update yet.")
+  }
 
   // The machine requires a delivery photo before "delivered" (lib/domain/workflow.ts).
   // Photos are only ever added, so reading them before the status update can't be raced.
   const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0 }
-  const { updated, refunds, correlationId } = await transition({ model: GiftOrder, machine: giftMachine, doc: order, to, actor: user.role, by: user.id, note, facts })
-  if (refunds) await refund("gift", order._id, correlationId)
+  const step = await transition({
+    model: GiftOrder,
+    machine: giftFulfilmentMachine,
+    field: "fulfilmentStatus",
+    where: { paymentStatus: "paid" },
+    doc: order,
+    to,
+    actor: user.role,
+    by: user.id,
+    note,
+    facts,
+  })
+  const { correlationId } = step
+  let updated = step.updated
+  if (step.refunds && (await refund("gift", order._id, correlationId)) === "refunded") {
+    const refunded = await transition({ model: GiftOrder, machine: giftPaymentMachine, field: "paymentStatus", doc: updated, to: "refunded", actor: "system", correlationId })
+    updated = refunded.updated
+  }
+  if (to === "exception") {
+    await notifyAdmins(`Problem with ${order.reference}`, withReason("A delivery needs support.", step.updated), `/admin/orders/${order._id}`)
+  }
 
   const message = GIFT_MESSAGES[to]
-  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, updated), `/gifts/orders/${order._id}`)
+  // The reason is on the fulfilment step's event, which a refund may have followed.
+  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, step.updated), `/gifts/orders/${order._id}`)
   if (user.role === "customer") {
     const vendor = await Vendor.findById(order.vendor).lean()
     if (vendor) await notify(vendor.user, `Order ${order.reference} cancelled`, "The customer cancelled this order before you accepted it.", `/vendor/orders/${order._id}`)

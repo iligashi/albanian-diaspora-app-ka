@@ -21,7 +21,7 @@ export default async function VendorOrdersPage({ searchParams }: { searchParams:
   if (!vendor || vendor.kind !== "gifts") redirect("/vendor")
   const { view: rawView } = await searchParams
   const view: View = rawView === "active" || rawView === "done" ? rawView : "action"
-  const orders = await GiftOrder.find({ vendor: vendor._id, status: { $in: VENDOR_GIFT_QUEUE[view] } })
+  const orders = await GiftOrder.find({ vendor: vendor._id, fulfilmentStatus: { $in: VENDOR_GIFT_QUEUE[view] } })
     .sort(view === "done" ? { updatedAt: -1 } : { deliveryDate: 1 })
     .limit(100)
     .lean()
@@ -63,7 +63,7 @@ export default async function VendorOrdersPage({ searchParams }: { searchParams:
                   <td className="px-5 py-3">{o.recipient.city}</td>
                   <td className="px-5 py-3">{formatDate(o.deliveryDate)}</td>
                   <td className="px-5 py-3">
-                    <StatusBadge status={o.status} />
+                    <StatusBadge status={o.fulfilmentStatus ?? o.paymentStatus} />
                   </td>
                   <td className="tabular px-5 py-3 text-right font-medium">{formatMoney(o.subtotalCents)}</td>
                 </tr>

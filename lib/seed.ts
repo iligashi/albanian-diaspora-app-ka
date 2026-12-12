@@ -181,10 +181,12 @@ export async function seedDemoData() {
     ...quoteTotals(giftPrice),
     message: "Gëzuar ditëlindjen, nënë! Të duam shumë. — Arbeni",
     deliveryDate: addDays(now, 2),
-    status: "placed",
+    paymentStatus: "paid",
+    fulfilmentStatus: "pending_acceptance",
     events: [
-      { status: "awaiting_payment", actor: "customer", at: addDays(now, -1) },
-      { status: "placed", actor: "system", at: addDays(now, -1) },
+      { status: "awaiting_payment", machine: "gift_payment", actor: "customer", at: addDays(now, -1) },
+      { status: "paid", from: "awaiting_payment", machine: "gift_payment", actor: "system", at: addDays(now, -1) },
+      { status: "pending_acceptance", machine: "gift_fulfilment", actor: "system", at: addDays(now, -1) },
     ],
   })
 

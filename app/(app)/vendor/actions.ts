@@ -5,7 +5,7 @@ import { z } from "zod"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
 import { assertFeature } from "@/lib/features"
-import { BOOKING_STATUSES, GIFT_STATUSES } from "@/lib/domain/workflow"
+import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { saveOffering, saveProduct, saveVendorProfile } from "@/lib/services/vendor"
 import { addProof, readUpload } from "@/lib/services/media"
@@ -59,7 +59,7 @@ export async function saveOfferingAction(offeringId: string | undefined, _: Acti
 export async function vendorGiftAction(orderId: string, to: string, reason?: string): Promise<ActionState> {
   return runAction(async () => {
     const user = await requireUser("vendor")
-    await updateGiftOrder({ id: user.id, role: "vendor" }, idSchema.parse(orderId), z.enum(GIFT_STATUSES).parse(to), note.parse(reason))
+    await updateGiftOrder({ id: user.id, role: "vendor" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to), note.parse(reason))
     revalidatePath("/vendor", "layout")
     return { ok: true, message: "Order updated. The customer has been notified." }
   })
