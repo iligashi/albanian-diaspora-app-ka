@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { acceptanceDeadline, confirmationWindowEnds, currentDeadline, kosovoTimeOn, lastDeliveryDayPastCutoff, missedDeadline, paidAt } from "./deadlines"
+import { acceptanceDeadline, confirmationWindowEnds, currentDeadline, kosovoDay, kosovoTimeOn, lastDeliveryDayPastCutoff, missedDeadline, paidAt } from "./deadlines"
 
 // Delivery dates are stored at 12:00 UTC on the chosen day.
 const delivery = (day: string) => new Date(`${day}T12:00:00Z`)
@@ -14,6 +14,20 @@ describe("kosovoTimeOn", () => {
   it("handles the days the clocks change", () => {
     assert.equal(kosovoTimeOn(delivery("2026-03-29"), 10).toISOString(), "2026-03-29T08:00:00.000Z")
     assert.equal(kosovoTimeOn(delivery("2026-10-25"), 10).toISOString(), "2026-10-25T09:00:00.000Z")
+  })
+})
+
+describe("kosovoDay", () => {
+  it("stores any instant as 12:00 UTC on its Kosovo calendar day", () => {
+    assert.equal(kosovoDay(new Date("2026-12-14T12:00:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+    assert.equal(kosovoDay(new Date("2026-12-14T00:00:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+    assert.equal(kosovoDay(new Date("2026-12-14T22:59:00Z")).toISOString(), "2026-12-14T12:00:00.000Z")
+  })
+
+  it("moves to the next day at local midnight, in winter and summer", () => {
+    assert.equal(kosovoDay(new Date("2026-12-31T23:30:00Z")).toISOString(), "2027-01-01T12:00:00.000Z")
+    assert.equal(kosovoDay(new Date("2026-07-14T22:30:00Z")).toISOString(), "2026-07-15T12:00:00.000Z")
+    assert.equal(kosovoDay(new Date("2026-07-14T21:30:00Z")).toISOString(), "2026-07-14T12:00:00.000Z")
   })
 })
 

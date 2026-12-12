@@ -2,13 +2,15 @@ import { timingSafeEqual } from "node:crypto"
 import { connectDB } from "@/lib/db"
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
+import { releaseAbandonedBookingHolds } from "@/lib/services/booking-holds"
 import { escalateMissedDeadlines } from "@/lib/services/escalations"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 
 /**
- * Runs recurring plans and birthday reminders, and alerts support about gift orders
- * that missed a fulfilment deadline. Deadlines fall at any hour, so schedule it at
+ * Runs recurring plans and birthday reminders, alerts support about gift orders
+ * that missed a fulfilment deadline, and releases booking slots held by bookings
+ * whose placement was interrupted (settled from the payment ledger). Deadlines fall at any hour, so schedule it at
  * least hourly in production; a daily run alerts up to a day late. Call it from a scheduler (Vercel
  * Cron, GitHub Actions, crontab) with `Authorization: Bearer $CRON_SECRET`.
  * Running it more often is safe: plans are claimed atomically, and reminders and alerts are sent once.
@@ -23,5 +25,6 @@ export async function GET(request: Request) {
   const plans = isEnabled("plans") ? await runDuePlans() : "disabled"
   const reminders = await sendBirthdayReminders()
   const deadlines = await escalateMissedDeadlines()
-  return Response.json({ plans, reminders, deadlines })
+  const bookingHolds = await releaseAbandonedBookingHolds()
+  return Response.json({ plans, reminders, deadlines, bookingHolds })
 }

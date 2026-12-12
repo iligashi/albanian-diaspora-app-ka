@@ -10,7 +10,7 @@ import {
 } from "./domain/catalog"
 import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { PLAN_INTERVALS } from "./domain/plans"
-import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES } from "./domain/workflow"
+import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
 
 /**
  * Money fields (`…Cents`) are integer minor units, and every record that holds money
@@ -206,6 +206,9 @@ export const Offering = model("Offering", offeringSchema)
  * order that do change.
  */
 const fixed = { immutable: true } as const
+
+/** Name of the index that gives each open booking its own slot; a duplicate-key error naming it means the slot is taken. */
+export const BOOKING_SLOT_INDEX = "one_open_booking_per_slot"
 const orderCurrency = { ...currencyField, ...fixed }
 
 /** A product as it was when ordered. */
@@ -325,6 +328,17 @@ const bookingSchema = new Schema(
     events: [eventSchema],
   },
   { timestamps: true },
+)
+/**
+ * One open booking per provider, day and time slot (roadmap task 18). A database
+ * invariant rather than a check in code, so two requests at once can't both get the
+ * slot. Dates are stored as 12:00 UTC on the Kosovo day (kosovoDay), so the same day
+ * always compares equal. Partial: ended and unpaid bookings don't hold the slot.
+ * Needs MongoDB 6.0+ ($in in a partial filter).
+ */
+bookingSchema.index(
+  { vendor: 1, date: 1, timeSlot: 1 },
+  { name: BOOKING_SLOT_INDEX, unique: true, partialFilterExpression: { status: { $in: [...SLOT_HOLDING_BOOKING] } } },
 )
 export type BookingDoc = InferSchemaType<typeof bookingSchema> & { _id: Types.ObjectId }
 export const Booking = model("Booking", bookingSchema)

@@ -5,7 +5,8 @@ import { getBillProvider } from "../domain/catalog"
 import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, TransitionError, type Actor, type BookingStatus, type FulfilmentStatus } from "../domain/workflow"
 import { DEFAULT_CURRENCY, format, money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
-import { Bill, Booking, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
+import { kosovoDay } from "../domain/deadlines"
+import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
 import {
@@ -261,6 +262,21 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
 
 // ------------------------------------------------------------------ bookings
 
+/** A duplicate key on the slot index means someone else holds the slot. */
+export function isSlotTaken(error: unknown) {
+  const e = error as { code?: number; message?: string; keyPattern?: Record<string, unknown> }
+  return e?.code === 11000 && (e.message?.includes(BOOKING_SLOT_INDEX) || Boolean(e.keyPattern && "timeSlot" in e.keyPattern))
+}
+
+async function holdSlot<T>(create: () => Promise<T>) {
+  try {
+    return await create()
+  } catch (error) {
+    if (isSlotTaken(error)) throw new AppError("That time slot was just taken. Please pick another one.")
+    throw error
+  }
+}
+
 export async function requestBooking(customerId: string, input: Pick<z.infer<typeof bookingSchema>, "offeringId" | "recipientId" | "date" | "timeSlot" | "notes">, opts: OrderOptions = {}) {
   assertCanPay(opts.source)
   const [recipient, offering] = await Promise.all([
@@ -273,18 +289,15 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
   if (!vendor.serviceCities.includes(recipient.city)) {
     throw new AppError(`${vendor.businessName} doesn't work in ${recipient.city}. Choose a provider that does.`)
   }
-  const clash = await Booking.exists({
-    vendor: vendor._id,
-    date: input.date,
-    timeSlot: input.timeSlot,
-    status: { $in: ["requested", "confirmed", "in_progress"] },
-  })
-  if (clash) throw new AppError("That time slot was just taken. Please pick another one.")
+  // The same Kosovo day must always be stored the same way for the slot index to see a clash.
+  const date = kosovoDay(input.date)
 
   const price = quoteBooking({ title: offering.title, price: money(offering.priceCents, currencyOf(offering)) })
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
-  const booking = await Booking.create({
+  // Created before charging, so the slot is held while the payment runs. The unique
+  // index refuses a second open booking for the slot, however close together they come.
+  const booking = await holdSlot(() => Booking.create({
     reference: makeReference("BK"),
     customer: customerId,
     vendor: vendor._id,
@@ -294,7 +307,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     offeringDescription: offering.description || undefined,
     category: offering.category,
     recipient: snapshot(recipient),
-    date: input.date,
+    date,
     timeSlot: input.timeSlot,
     notes: input.notes,
     priceCents: price.subtotal.amount,
@@ -302,7 +315,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     status: bookingMachine.initial,
     plan: opts.planId,
     events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
-  })
+  }))
 
   const result = await charge(
     { kind: "booking", id: booking._id, reference: booking.reference, customer: booking.customer, description: `${offering.title} for ${recipient.fullName}` },
@@ -320,7 +333,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     correlationId,
   })
   if (result.ok) {
-    await notify(vendor.user, "New booking request", `${booking.reference}: ${offering.title} on ${formatDate(input.date)}, ${input.timeSlot}, in ${recipient.city}.`, `/vendor/bookings/${booking._id}`)
+    await notify(vendor.user, "New booking request", `${booking.reference}: ${offering.title} on ${formatDate(date)}, ${input.timeSlot}, in ${recipient.city}.`, `/vendor/bookings/${booking._id}`)
   }
   return updated
 }

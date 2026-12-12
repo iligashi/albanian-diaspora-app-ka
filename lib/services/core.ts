@@ -204,6 +204,12 @@ export async function transition<S extends string, D extends { _id: Types.Object
       { returnDocument: "after" },
     )
     .lean<D>()
+    .catch((error: { code?: number }) => {
+      // A unique index refused the new state, e.g. a booking moving back into a slot
+      // someone else took meanwhile. Nothing was written.
+      if (error?.code === 11000) throw new ConflictError("This can't be done any more: it would clash with another booking. Refresh to see the latest.")
+      throw error
+    })
   if (!updated) throw new TransitionError("stale_state", "This item was just updated by someone else. Refresh and try again.")
   return { updated, refunds: Boolean(rule.refunds), correlationId }
 }
