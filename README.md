@@ -257,6 +257,8 @@ The app is a standard Next.js server and runs anywhere Node.js 20+ does (Vercel,
 4. Schedule a daily `GET /api/cron/daily` with the `Authorization: Bearer <CRON_SECRET>` header.
 5. Point your uptime monitor or load balancer at `GET /api/health`, which returns `200` when the database answers and `503` when it doesn't.
 
+Give the app its own database user with `readWrite` on its database only. The seed does not promote an account that already exists, so create the admin with an email nobody has signed up with. The live pilot's setup and open items are in [production deployment](docs/operations/production-deployment.md).
+
 The built-in rate limiter is in memory, which is fine for one instance. Move it to Redis before running several.
 
 ## Security
