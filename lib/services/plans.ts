@@ -141,14 +141,20 @@ export async function runDuePlans(now = new Date(), limit = 100) {
     if (error) {
       summary.failed++
       const failures = claimed.consecutiveFailures + 1
-      const pause = failures >= MAX_CONSECUTIVE_FAILURES
       await Plan.updateOne({ _id: claimed._id }, { $set: { consecutiveFailures: failures, lastResult: error } })
       // Only pause a plan that's still active: the customer may have cancelled or paused it while it ran.
-      if (pause) await Plan.updateOne({ _id: claimed._id, status: "active" }, { $set: { status: "paused" } })
+      // The message follows what actually happened, so it never contradicts their change.
+      const pauseAttempt = failures >= MAX_CONSECUTIVE_FAILURES ? await Plan.updateOne({ _id: claimed._id, status: "active" }, { $set: { status: "paused" } }) : null
+      const paused = (pauseAttempt?.modifiedCount ?? 0) > 0
+      const stopped = pauseAttempt !== null && !paused
       await notify(
         claimed.customer,
-        pause ? `Plan paused: ${claimed.title}` : `Plan couldn't run: ${claimed.title}`,
-        pause ? `It failed ${failures} times in a row (${error}). Fix it and resume the plan.` : `${error}. We'll try again next time.`,
+        paused ? `Plan paused: ${claimed.title}` : `Plan couldn't run: ${claimed.title}`,
+        paused
+          ? `It failed ${failures} times in a row (${error}). Fix it and resume the plan.`
+          : stopped
+            ? `${error}.`
+            : `${error}. We'll try again next time.`,
         href,
       )
     } else {
