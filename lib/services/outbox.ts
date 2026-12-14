@@ -2,7 +2,7 @@ import "server-only"
 import { retryDelayMs } from "../domain/outbox"
 import { Bill, Booking, GiftOrder, OutboxEvent, User, type BillDoc, type BookingDoc, type GiftOrderDoc, type OutboxEventDoc } from "../models"
 import { ConflictError, notify } from "./core"
-import { settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
+import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
 import { relayAllOutboxes } from "./outbox-relay"
 
 /**
@@ -65,7 +65,25 @@ const settleOrderOnPayment: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment]
+/** The facts that make an order someone's to act on, and the order kind each belongs to. */
+const PAID_ORDER_FACTS = { "bill.paid": "bill", "gift_order.paid": "gift", "booking.requested": "booking" } as const
+
+/**
+ * Tells whoever acts next about a paid order: the shop, or support for a bill. Driven by
+ * the order's own event, written with its status, so the notice can't be lost to a
+ * crash after the status write; keyed by event, so a retry can't send it twice.
+ */
+const announcePaidOrders: Consumer = {
+  name: "orders.announce-paid",
+  types: Object.keys(PAID_ORDER_FACTS),
+  async handle(event) {
+    const kind = PAID_ORDER_FACTS[event.type as keyof typeof PAID_ORDER_FACTS]
+    await announcePaidOrder(kind, event.aggregate!.id, `${event._id}:orders.announce-paid`)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))
@@ -99,6 +117,16 @@ export async function dispatchOutboxEvent(event: OutboxEventDoc, now = new Date(
   }
   await OutboxEvent.updateOne({ _id: event._id, status: "pending" }, { $set: { status: "done", completedAt: now }, $unset: { lastError: 1 } })
   return "done"
+}
+
+/**
+ * Handles one order's pending events now (they're relayed right after the write that
+ * made them). Used after checkout settles an order, so its notices don't wait for the
+ * scheduled job; anything that fails here is left pending and retried there.
+ */
+export async function dispatchEventsOf(aggregateId: string, now = new Date()) {
+  const pending = await OutboxEvent.find({ "aggregate.id": aggregateId, status: "pending", nextAttemptAt: { $lte: now } }).sort({ occurredAt: 1 }).lean<OutboxEventDoc[]>()
+  for (const event of pending) await dispatchOutboxEvent(event, now)
 }
 
 /**

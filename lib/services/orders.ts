@@ -137,21 +137,65 @@ async function unlessMoved<T>(move: Promise<T>): Promise<T | null> {
 const AWAITING = ["awaiting_payment", "payment_failed"]
 
 /**
- * Moves a bill on from its payment's answer and tells whoever acts next. Used by
- * checkout right after the charge, and by the outbox consumer of payment events
- * (lib/services/outbox.ts) when checkout didn't get that far: a crash, or an answer
- * that only came later. Compare-and-set, so the two never both do it: the one that
- * loses gets null and sends nothing.
+ * The notices a paid order owes: support for a bill, the shop for a gift or booking.
+ * Sent by an outbox consumer of the order's own `*.paid` / `booking.requested` event
+ * (lib/services/outbox.ts), which is written in the same update as the status, so a
+ * notice that fails to send is retried. `dedupeKey` makes a retry a no-op.
+ */
+export async function announcePaidOrder(kind: "bill" | "gift" | "booking", id: string, dedupeKey: string) {
+  switch (kind) {
+    case "bill": {
+      const bill = await Bill.findById(id).lean<BillDoc>()
+      if (!bill) return
+      const name = bill.providerName ?? getBillProvider(bill.provider)?.name ?? bill.provider
+      const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
+      await Promise.all(admins.map((a) => notify(a._id, "Bill to settle", `${bill.reference}: ${format(money(bill.amountCents, currencyOf(bill)))} to ${name}.`, "/admin/bills", `${dedupeKey}:${a._id}`)))
+      return
+    }
+    case "gift": {
+      const order = await GiftOrder.findById(id).lean<GiftOrderDoc>()
+      const vendor = order && (await Vendor.findById(order.vendor).select("user").lean())
+      if (!order || !vendor) return
+      const item = order.items[0]
+      await notify(vendor.user, "New gift order", `${order.reference}: ${item.name} × ${item.quantity} for delivery on ${formatDate(order.deliveryDate)} in ${order.recipient.city}.`, `/vendor/orders/${order._id}`, dedupeKey)
+      return
+    }
+    case "booking": {
+      const booking = await Booking.findById(id).lean<BookingDoc>()
+      const vendor = booking && (await Vendor.findById(booking.vendor).select("user").lean())
+      if (!booking || !vendor) return
+      await notify(vendor.user, "New booking request", `${booking.reference}: ${booking.offeringTitle} on ${formatDate(booking.date)}, ${booking.timeSlot}, in ${booking.recipient.city}.`, `/vendor/bookings/${booking._id}`, dedupeKey)
+      return
+    }
+  }
+}
+
+/**
+ * Handles an order's new events right away (best effort), so checkout's notices go
+ * out now rather than at the scheduled job's next run, which still retries any that fail.
+ */
+async function announceNow(id: Types.ObjectId) {
+  try {
+    const { dispatchEventsOf } = await import("./outbox")
+    await dispatchEventsOf(String(id))
+  } catch (error) {
+    console.error(`[orders] couldn't send the notices for ${id} now; the scheduled job will`, error)
+  }
+}
+
+/**
+ * Moves a bill on from its payment's answer. Used by checkout right after the charge,
+ * and by the outbox consumer of payment events (lib/services/outbox.ts) when checkout
+ * didn't get that far: a crash, or an answer that only came later. Compare-and-set, so
+ * the two never both do it: the one that loses gets null. Who to tell is the outbox's
+ * job (announcePaidOrder).
  */
 export async function settleBillPayment(bill: BillDoc, outcome: PaymentOutcome, correlationId?: string) {
   if (!AWAITING.includes(bill.status) || (!outcome.ok && bill.status === "payment_failed")) return null
   const moved = await unlessMoved(
     transition({ model: Bill, machine: billMachine, doc: bill, to: outcome.ok ? "paid" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) {
-    const name = bill.providerName ?? getBillProvider(bill.provider)?.name ?? bill.provider
-    await notifyAdmins("Bill to settle", `${bill.reference}: ${format(money(bill.amountCents, currencyOf(bill)))} to ${name}.`, "/admin/bills")
-  }
+  if (moved && outcome.ok) await announceNow(bill._id)
   return moved?.updated ?? null
 }
 
@@ -174,11 +218,7 @@ export async function settleGiftPayment(order: GiftOrderDoc, outcome: PaymentOut
       }),
     }),
   )
-  if (moved && outcome.ok) {
-    const vendor = await Vendor.findById(order.vendor).select("user").lean()
-    const item = order.items[0]
-    if (vendor) await notify(vendor.user, "New gift order", `${order.reference}: ${item.name} × ${item.quantity} for delivery on ${formatDate(order.deliveryDate)} in ${order.recipient.city}.`, `/vendor/orders/${order._id}`)
-  }
+  if (moved && outcome.ok) await announceNow(order._id)
   return moved?.updated ?? null
 }
 
@@ -191,10 +231,7 @@ export async function settleBookingPayment(booking: BookingDoc, outcome: Payment
   const moved = await unlessMoved(
     transition({ model: Booking, machine: bookingMachine, doc: booking, to: outcome.ok ? "requested" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) {
-    const vendor = await Vendor.findById(booking.vendor).select("user").lean()
-    if (vendor) await notify(vendor.user, "New booking request", `${booking.reference}: ${booking.offeringTitle} on ${formatDate(booking.date)}, ${booking.timeSlot}, in ${booking.recipient.city}.`, `/vendor/bookings/${booking._id}`)
-  }
+  if (moved && outcome.ok) await announceNow(booking._id)
   return moved?.updated ?? null
 }
 

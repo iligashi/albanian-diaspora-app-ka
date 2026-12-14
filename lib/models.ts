@@ -540,10 +540,13 @@ const notificationSchema = new Schema(
     body: { type: String, required: true },
     href: String,
     readAt: Date,
+    /** Set by senders that may retry (outbox consumers): the same key is only ever delivered once. */
+    dedupeKey: String,
   },
   { timestamps: true },
 )
 notificationSchema.index({ user: 1, createdAt: -1 })
+notificationSchema.index({ dedupeKey: 1 }, { unique: true, partialFilterExpression: { dedupeKey: { $type: "string" } } })
 export type NotificationDoc = InferSchemaType<typeof notificationSchema> & { _id: Types.ObjectId }
 export const Notification = model("Notification", notificationSchema)
 

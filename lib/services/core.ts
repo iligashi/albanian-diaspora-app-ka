@@ -46,8 +46,16 @@ export function nextVersion(set: Record<string, unknown>, unset?: Record<string,
 export const CHANGED_ELSEWHERE = (what: string, reopen: string) =>
   `${what} was changed somewhere else (another tab, device or person) since you opened it, so your changes weren't saved. ${reopen} to see the latest version.`
 
-export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string) {
-  await Notification.create({ user: userId, title, body, href })
+/**
+ * Sends an in-app notification. With a `dedupeKey`, sending it again (a retried
+ * outbox consumer) is a no-op, so a retry can't notify anyone twice.
+ */
+export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string, dedupeKey?: string) {
+  try {
+    await Notification.create({ user: userId, title, body, href, dedupeKey })
+  } catch (error) {
+    if (!(dedupeKey && (error as { code?: number }).code === 11000)) throw error
+  }
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; reference: string; description: string; customer: Types.ObjectId }

@@ -196,6 +196,40 @@ describe("moving orders on from their payments", () => {
   })
 })
 
+describe("notices", () => {
+  it("a shop notice that fails after the order is marked paid is retried, and sent once", async () => {
+    const create = M.Notification.create.bind(M.Notification)
+    M.Notification.create = (async () => {
+      throw new Error("notifications unavailable")
+    }) as unknown as typeof M.Notification.create
+    let order
+    try {
+      // Checkout still succeeds: the order is paid, and the notice is owed by its event.
+      order = await orders.placeGiftOrder(arben, gift())
+    } finally {
+      M.Notification.create = create
+    }
+    assert.equal(order.paymentStatus, "paid")
+    assert.equal(await vendorNotices(order.reference), 0)
+    const [paid] = await eventsOf(order._id)
+    assert.equal(paid.status, "pending")
+    assert.match(paid.lastError!, /orders.announce-paid: notifications unavailable/)
+
+    const retryAt = new Date(paid.nextAttemptAt.getTime() + 1000)
+    await Promise.all([outbox.runOutbox(retryAt), outbox.runOutbox(retryAt)])
+    await outbox.runOutbox(new Date(retryAt.getTime() + 3_600_000))
+    assert.equal(await vendorNotices(order.reference), 1)
+    assert.equal((await M.OutboxEvent.findById(paid._id).lean())!.status, "done")
+  })
+
+  it("checkout's notice goes out straight away, not at the next scheduled run", async () => {
+    const order = await orders.placeGiftOrder(arben, gift())
+    assert.equal(await vendorNotices(order.reference), 1)
+    const [paid] = await eventsOf(order._id)
+    assert.equal(paid.status, "done")
+  })
+})
+
 describe("retries", () => {
   it("a consumer that keeps failing backs off, then is marked failed and support is told once", async () => {
     const order = await orderInterruptedAfterCharge()
