@@ -89,7 +89,10 @@ export async function settleWalletAttempts(now = new Date()) {
     createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) },
   }).lean<PaymentAttemptDoc[]>()
   let settled = 0
+  const { flushWalletLedger } = await import("./wallet")
   for (const attempt of stuck) {
+    // A crash between the wallet's commit and its ledger row leaves the entry only on the wallet.
+    if (attempt.wallet) await flushWalletLedger(attempt.wallet)
     const entry =
       (await WalletEntry.findOne({ operation: attempt.idempotencyKey }).select("_id").lean()) ??
       (await WalletEntry.findOne({

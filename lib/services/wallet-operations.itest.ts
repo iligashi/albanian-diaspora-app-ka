@@ -131,6 +131,23 @@ describe("wallet payments", () => {
     assert.equal((await M.GiftOrder.findById(order._id).lean())!.paymentStatus, "paid")
   })
 
+  it("a crash between the wallet's commit and its ledger row still counts as paid, never failed", async () => {
+    const order = await orders.placeGiftOrder(arben, gift(), byWallet)
+    const [attempt] = await attemptsOf(order._id, "charge")
+    // As if the process stopped after the balance moved but before the entry row was written.
+    await M.WalletEntry.deleteOne({ operation: attempt.idempotencyKey })
+    await M.PaymentAttempt.updateOne({ _id: attempt._id }, { $set: { status: "pending" }, $unset: { providerReference: 1, completedAt: 1 } })
+    await M.Transaction.deleteOne({ attempt: attempt._id })
+    const before = await balance()
+
+    await records.settleWalletAttempts(later(16))
+    const settled = (await M.PaymentAttempt.findById(attempt._id).lean())!
+    assert.equal(settled.status, "succeeded")
+    assert.equal(await M.WalletEntry.countDocuments({ operation: attempt.idempotencyKey }), 1, "the row is restored")
+    assert.equal(await balance(), before, "not debited again")
+    assert.equal(await balance(), await ledgerTotal())
+  })
+
   it("a payment whose process stopped before the wallet was debited fails, and nothing is taken", async () => {
     const before = await balance()
     const attempt = await M.PaymentAttempt.create({

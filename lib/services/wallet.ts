@@ -164,6 +164,15 @@ async function writeLastEntry(wallet: CommittedWallet): Promise<boolean> {
 }
 
 /**
+ * Writes the ledger row of the wallet's last committed change, if a crash left it only
+ * on the wallet. Call before treating a missing entry as proof that no money moved.
+ */
+export async function flushWalletLedger(walletId: string | Types.ObjectId) {
+  const wallet = await Wallet.findById(oid(walletId)).lean<CommittedWallet>()
+  if (wallet) await writeLastEntry(wallet)
+}
+
+/**
  * Appends a change to a wallet's ledger and moves its balance. `guard` narrows which
  * wallet qualifies (membership, currency) and is re-checked in the committing write.
  * Spending refuses to go below zero.
