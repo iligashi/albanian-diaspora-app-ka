@@ -116,6 +116,88 @@ export async function deleteRecipient(customerId: string, recipientId: string) {
   if (res.deletedCount === 0) throw new AppError("Family member not found.")
 }
 
+// ------------------------------------------------------------------ settling a payment
+
+/** A payment's answer, as an order needs it. */
+export type PaymentOutcome = { ok: boolean; reason?: string }
+
+const outcomeOf = (result: { ok: true } | { ok: false; reason: string }): PaymentOutcome => (result.ok ? { ok: true } : { ok: false, reason: result.reason })
+
+/** A compare-and-set move that lost: the order was moved meanwhile. Null tells the caller to read what it is now. */
+async function unlessMoved<T>(move: Promise<T>): Promise<T | null> {
+  try {
+    return await move
+  } catch (error) {
+    if (error instanceof TransitionError && error.code === "stale_state") return null
+    throw error
+  }
+}
+
+/** Statuses an order waits in for its payment's answer. A late success also lifts one that was given up as failed. */
+const AWAITING = ["awaiting_payment", "payment_failed"]
+
+/**
+ * Moves a bill on from its payment's answer and tells whoever acts next. Used by
+ * checkout right after the charge, and by the outbox consumer of payment events
+ * (lib/services/outbox.ts) when checkout didn't get that far: a crash, or an answer
+ * that only came later. Compare-and-set, so the two never both do it: the one that
+ * loses gets null and sends nothing.
+ */
+export async function settleBillPayment(bill: BillDoc, outcome: PaymentOutcome, correlationId?: string) {
+  if (!AWAITING.includes(bill.status) || (!outcome.ok && bill.status === "payment_failed")) return null
+  const moved = await unlessMoved(
+    transition({ model: Bill, machine: billMachine, doc: bill, to: outcome.ok ? "paid" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
+  )
+  if (moved && outcome.ok) {
+    const name = bill.providerName ?? getBillProvider(bill.provider)?.name ?? bill.provider
+    await notifyAdmins("Bill to settle", `${bill.reference}: ${format(money(bill.amountCents, currencyOf(bill)))} to ${name}.`, "/admin/bills")
+  }
+  return moved?.updated ?? null
+}
+
+/** The same for a gift order. Paying starts fulfilment in the same update, so the shop never sees an unpaid order. */
+export async function settleGiftPayment(order: GiftOrderDoc, outcome: PaymentOutcome, correlationId?: string) {
+  if (!AWAITING.includes(order.paymentStatus) || (!outcome.ok && order.paymentStatus === "payment_failed")) return null
+  const moved = await unlessMoved(
+    transition({
+      model: GiftOrder,
+      machine: giftPaymentMachine,
+      field: "paymentStatus",
+      doc: order,
+      to: outcome.ok ? "paid" : "payment_failed",
+      actor: "system",
+      note: outcome.ok ? undefined : outcome.reason,
+      correlationId,
+      ...(outcome.ok && {
+        set: { fulfilmentStatus: giftFulfilmentMachine.initial },
+        alsoRecord: [{ machine: giftFulfilmentMachine, status: giftFulfilmentMachine.initial }],
+      }),
+    }),
+  )
+  if (moved && outcome.ok) {
+    const vendor = await Vendor.findById(order.vendor).select("user").lean()
+    const item = order.items[0]
+    if (vendor) await notify(vendor.user, "New gift order", `${order.reference}: ${item.name} × ${item.quantity} for delivery on ${formatDate(order.deliveryDate)} in ${order.recipient.city}.`, `/vendor/orders/${order._id}`)
+  }
+  return moved?.updated ?? null
+}
+
+/**
+ * The same for a booking. A late success for a booking that was given up can fail if
+ * its slot was taken meanwhile: that ConflictError is the caller's to handle.
+ */
+export async function settleBookingPayment(booking: BookingDoc, outcome: PaymentOutcome, correlationId?: string) {
+  if (!AWAITING.includes(booking.status) || (!outcome.ok && booking.status === "payment_failed")) return null
+  const moved = await unlessMoved(
+    transition({ model: Booking, machine: bookingMachine, doc: booking, to: outcome.ok ? "requested" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
+  )
+  if (moved && outcome.ok) {
+    const vendor = await Vendor.findById(booking.vendor).select("user").lean()
+    if (vendor) await notify(vendor.user, "New booking request", `${booking.reference}: ${booking.offeringTitle} on ${formatDate(booking.date)}, ${booking.timeSlot}, in ${booking.recipient.city}.`, `/vendor/bookings/${booking._id}`)
+  }
+  return moved?.updated ?? null
+}
+
 // ------------------------------------------------------------------ bills
 
 export async function payBill(customerId: string, input: Pick<z.infer<typeof billSchema>, "recipientId" | "provider" | "accountNumber" | "period" | "amount">, opts: OrderOptions = {}) {
@@ -158,19 +240,9 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
     opts.source,
     correlationId,
   )
-  const { updated } = await transition({
-    model: Bill,
-    machine: billMachine,
-    doc: bill.toObject(),
-    to: result.ok ? "paid" : "payment_failed",
-    actor: "system",
-    note: result.ok ? undefined : result.reason,
-    correlationId,
-  })
-  if (result.ok) {
-    await notifyAdmins("Bill to settle", `${bill.reference}: ${format(amount)} to ${provider.name}.`, "/admin/bills")
-  }
-  return updated
+  const settled = await settleBillPayment(bill.toObject() as BillDoc, outcomeOf(result), correlationId)
+  // Null when the payment's outbox consumer settled it first; it also sent the notices.
+  return settled ?? (await Bill.findById(bill._id).lean<BillDoc>())!
 }
 
 // ------------------------------------------------------------------ gifts
@@ -235,25 +307,9 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
     opts.source,
     correlationId,
   )
-  // Paying starts fulfilment in the same update, so the shop never sees an unpaid order.
-  const { updated } = await transition({
-    model: GiftOrder,
-    machine: giftPaymentMachine,
-    field: "paymentStatus",
-    doc: order.toObject(),
-    to: result.ok ? "paid" : "payment_failed",
-    actor: "system",
-    note: result.ok ? undefined : result.reason,
-    correlationId,
-    ...(result.ok && {
-      set: { fulfilmentStatus: giftFulfilmentMachine.initial },
-      alsoRecord: [{ machine: giftFulfilmentMachine, status: giftFulfilmentMachine.initial }],
-    }),
-  })
-  if (result.ok) {
-    await notify(vendor.user, "New gift order", `${order.reference}: ${product.name} × ${input.quantity} for delivery on ${formatDate(input.deliveryDate)} in ${recipient.city}.`, `/vendor/orders/${order._id}`)
-  }
-  return updated
+  const settled = await settleGiftPayment(order.toObject() as GiftOrderDoc, outcomeOf(result), correlationId)
+  // Null when the payment's outbox consumer settled it first; it also sent the notices.
+  return settled ?? (await GiftOrder.findById(order._id).lean<GiftOrderDoc>())!
 }
 
 /** Appends the reason recorded on the latest event, so the customer hears why, not just what. */
@@ -409,19 +465,9 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
     opts.source,
     correlationId,
   )
-  const { updated } = await transition({
-    model: Booking,
-    machine: bookingMachine,
-    doc: booking.toObject(),
-    to: result.ok ? "requested" : "payment_failed",
-    actor: "system",
-    note: result.ok ? undefined : result.reason,
-    correlationId,
-  })
-  if (result.ok) {
-    await notify(vendor.user, "New booking request", `${booking.reference}: ${offering.title} on ${formatDate(date)}, ${input.timeSlot}, in ${recipient.city}.`, `/vendor/bookings/${booking._id}`)
-  }
-  return updated
+  const settled = await settleBookingPayment(booking.toObject() as BookingDoc, outcomeOf(result), correlationId)
+  // Null when the payment's outbox consumer settled it first; it also sent the notices.
+  return settled ?? (await Booking.findById(booking._id).lean<BookingDoc>())!
 }
 
 const BOOKING_MESSAGES: Partial<Record<BookingStatus, string>> = {

@@ -213,6 +213,11 @@ export const BOOKING_SLOT_INDEX = "one_open_booking_per_slot"
 /** Name of the index that lets one checkout place one order; a duplicate-key error naming it means the checkout was already placed. */
 export const CHECKOUT_KEY_INDEX = "one_order_per_checkout"
 
+/** Finds documents with events still to relay; sparse, so documents without any aren't indexed. */
+function withOutbox(schema: Schema) {
+  schema.index({ "outbox.id": 1 }, { sparse: true })
+}
+
 /** Each customer's checkout key places at most one order of each kind. Partial: older orders and plan orders have no key. */
 function oneOrderPerCheckout(schema: Schema) {
   schema.index({ customer: 1, idempotencyKey: 1 }, { name: CHECKOUT_KEY_INDEX, unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } })
@@ -255,11 +260,18 @@ const billSchema = new Schema(
     idempotencyKey: { type: String, ...fixed },
     /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different order. */
     requestHash: { type: String, ...fixed },
+    /**
+     * Transactional outbox (task 23): events written in the same update as the change
+     * they describe, so neither can happen without the other. Relayed to `outboxevents`
+     * (lib/services/outbox.ts) and then removed. Not read with the order.
+     */
+    outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
     events: [eventSchema],
   },
   { timestamps: true },
 )
 oneOrderPerCheckout(billSchema)
+withOutbox(billSchema)
 export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Types.ObjectId }
 export const Bill = model("Bill", billSchema)
 
@@ -305,11 +317,18 @@ const giftOrderSchema = new Schema(
     idempotencyKey: { type: String, ...fixed },
     /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different order. */
     requestHash: { type: String, ...fixed },
+    /**
+     * Transactional outbox (task 23): events written in the same update as the change
+     * they describe, so neither can happen without the other. Relayed to `outboxevents`
+     * (lib/services/outbox.ts) and then removed. Not read with the order.
+     */
+    outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
     events: [eventSchema],
   },
   { timestamps: true },
 )
 oneOrderPerCheckout(giftOrderSchema)
+withOutbox(giftOrderSchema)
 export type GiftOrderDoc = InferSchemaType<typeof giftOrderSchema> & { _id: Types.ObjectId }
 export const GiftOrder = model("GiftOrder", giftOrderSchema)
 
@@ -347,6 +366,12 @@ const bookingSchema = new Schema(
       comment: { type: String, trim: true, maxlength: 1000 },
       createdAt: Date,
     },
+    /**
+     * Transactional outbox (task 23): events written in the same update as the change
+     * they describe, so neither can happen without the other. Relayed to `outboxevents`
+     * (lib/services/outbox.ts) and then removed. Not read with the order.
+     */
+    outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
     events: [eventSchema],
   },
   { timestamps: true },
@@ -363,6 +388,7 @@ bookingSchema.index(
   { name: BOOKING_SLOT_INDEX, unique: true, partialFilterExpression: { status: { $in: [...SLOT_HOLDING_BOOKING] } } },
 )
 oneOrderPerCheckout(bookingSchema)
+withOutbox(bookingSchema)
 export type BookingDoc = InferSchemaType<typeof bookingSchema> & { _id: Types.ObjectId }
 export const Booking = model("Booking", bookingSchema)
 
@@ -442,6 +468,12 @@ const paymentAttemptSchema = new Schema(
     flaggedUnknownAt: Date,
     /** When support was told how a once-unknown attempt ended. Unset until sent, so a failed alert is retried. */
     resolvedAlertAt: Date,
+    /**
+     * Transactional outbox (task 23): events written in the same update as the change
+     * they describe, so neither can happen without the other. Relayed to `outboxevents`
+     * (lib/services/outbox.ts) and then removed. Not read with the order.
+     */
+    outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
   },
   { timestamps: true },
 )
@@ -449,6 +481,7 @@ paymentAttemptSchema.index({ subjectKind: 1, subjectId: 1, createdAt: 1 })
 paymentAttemptSchema.index({ status: 1, createdAt: 1 })
 paymentAttemptSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
 export type PaymentAttemptDoc = InferSchemaType<typeof paymentAttemptSchema> & { _id: Types.ObjectId }
+withOutbox(paymentAttemptSchema)
 export const PaymentAttempt = model("PaymentAttempt", paymentAttemptSchema)
 
 /**
@@ -513,6 +546,43 @@ const notificationSchema = new Schema(
 notificationSchema.index({ user: 1, createdAt: -1 })
 export type NotificationDoc = InferSchemaType<typeof notificationSchema> & { _id: Types.ObjectId }
 export const Notification = model("Notification", notificationSchema)
+
+export const OUTBOX_EVENT_STATUSES = ["pending", "done", "failed"] as const
+
+/**
+ * Events relayed from the outboxes on orders and payment attempts (task 23), the
+ * envelope of roadmap §6.2. Each consumer that handled one is recorded on it, so a
+ * retry only runs the ones still owed: consumers deduplicate here, and must also be
+ * safe to run twice. Kept 90 days after they're done.
+ */
+const outboxEventSchema = new Schema(
+  {
+    _id: { type: String, required: true },
+    type: { type: String, required: true },
+    version: { type: Number, required: true },
+    occurredAt: { type: Date, required: true },
+    producer: { type: String, required: true },
+    aggregate: { type: { type: String, required: true }, id: { type: String, required: true } },
+    correlationId: { type: String, required: true },
+    causationId: String,
+    data: { type: Schema.Types.Mixed, default: {} },
+    status: { type: String, enum: OUTBOX_EVENT_STATUSES, required: true, default: "pending" },
+    /** Consumers that have handled it. */
+    consumed: { type: [String], default: [] },
+    attempts: { type: Number, required: true, default: 0, min: 0 },
+    /** Not handled before this time: retries back off, and a consumer may ask to wait. */
+    nextAttemptAt: { type: Date, required: true, default: () => new Date() },
+    lastError: String,
+    completedAt: Date,
+    alertedAt: Date,
+  },
+  { timestamps: true, _id: false },
+)
+outboxEventSchema.index({ status: 1, nextAttemptAt: 1 })
+outboxEventSchema.index({ "aggregate.type": 1, "aggregate.id": 1, occurredAt: 1 })
+outboxEventSchema.index({ completedAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60, partialFilterExpression: { status: "done" } })
+export type OutboxEventDoc = InferSchemaType<typeof outboxEventSchema> & { _id: string }
+export const OutboxEvent = model("OutboxEvent", outboxEventSchema)
 
 // ---------------------------------------------------------------- wallets (shared family budget)
 
