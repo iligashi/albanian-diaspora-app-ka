@@ -1,11 +1,12 @@
 import "server-only"
 import { addDays, startOfDay } from "date-fns"
-import { Types } from "mongoose"
+import { Types, type Model } from "mongoose"
 import { DEFAULT_CURRENCY } from "../domain/money"
 import { MAX_CONSECUTIVE_FAILURES, nextOccurrenceAfter, runAtFor, type PlanInterval, type PlanKind } from "../domain/plans"
-import { Plan, type PlanDoc } from "../models"
+import { Bill, Booking, GiftOrder, Plan, PlanRun, type PlanDoc, type PlanRunDoc } from "../models"
 import { formatDate } from "../utils"
 import { AppError, ConflictError, notify, parsePaymentSource } from "./core"
+import { payBill, placeGiftOrder, requestBooking } from "./orders"
 
 /** Which plan statuses a customer may move a plan from, by target. Cancelled is final. */
 const PLAN_MOVES: Record<"active" | "paused" | "cancelled", readonly string[]> = {
@@ -13,7 +14,6 @@ const PLAN_MOVES: Record<"active" | "paused" | "cancelled", readonly string[]> =
   paused: ["active"],
   cancelled: ["active", "paused"],
 }
-import { payBill, placeGiftOrder, requestBooking } from "./orders"
 
 /**
  * Recurring plans: "pay Mom's electricity every month", "a cleaner every two
@@ -81,7 +81,7 @@ export async function setPlanStatus(customerId: string, planId: string, status: 
     // Resuming skips any occurrences that passed while paused.
     let occurrence = plan.nextOccurrence
     while (runAtFor(plan.kind, occurrence) < new Date()) occurrence = nextOccurrenceAfter(occurrence, plan.interval)
-    Object.assign(set, { nextOccurrence: occurrence, nextRunAt: runAtFor(plan.kind, occurrence), consecutiveFailures: 0 })
+    Object.assign(set, { nextOccurrence: occurrence, nextRunAt: runAtFor(plan.kind, occurrence), consecutiveFailures: 0, resumedAt: new Date() })
   }
   // Compare-and-set on the status we read: a cancel in another tab, or the runner
   // pausing the plan after repeated failures, must not be undone by a stale click.
@@ -89,9 +89,26 @@ export async function setPlanStatus(customerId: string, planId: string, status: 
   if (res.matchedCount === 0) throw new ConflictError("This plan was just changed, in another tab or by an automatic run. Refresh to see its current state.")
 }
 
-async function execute(plan: PlanDoc, occurrence: Date) {
+/**
+ * How long a runner holds an occurrence while it places its order. Placing takes
+ * seconds; a run still unfinished after this stopped part way, and the next runner
+ * takes it over.
+ */
+export const PLAN_RUN_LEASE_MS = 10 * 60_000
+
+/** The idempotency key of the order a run places: placing it again finds that order instead of making a second. */
+const orderKeyOf = (run: { _id: Types.ObjectId }) => `plan_run_${run._id}`
+
+type RunOutcome = { outcome: "placed" | "failed" | "skipped"; order?: Types.ObjectId; reference?: string; error?: string }
+type PlacedOrder = { _id: Types.ObjectId; reference: string; status?: string; paymentStatus?: string; events: Array<{ note?: string | null }> }
+type RunSummary = { ran: number; succeeded: number; failed: number; skipped: number; resumed: number }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ORDER_MODELS: Record<PlanKind, Model<any>> = { bill: Bill, gift: GiftOrder, booking: Booking }
+
+async function execute(plan: PlanDoc, occurrence: Date, idempotencyKey: string) {
   const customerId = plan.customer.toString()
-  const opts = { source: parsePaymentSource(plan.payWith), planId: plan._id }
+  const opts = { source: parsePaymentSource(plan.payWith), planId: plan._id, idempotencyKey }
   const recipientId = plan.recipientId.toString()
   // Gifts and bookings need at least a day's notice; if the runner was down, move to tomorrow.
   const earliest = startOfDay(addDays(new Date(), 1))
@@ -125,60 +142,164 @@ async function execute(plan: PlanDoc, occurrence: Date) {
   }
 }
 
+/** The order a run placed, if an earlier attempt got that far. */
+function orderPlacedBy(plan: PlanDoc, run: PlanRunDoc) {
+  return ORDER_MODELS[plan.kind].findOne({ customer: plan.customer, idempotencyKey: orderKeyOf(run) }).lean<PlacedOrder>()
+}
+
+function outcomeOf(order: PlacedOrder): RunOutcome {
+  if ((order.paymentStatus ?? order.status) === "payment_failed") {
+    return { outcome: "failed", order: order._id, reference: order.reference, error: order.events.at(-1)?.note ?? "Payment failed" }
+  }
+  // Placed: its payment settles like any order's (lib/services/payment-records.ts, the outbox).
+  return { outcome: "placed", order: order._id, reference: order.reference }
+}
+
+/** Places a run's order, or finds the one an earlier attempt placed. */
+async function placeOccurrence(plan: PlanDoc, run: PlanRunDoc): Promise<RunOutcome> {
+  const placed = await orderPlacedBy(plan, run)
+  if (placed) return outcomeOf(placed)
+  // Not placed yet, and the customer paused or cancelled the plan since: their latest word wins.
+  if (plan.status !== "active") return { outcome: "skipped", error: `The plan was ${plan.status} before this order was placed.` }
+  try {
+    return outcomeOf(await execute(plan, run.occurrence, orderKeyOf(run)))
+  } catch (e) {
+    // An error after the order was written (a lost reply, another runner) still placed it.
+    const placedAnyway = await orderPlacedBy(plan, run)
+    if (placedAnyway) return outcomeOf(placedAnyway)
+    if (!(e instanceof AppError)) console.error("[plans] run failed", plan._id.toString(), e)
+    return { outcome: "failed", error: e instanceof AppError ? e.message : "Unexpected error" }
+  }
+}
+
+/** Failed runs in a row, newest occurrence first, since the customer last resumed the plan. */
+async function failuresInARow(plan: PlanDoc) {
+  const recent = await PlanRun.find({ plan: plan._id, outcome: { $in: ["placed", "failed"] }, ...(plan.resumedAt && { recordedAt: { $gt: plan.resumedAt } }) })
+    .sort({ occurrence: -1 })
+    .limit(MAX_CONSECUTIVE_FAILURES)
+    .select("outcome")
+    .lean()
+  const lastPlaced = recent.findIndex((r) => r.outcome === "placed")
+  return lastPlaced === -1 ? recent.length : lastPlaced
+}
+
 /**
- * Places every order that is due. Each plan is claimed with an atomic update
- * that also moves it to its next occurrence, so overlapping runs (two cron
- * invocations, an admin clicking twice) never place the same order twice.
+ * Updates the plan from a run's outcome and tells the customer. Safe to repeat: the
+ * failure count is worked out from the plan's runs, a pause records the run that
+ * caused it, and the notice is keyed by run.
+ */
+async function settle(plan: PlanDoc, run: PlanRunDoc) {
+  if (run.outcome === "skipped") return // the customer stopped the plan: nothing to count or tell
+  const failures = await failuresInARow(plan)
+  const href = "/plans"
+  const notice = `plan_run_${run._id}`
+  if (run.outcome === "placed") {
+    await Plan.updateOne({ _id: plan._id }, { $set: { consecutiveFailures: failures, lastResult: `Placed ${run.reference}` } })
+    await notify(plan.customer, `Done automatically: ${plan.title}`, `Your recurring plan placed ${run.reference}.`, href, notice)
+    return
+  }
+  await Plan.updateOne({ _id: plan._id }, { $set: { consecutiveFailures: failures, lastResult: run.error } })
+  // Only pause a plan that's still active: the customer may have cancelled or paused it while it ran.
+  if (failures >= MAX_CONSECUTIVE_FAILURES) await Plan.updateOne({ _id: plan._id, status: "active" }, { $set: { status: "paused", pausedByRun: run._id } })
+  const current = (await Plan.findById(plan._id).select("status pausedByRun").lean())!
+  const pausedByThis = current.status === "paused" && String(current.pausedByRun) === String(run._id)
+  // The message follows what actually happened, so it never contradicts the customer's own change.
+  await notify(
+    plan.customer,
+    pausedByThis ? `Plan paused: ${plan.title}` : `Plan couldn't run: ${plan.title}`,
+    pausedByThis
+      ? `It failed ${failures} times in a row (${run.error}). Fix it and resume the plan.`
+      : current.status === "active"
+        ? `${run.error}. We'll try again next time.`
+        : `${run.error}.`,
+    href,
+    notice,
+  )
+}
+
+/**
+ * Takes a run's lease and carries it as far as it goes: its order placed (or found),
+ * the outcome recorded, the plan updated and the customer told. Every step can be
+ * repeated, so a run that stopped part way is finished by a later one. Returns false
+ * when another runner holds it.
+ */
+async function carryOut(run: PlanRunDoc, now: Date, summary: RunSummary) {
+  const held = await PlanRun.findOneAndUpdate(
+    { _id: run._id, status: { $in: ["claimed", "recorded"] }, leaseUntil: { $lte: now } },
+    { $set: { leaseUntil: new Date(now.getTime() + PLAN_RUN_LEASE_MS) }, $inc: { attempts: 1 } },
+    { new: true },
+  ).lean<PlanRunDoc>()
+  if (!held) return false
+  const plan = await Plan.findById(held.plan).lean<PlanDoc>()
+  if (!plan) {
+    await PlanRun.updateOne({ _id: held._id }, { $set: { status: "done", outcome: "skipped", error: "Plan not found", completedAt: new Date() } })
+    return false
+  }
+
+  let recorded: PlanRunDoc | null = held
+  if (held.status === "claimed") {
+    const outcome = await placeOccurrence(plan, held)
+    // Recorded only by the runner holding the latest lease (`attempts`): one whose lease ran out can't overwrite it.
+    recorded = await PlanRun.findOneAndUpdate({ _id: held._id, status: "claimed", attempts: held.attempts }, { $set: { status: "recorded", recordedAt: new Date(), ...outcome } }, { new: true }).lean<PlanRunDoc>()
+    if (!recorded) return false
+  }
+  await settle(plan, recorded)
+  await PlanRun.updateOne({ _id: held._id, status: "recorded" }, { $set: { status: "done", completedAt: new Date() } })
+
+  summary.ran++
+  summary[recorded.outcome === "placed" ? "succeeded" : recorded.outcome === "failed" ? "failed" : "skipped"]++
+  return true
+}
+
+/** carryOut, with an error left for the next run to finish (the lease runs out), so one run can't stop the rest. */
+async function carryOutOrLeave(run: PlanRunDoc, now: Date, summary: RunSummary) {
+  try {
+    return await carryOut(run, now, summary)
+  } catch (error) {
+    console.error(`[plans] run ${run._id} stopped part way; a later run finishes it`, error)
+    return false
+  }
+}
+
+/** The run for a plan's next occurrence: recorded now, or already by another runner (or one that stopped part way). */
+async function recordOccurrence(plan: PlanDoc, now: Date) {
+  const occurrence = { plan: plan._id, occurrence: plan.nextOccurrence }
+  try {
+    return (await PlanRun.create({ ...occurrence, customer: plan.customer, leaseUntil: now })).toObject() as PlanRunDoc
+  } catch (error) {
+    if ((error as { code?: number }).code !== 11000) throw error
+    return (await PlanRun.findOne(occurrence).lean<PlanRunDoc>())!
+  }
+}
+
+/**
+ * Places every order that is due (review finding DC-003). For each due plan:
+ *
+ * 1. its occurrence is recorded as a `PlanRun` (unique per plan and occurrence);
+ * 2. the plan moves on to its next date (compare-and-set, once);
+ * 3. the run is carried out under a lease: order placed with the run's key, outcome
+ *    recorded, plan updated, customer told.
+ *
+ * Whatever stops a run part way, its occurrence is already recorded: runs left
+ * unfinished are carried out first on the next invocation, once their lease is free,
+ * and never place a second order. Overlapping invocations (two cron calls, an admin
+ * clicking twice) share the work through the leases.
  */
 export async function runDuePlans(now = new Date(), limit = 100) {
-  const summary = { ran: 0, succeeded: 0, failed: 0 }
+  const summary: RunSummary = { ran: 0, succeeded: 0, failed: 0, skipped: 0, resumed: 0 }
+  const unfinished = await PlanRun.find({ status: { $in: ["claimed", "recorded"] }, leaseUntil: { $lte: now } }).sort({ occurrence: 1 }).limit(limit).lean<PlanRunDoc[]>()
+  for (const run of unfinished) if (await carryOutOrLeave(run, now, summary)) summary.resumed++
+
   for (let i = 0; i < limit; i++) {
     const due = await Plan.findOne({ status: "active", nextRunAt: { $lte: now } }).sort({ nextRunAt: 1 }).lean<PlanDoc>()
     if (!due) break
+    const run = await recordOccurrence(due, now)
     const following = nextOccurrenceAfter(due.nextOccurrence, due.interval)
-    const claimed = await Plan.findOneAndUpdate(
+    await Plan.updateOne(
       { _id: due._id, status: "active", nextRunAt: due.nextRunAt },
       { $set: { nextOccurrence: following, nextRunAt: runAtFor(due.kind, following), lastRunAt: now }, $inc: { runs: 1 } },
-    ).lean<PlanDoc>()
-    if (!claimed) continue // another runner took it
-
-    summary.ran++
-    let error: string | undefined
-    let reference: string | undefined
-    try {
-      const order = await execute(claimed, claimed.nextOccurrence)
-      if (("paymentStatus" in order ? order.paymentStatus : order.status) === "payment_failed") error = order.events.at(-1)?.note ?? "Payment failed"
-      reference = order.reference
-    } catch (e) {
-      error = e instanceof AppError ? e.message : "Unexpected error"
-      if (!(e instanceof AppError)) console.error("[plans] run failed", claimed._id.toString(), e)
-    }
-
-    const href = "/plans"
-    if (error) {
-      summary.failed++
-      const failures = claimed.consecutiveFailures + 1
-      await Plan.updateOne({ _id: claimed._id }, { $set: { consecutiveFailures: failures, lastResult: error } })
-      // Only pause a plan that's still active: the customer may have cancelled or paused it while it ran.
-      // The message follows what actually happened, so it never contradicts their change.
-      const pauseAttempt = failures >= MAX_CONSECUTIVE_FAILURES ? await Plan.updateOne({ _id: claimed._id, status: "active" }, { $set: { status: "paused" } }) : null
-      const paused = (pauseAttempt?.modifiedCount ?? 0) > 0
-      const stopped = pauseAttempt !== null && !paused
-      await notify(
-        claimed.customer,
-        paused ? `Plan paused: ${claimed.title}` : `Plan couldn't run: ${claimed.title}`,
-        paused
-          ? `It failed ${failures} times in a row (${error}). Fix it and resume the plan.`
-          : stopped
-            ? `${error}.`
-            : `${error}. We'll try again next time.`,
-        href,
-      )
-    } else {
-      summary.succeeded++
-      await Plan.updateOne({ _id: claimed._id }, { $set: { consecutiveFailures: 0, lastResult: `Placed ${reference}` } })
-      await notify(claimed.customer, `Done automatically: ${claimed.title}`, `Your recurring plan placed ${reference}.`, href)
-    }
+    )
+    await carryOutOrLeave(run, now, summary)
   }
   return summary
 }

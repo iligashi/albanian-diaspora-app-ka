@@ -771,6 +771,10 @@ const planSchema = new Schema(
     consecutiveFailures: { type: Number, default: 0 },
     lastRunAt: Date,
     lastResult: String,
+    /** When the customer last resumed the plan: failures before it don't count toward pausing it again. */
+    resumedAt: Date,
+    /** The run whose failures paused the plan, so finishing that run again tells the customer the same thing. */
+    pausedByRun: { type: Schema.Types.ObjectId, ref: "PlanRun" },
     /** Idempotency key of the checkout that set the plan up, so retrying that checkout can't make a second plan. */
     checkoutKey: String,
   },
@@ -780,3 +784,46 @@ planSchema.index({ status: 1, nextRunAt: 1 })
 planSchema.index({ customer: 1, checkoutKey: 1 }, { name: "one_plan_per_checkout", unique: true, partialFilterExpression: { checkoutKey: { $type: "string" } } })
 export type PlanDoc = InferSchemaType<typeof planSchema> & { _id: Types.ObjectId }
 export const Plan = model("Plan", planSchema)
+
+/**
+ * claimed: its order is being placed, or will be once its lease is free ·
+ * recorded: the outcome is known; the plan and the customer not yet surely updated · done.
+ */
+export const PLAN_RUN_STATUSES = ["claimed", "recorded", "done"] as const
+export const PLAN_RUN_OUTCOMES = ["placed", "failed", "skipped"] as const
+export const ONE_RUN_PER_OCCURRENCE_INDEX = "one_run_per_occurrence"
+
+/**
+ * One occurrence of a recurring plan (review finding DC-003), recorded before the plan
+ * moves on to its next date, so an occurrence can't be skipped by a run that stops part
+ * way: a later run finishes it. The order it places carries the run's key
+ * (`plan_run_<id>`), so finishing it again finds that order instead of placing a second.
+ */
+const planRunSchema = new Schema(
+  {
+    plan: { type: Schema.Types.ObjectId, ref: "Plan", required: true },
+    customer: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    /** The date the order is for. One run per plan and occurrence. */
+    occurrence: { type: Date, required: true },
+    status: { type: String, enum: PLAN_RUN_STATUSES, default: "claimed", required: true },
+    /**
+     * Until when the runner working on it may do so undisturbed. A run still unfinished
+     * after this stopped part way, and the next runner takes it over.
+     */
+    leaseUntil: { type: Date, required: true },
+    /** Times a runner took it on. Also fences off a runner whose lease ran out: only the latest may record the outcome. */
+    attempts: { type: Number, default: 0 },
+    outcome: { type: String, enum: PLAN_RUN_OUTCOMES },
+    /** The order placed (a bill, gift order or booking, by the plan's kind). */
+    order: Schema.Types.ObjectId,
+    reference: String,
+    error: String,
+    recordedAt: Date,
+    completedAt: Date,
+  },
+  { timestamps: true },
+)
+planRunSchema.index({ plan: 1, occurrence: 1 }, { name: ONE_RUN_PER_OCCURRENCE_INDEX, unique: true })
+planRunSchema.index({ status: 1, leaseUntil: 1 })
+export type PlanRunDoc = InferSchemaType<typeof planRunSchema> & { _id: Types.ObjectId }
+export const PlanRun = model("PlanRun", planRunSchema)
