@@ -149,13 +149,15 @@ Bills, gifts and bookings all follow the same sequence:
 
 1. Validate ownership of the recipient and that the product or offering is active and the vendor approved.
 2. `create` the order in `awaiting_payment`, with recipient and item snapshots and the subtotal, fee, total and fee rule from the quote in `lib/domain/pricing.ts` (the same function the checkout form uses).
-3. Charge synchronously with `charge()`, using the card provider or a wallet debit, and write a `Transaction`.
+3. Charge synchronously with `charge()`, using the card provider or a wallet debit. Since task 20 it first writes a `PaymentAttempt` (`pending`, with a fresh idempotency key that is sent to the provider), stores the answer on it (`succeeded` / `failed`), then writes the `Transaction` linked to it (unique per attempt).
 4. Transition to `requested` or `paid` (a gift's payment, which also starts its fulfilment at `pending_acceptance`), or to `payment_failed`.
 5. Notify the vendor or the admins inline.
 
 ### 6.3 Refunds
 
-- `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Either way it records a `Transaction`.
+- `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Like a charge, it is recorded as a `PaymentAttempt` (`type: refund`, `refundOf` the charge attempt) before the provider is called, then as a `Transaction`.
+- `settlePaymentAttempts` in the scheduled job writes the `Transaction` for any attempt that has an answer but lost its ledger write, and marks attempts still `pending` after 15 minutes as `unknown`, alerting support to check the provider for the key. It runs before bookings are released, so they're settled from a complete ledger.
+- Provider notifications have a home: `ProviderEvent`, unique on `{provider, eventId}`, stored by `recordProviderEvent` before anything acts on it (a redelivery comes back as a duplicate). Unverified events are kept as `ignored`. Nothing sends them yet: the webhook endpoint is task 22.
 - It is called **after** the status transition has committed. For gifts, the payment moves to `refunded` only once `refund()` has succeeded; if it throws, the payment stays `paid` and the order shows as "Refund not completed" in the support queue.
 
 ### 6.4 Recurring plans (`lib/services/plans.ts`)
@@ -216,7 +218,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 |---|---|---|---|---|
 | R1 | ~~**Booking double-allocation.**~~ **Fixed in task 18.** Two requests for the same vendor, date and slot could both pass `Booking.exists(...)` and both `create`. Now a partial unique index refuses the second one (see 6.7). | `requestBooking` in `lib/services/orders.ts` | Fixed | 18 |
 | R2 | **Non-idempotent order placement.** A double submit or retried request creates two orders and charges twice. There is no idempotency key on order or charge creation. | `payBill` / `placeGiftOrder` / `requestBooking`; `charge()` | Critical | 20, 21 |
-| R3 | **Charge and order status can diverge.** The order is created, then charged, then transitioned in separate writes. A crash after a successful charge leaves the order in `awaiting_payment`, with a succeeded `Transaction` and no recovery job. | `lib/services/orders.ts`, `lib/services/core.ts` | Critical | 20, 23, 24 |
+| R3 | **Charge and order status can diverge.** The order is created, then charged, then transitioned in separate writes. A crash after a successful charge leaves the order in `awaiting_payment`. Since task 20 the charge itself can't go unrecorded: the attempt is written before the provider call and its answer before the ledger, and the scheduled job finishes the ledger or flags the attempt. Moving the order on still needs the outbox and worker. | `lib/services/orders.ts`, `lib/services/core.ts` | High | 23, 24 |
 | R4 | **Payment is simulated, and nothing stops it running in production.** `PAYMENT_PROVIDER` only accepts `"test"` and defaults to it. Production now refuses card payments with the test provider unless `ALLOW_TEST_PAYMENTS=true` (demo deployments only). | `lib/env.ts`, `lib/payments.ts` | High until a real provider exists | 7, 8, 20, 22 |
 | R5 | ~~**Wallet top-up is not atomic.**~~ **Fixed in task 19.** It charged the card, then did a balance `$inc`, then wrote a `WalletEntry`, so a failure between steps lost money or history. Now each top-up is recorded before the charge and posted once, and the balance is a projection of a numbered ledger (see 6.5). Stored value may still be regulated, so top-ups stay test-only. | `topUp`, `postToWallet` in `lib/services/wallet.ts` | Fixed (legal review before real money) | 19 |
 | R6 | **A refund can fail after the order is already terminal.** The order is moved to `cancelled`/`rejected`/`refunded` first, then `refund()` runs. If the provider fails, the order stays terminal and unrefunded. The only signals are a failed `Transaction` and an error shown to the user; no case or retry is created. `refund()` itself is read-then-write, so two concurrent calls for the same subject could both refund. In practice the compare-and-set transition makes this unlikely. | `updateGiftOrder`, `updateBooking`, `refundBill`, `refund()` | High | 25 |

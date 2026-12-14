@@ -234,7 +234,7 @@ export async function topUp(userId: string, walletId: string, amount: Money) {
   })
   let result: ChargeResult
   try {
-    result = await card.charge({ amount, description: `Top-up: ${wallet.name}`, reference: funding.reference, customerId: userId })
+    result = await card.charge({ amount, description: `Top-up: ${wallet.name}`, reference: funding.reference, customerId: userId, idempotencyKey: funding.reference })
   } catch {
     throw new AppError(`We couldn't confirm your payment (${funding.reference}). If your card was charged, the money will be added or refunded.`)
   }
