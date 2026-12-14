@@ -243,11 +243,14 @@ export async function seedDemoData() {
     balanceCents: 0,
   })
   let balance = 0
+  let seq = 0
   for (const [who, cents, daysAgo] of [[arben, 15000, 20], [besa, 10000, 9], [arben, 5000, 2]] as const) {
     balance += cents
-    await WalletEntry.create({ wallet: wallet._id, user: who._id, type: "top_up", amountCents: cents, balanceAfterCents: balance, description: "Top-up by card", providerReference: `test_ch_seed_wallet_${daysAgo}`, createdAt: addDays(now, -daysAgo) })
+    seq += 1
+    await WalletEntry.create({ wallet: wallet._id, user: who._id, type: "top_up", amountCents: cents, balanceAfterCents: balance, seq, description: "Top-up by card", providerReference: `test_ch_seed_wallet_${daysAgo}`, createdAt: addDays(now, -daysAgo) })
   }
-  await Wallet.updateOne({ _id: wallet._id }, { $set: { balanceCents: balance } })
+  // History written directly, so the balance projection is set to match its ledger.
+  await Wallet.updateOne({ _id: wallet._id }, { $set: { balanceCents: balance, seq } })
   await Wallet.create({ kind: "personal", name: "My wallet", owner: arben._id, members: [{ user: arben._id }], balanceCents: 0 })
 
   // Mom's electricity, paid automatically every month from the shared wallet.

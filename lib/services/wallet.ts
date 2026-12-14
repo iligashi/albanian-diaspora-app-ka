@@ -2,15 +2,27 @@ import "server-only"
 import { randomBytes } from "node:crypto"
 import { Types } from "mongoose"
 import { DEFAULT_CURRENCY, format, money, negate, type Currency, type Money } from "../domain/money"
-import { User, Wallet, WalletEntry, WalletInvite, type SubjectKind, type WalletDoc, type WalletEntryType } from "../models"
-import { paymentProvider } from "../payments"
-import { AppError, assertCanPay, currencyOf, notify } from "./core"
+import {
+  User,
+  Wallet,
+  WalletEntry,
+  WalletFunding,
+  WalletInvite,
+  type SubjectKind,
+  type WalletDoc,
+  type WalletEntryDoc,
+  type WalletEntryType,
+  type WalletFundingDoc,
+} from "../models"
+import { paymentProvider, type ChargeResult } from "../payments"
+import { AppError, assertCanPay, ConflictError, currencyOf, notify } from "./core"
 
 /**
  * Wallets let relatives abroad pool money for the family back home. A wallet is
  * a payment method like a card: orders paid from it are refunded back into it.
- * Balances only change through `$inc` guarded by the balance itself, so two
- * siblings spending at once can never take the wallet below zero.
+ * Balances only change through the wallet's ledger (see `postToWallet`), so
+ * two siblings spending at once can never take the wallet below zero, and a crash
+ * can't leave a balance its entries don't explain.
  */
 
 export const MAX_FAMILY_WALLETS = 5
@@ -27,8 +39,6 @@ const oid = (id: string | Types.ObjectId) => (typeof id === "string" ? new Types
  * have no currency field and hold the default one.
  */
 const holding = (currency: Currency) => (currency === DEFAULT_CURRENCY ? { $in: [currency, null] } : currency)
-
-const balanceOf = (wallet: WalletDoc) => money(wallet.balanceCents, currencyOf(wallet))
 
 export async function personalWallet(userId: string | Types.ObjectId) {
   const owner = oid(userId)
@@ -107,33 +117,208 @@ export async function leaveWallet(userId: string, walletId: string) {
 
 // ------------------------------------------------------------------ money
 
-async function entry(walletId: Types.ObjectId, userId: Types.ObjectId, type: WalletEntryType, amount: Money, balanceAfter: Money, description: string, extra: Record<string, unknown> = {}) {
-  return WalletEntry.create({ wallet: walletId, user: userId, type, amountCents: amount.amount, balanceAfterCents: balanceAfter.amount, currency: amount.currency, description, ...extra })
+/**
+ * The ledger is the record of truth. Every balance change is a `WalletEntry` with the
+ * wallet's next number (`seq`) and the balance it leaves (`balanceAfterCents`).
+ *
+ * The commit point is one compare-and-set on the wallet document: it matches the
+ * position read (`seq`) together with every guard (membership, currency), and in the
+ * same write moves the balance, advances `seq` and stores the new entry as
+ * `lastEntry`. So authorization, the funds check and the balance change are atomic:
+ * a member who leaves, or another spend landing first, makes the write match nothing
+ * and the writer re-reads. The `WalletEntry` row is then written from `lastEntry`
+ * (unique on `{wallet, seq}`); if a crash stops that, the next writer or
+ * `reconcileWallets` writes it, so no committed change goes without its entry.
+ */
+/** Writers that lose the race re-read and try again, backing off a little more each time. */
+const MAX_POST_ATTEMPTS = 25
+const backOff = (attempt: number) => new Promise((resolve) => setTimeout(resolve, Math.random() * 5 * Math.min(attempt, 10)))
+
+type Draft = { user: Types.ObjectId; type: WalletEntryType; amount: Money; description: string; funding?: Types.ObjectId; extra?: Record<string, unknown> }
+type Posted = { ok: true; entry: WalletEntryDoc; wallet: WalletDoc } | { ok: false; reason: "not_found" | "insufficient_funds" }
+type CommittedWallet = WalletDoc & { lastEntry?: WalletEntryDoc | null }
+
+const atSeq = (seq: number) => (seq === 0 ? { $in: [0, null] } : seq)
+
+/** Writes the ledger row for the wallet's last committed change, if a crash left it unwritten. Safe to repeat. */
+async function writeLastEntry(wallet: CommittedWallet): Promise<boolean> {
+  const last = wallet.lastEntry
+  if (!last || (await WalletEntry.exists({ _id: last._id }))) return false
+  try {
+    await WalletEntry.collection.insertOne(last)
+    return true
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) return false // written meanwhile
+    throw error
+  }
+}
+
+/**
+ * Appends a change to a wallet's ledger and moves its balance. `guard` narrows which
+ * wallet qualifies (membership, currency) and is re-checked in the committing write.
+ * Spending refuses to go below zero. A top-up (`draft.funding`) is posted only once.
+ */
+async function postToWallet(walletId: Types.ObjectId, guard: Record<string, unknown>, draft: Draft): Promise<Posted> {
+  const filter = { _id: walletId, ...guard }
+  for (let attempt = 0; attempt < MAX_POST_ATTEMPTS; attempt++) {
+    if (attempt > 0) await backOff(attempt)
+    const wallet = await Wallet.findOne(filter).lean<CommittedWallet>()
+    if (!wallet) return { ok: false, reason: "not_found" }
+    await writeLastEntry(wallet)
+
+    if (draft.funding) {
+      const posted = await WalletEntry.findOne({ funding: draft.funding }).lean<WalletEntryDoc>()
+      if (posted) return { ok: true, entry: posted, wallet }
+    }
+
+    const seq = wallet.seq ?? 0
+    const balanceAfter = wallet.balanceCents + draft.amount.amount
+    if (balanceAfter < 0) return { ok: false, reason: "insufficient_funds" }
+    const now = new Date()
+    const entry = {
+      _id: new Types.ObjectId(),
+      wallet: wallet._id,
+      user: draft.user,
+      type: draft.type,
+      amountCents: draft.amount.amount,
+      currency: draft.amount.currency,
+      balanceAfterCents: balanceAfter,
+      description: draft.description,
+      seq: seq + 1,
+      ...(draft.funding ? { funding: draft.funding } : {}),
+      ...draft.extra,
+      createdAt: now,
+      updatedAt: now,
+    } as WalletEntryDoc
+
+    const committed = await Wallet.updateOne({ ...filter, seq: atSeq(seq) }, { $set: { balanceCents: balanceAfter, seq: seq + 1, lastEntry: entry } })
+    if (!committed.modifiedCount) continue // someone else committed first, or a guard stopped holding: re-read
+    await writeLastEntry({ ...wallet, lastEntry: entry })
+    return { ok: true, entry, wallet }
+  }
+  throw new ConflictError("This wallet is busy right now. Please try again in a moment.")
 }
 
 function assertWalletCurrency(wallet: WalletDoc, amount: Money) {
   if (currencyOf(wallet) !== amount.currency) throw new AppError(`This wallet holds ${currencyOf(wallet)}, not ${amount.currency}.`)
 }
 
-/** Adds money to a wallet by charging the member's card. */
+/** How long a top-up may sit in `pending` (card charge in flight) before support is asked to check it. */
+export const STUCK_FUNDING_AFTER_MS = 15 * 60_000
+
+/**
+ * Adds money to a wallet by charging the member's card, in three recorded steps:
+ *
+ * 1. a `WalletFunding` is written as `pending` before the card is charged;
+ * 2. the charge outcome moves it to `charged` or `failed`;
+ * 3. a charged top-up is posted to the ledger once (unique on the funding) and marked `posted`.
+ *
+ * Whatever stops it part way, the record says what happened: `settleWalletFundings`
+ * posts charged ones and flags pending ones for support. Stored value is a regulated
+ * product, so top-ups only run against the test provider until that's cleared.
+ */
 export async function topUp(userId: string, walletId: string, amount: Money) {
   assertCanPay()
+  const card = paymentProvider()
+  if (!card.isTest) throw new AppError("Wallet top-ups aren't available yet.")
   const wallet = await memberWallet(userId, walletId)
   assertWalletCurrency(wallet, amount)
-  const result = await paymentProvider().charge({
-    amount,
-    description: `Top-up: ${wallet.name}`,
-    reference: `WT-${randomBytes(4).toString("hex").toUpperCase()}`,
-    customerId: userId,
+
+  const funding = await WalletFunding.create({
+    wallet: wallet._id,
+    user: oid(userId),
+    amountCents: amount.amount,
+    currency: amount.currency,
+    reference: `WT-${randomBytes(5).toString("hex").toUpperCase()}`,
+    provider: card.name,
   })
-  if (!result.ok) throw new AppError(`Your card was declined: ${result.reason}`)
-  const updated = await Wallet.findByIdAndUpdate(wallet._id, { $inc: { balanceCents: amount.amount } }, { new: true }).lean<WalletDoc>()
-  await entry(wallet._id, oid(userId), "top_up", amount, balanceOf(updated!), "Top-up by card", { providerReference: result.providerReference })
+  let result: ChargeResult
+  try {
+    result = await card.charge({ amount, description: `Top-up: ${wallet.name}`, reference: funding.reference, customerId: userId })
+  } catch {
+    throw new AppError(`We couldn't confirm your payment (${funding.reference}). If your card was charged, the money will be added or refunded.`)
+  }
+  if (!result.ok) {
+    await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "failed", failureReason: result.reason } })
+    throw new AppError(`Your card was declined: ${result.reason}`)
+  }
+  await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "charged", providerReference: result.providerReference } })
+  await postFunding(funding._id)
+
   if (wallet.kind === "family") {
     const others = wallet.members.filter((m) => !m.user.equals(oid(userId)))
     await Promise.all(others.map((m) => notify(m.user, `${format(amount)} added to "${wallet.name}"`, "A family member topped up your shared wallet.", `/wallet/${wallet._id}`)))
   }
-  return updated!
+  return (await Wallet.findById(wallet._id).lean<WalletDoc>())!
+}
+
+/**
+ * Credits a charged top-up to its wallet and marks it posted. Safe to repeat: the
+ * entry is unique per funding. Membership isn't re-checked: the money was paid in
+ * while they were a member, so it lands even if they've left since.
+ */
+async function postFunding(fundingId: Types.ObjectId) {
+  const funding = await WalletFunding.findOne({ _id: fundingId, status: { $in: ["charged", "posted"] } }).lean<WalletFundingDoc>()
+  if (!funding || funding.status === "posted") return
+  const amount = money(funding.amountCents, currencyOf(funding))
+  const posted = await postToWallet(
+    funding.wallet,
+    { currency: holding(amount.currency) },
+    { user: funding.user, type: "top_up", amount, description: "Top-up by card", funding: funding._id, extra: { providerReference: funding.providerReference } },
+  )
+  if (!posted.ok) throw new AppError(`Top-up ${funding.reference} was charged but its wallet is gone. Support has the record.`)
+  await WalletFunding.updateOne({ _id: funding._id, status: "charged" }, { $set: { status: "posted", entry: posted.entry._id } })
+}
+
+/**
+ * Finishes top-ups that stopped part way. Charged ones are posted to their wallet.
+ * Pending ones older than STUCK_FUNDING_AFTER_MS never heard back from the card, so
+ * nobody knows if money moved: they're marked `unknown` and support is asked to check
+ * the provider for the reference. Nothing is credited or refunded on a guess.
+ */
+export async function settleWalletFundings(now = new Date()) {
+  const summary = { posted: 0, unknown: 0 }
+  for (const funding of await WalletFunding.find({ status: "charged" }).select("_id").lean()) {
+    await postFunding(funding._id)
+    summary.posted++
+  }
+  const stuck = await WalletFunding.find({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_FUNDING_AFTER_MS) } }).lean<WalletFundingDoc[]>()
+  for (const funding of stuck) {
+    const flagged = await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "unknown" } })
+    if (!flagged.modifiedCount) continue
+    summary.unknown++
+    await notify(funding.user, `Top-up ${funding.reference} needs checking`, "We couldn't confirm your card payment. If you were charged, the money will be added or refunded.", `/wallet/${funding.wallet}`)
+    await notifyAdmins(`Check top-up ${funding.reference}`, `A wallet top-up of ${format(money(funding.amountCents, currencyOf(funding)))} never recorded its card outcome. Check the payment provider for this reference, then credit or refund it.`)
+  }
+  return summary
+}
+
+/**
+ * Checks every wallet's balance against its ledger. A ledger row a crash left
+ * unwritten is written from the wallet's `lastEntry`; any other difference is
+ * reported to support and left alone, since a balance must never be changed without
+ * an entry that explains it.
+ */
+export async function reconcileWallets() {
+  const summary = { checked: 0, caughtUp: 0, mismatched: [] as string[] }
+  const wallets = await Wallet.find().select("_id balanceCents seq lastEntry").lean<CommittedWallet[]>()
+  for (const wallet of wallets) if (await writeLastEntry(wallet)) summary.caughtUp++
+  const sums = new Map(
+    (await WalletEntry.aggregate<{ _id: Types.ObjectId; total: number }>([{ $group: { _id: "$wallet", total: { $sum: "$amountCents" } } }])).map((s) => [s._id.toString(), s.total]),
+  )
+  for (const wallet of wallets) {
+    summary.checked++
+    if ((sums.get(wallet._id.toString()) ?? 0) !== wallet.balanceCents) summary.mismatched.push(wallet._id.toString())
+  }
+  if (summary.mismatched.length) {
+    await notifyAdmins("Wallet balances don't match their ledger", `${summary.mismatched.length} wallet(s) hold a balance their entries don't add up to: ${summary.mismatched.join(", ")}. Investigate before anyone spends from them.`)
+  }
+  return summary
+}
+
+async function notifyAdmins(title: string, body: string) {
+  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
+  await Promise.all(admins.map((a) => notify(a._id, title, body, "/admin")))
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
@@ -143,34 +328,35 @@ type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
  * the wallet holds another currency, or the user isn't a member.
  */
 export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, subject: Subject) {
-  const updated = await Wallet.findOneAndUpdate(
-    { _id: oid(walletId), "members.user": oid(userId), currency: holding(amount.currency), balanceCents: { $gte: amount.amount } },
-    { $inc: { balanceCents: -amount.amount } },
-    { new: true },
-  ).lean<WalletDoc>()
-  if (!updated) {
+  const posted = await postToWallet(
+    oid(walletId),
+    { "members.user": oid(userId), currency: holding(amount.currency) },
+    { user: oid(userId), type: "payment", amount: negate(amount), description: subject.description, extra: { subjectKind: subject.kind, subjectId: subject.id } },
+  )
+  if (!posted.ok) {
+    if (posted.reason === "insufficient_funds") return { ok: false as const, reason: "Not enough money in the wallet" }
     const wallet = await Wallet.findOne({ _id: oid(walletId), "members.user": oid(userId) }).select("currency").lean()
     if (!wallet) return { ok: false as const, reason: "Wallet not available" }
-    if (currencyOf(wallet) !== amount.currency) return { ok: false as const, reason: `This wallet holds ${currencyOf(wallet)}, not ${amount.currency}` }
-    return { ok: false as const, reason: "Not enough money in the wallet" }
+    return { ok: false as const, reason: `This wallet holds ${currencyOf(wallet)}, not ${amount.currency}` }
   }
-  const e = await entry(updated._id, oid(userId), "payment", negate(amount), balanceOf(updated), subject.description, { subjectKind: subject.kind, subjectId: subject.id })
-  await warnIfLow(updated)
-  return { ok: true as const, providerReference: e._id.toString() }
+  await warnIfLow(posted.wallet, posted.entry.balanceAfterCents)
+  return { ok: true as const, providerReference: posted.entry._id.toString() }
 }
 
 export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, type: "refund" | "bonus", description: string, subject?: Subject) {
-  const updated = await Wallet.findOneAndUpdate({ _id: oid(walletId), currency: holding(amount.currency) }, { $inc: { balanceCents: amount.amount } }, { new: true }).lean<WalletDoc>()
-  if (!updated) return { ok: false as const, reason: "Wallet not found" }
-  const e = await entry(updated._id, oid(userId), type, amount, balanceOf(updated), description, subject ? { subjectKind: subject.kind, subjectId: subject.id } : {})
-  return { ok: true as const, providerReference: e._id.toString() }
+  const posted = await postToWallet(
+    oid(walletId),
+    { currency: holding(amount.currency) },
+    { user: oid(userId), type, amount, description, extra: subject ? { subjectKind: subject.kind, subjectId: subject.id } : {} },
+  )
+  if (!posted.ok) return { ok: false as const, reason: "Wallet not found" }
+  return { ok: true as const, providerReference: posted.entry._id.toString() }
 }
 
-async function warnIfLow(wallet: WalletDoc) {
-  if (wallet.kind !== "family" || currencyOf(wallet) !== LOW_BALANCE.currency || wallet.balanceCents >= LOW_BALANCE.amount) return
-  await Promise.all(
-    wallet.members.map((m) => notify(m.user, `"${wallet.name}" is running low`, `Only ${format(balanceOf(wallet))} left. Top it up so family payments keep going.`, `/wallet/${wallet._id}`)),
-  )
+async function warnIfLow(wallet: WalletDoc, balanceCents: number) {
+  if (wallet.kind !== "family" || currencyOf(wallet) !== LOW_BALANCE.currency || balanceCents >= LOW_BALANCE.amount) return
+  const left = format(money(balanceCents, currencyOf(wallet)))
+  await Promise.all(wallet.members.map((m) => notify(m.user, `"${wallet.name}" is running low`, `Only ${left} left. Top it up so family payments keep going.`, `/wallet/${wallet._id}`)))
 }
 
 /** Who put how much into a shared wallet: the end of "I always pay, you never do". */

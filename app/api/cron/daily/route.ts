@@ -6,11 +6,13 @@ import { releaseAbandonedBookingHolds } from "@/lib/services/booking-holds"
 import { escalateMissedDeadlines } from "@/lib/services/escalations"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
+import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
 
 /**
  * Runs recurring plans and birthday reminders, alerts support about gift orders
  * that missed a fulfilment deadline, and releases booking slots held by bookings
- * whose placement was interrupted (settled from the payment ledger). Deadlines fall at any hour, so schedule it at
+ * whose placement was interrupted (settled from the payment ledger). It also finishes wallet top-ups that
+ * stopped part way and checks every wallet balance against its ledger. Deadlines fall at any hour, so schedule it at
  * least hourly in production; a daily run alerts up to a day late. Call it from a scheduler (Vercel
  * Cron, GitHub Actions, crontab) with `Authorization: Bearer $CRON_SECRET`.
  * Running it more often is safe: plans are claimed atomically, and reminders and alerts are sent once.
@@ -26,5 +28,7 @@ export async function GET(request: Request) {
   const reminders = await sendBirthdayReminders()
   const deadlines = await escalateMissedDeadlines()
   const bookingHolds = await releaseAbandonedBookingHolds()
-  return Response.json({ plans, reminders, deadlines, bookingHolds })
+  const walletFundings = await settleWalletFundings()
+  const wallets = await reconcileWallets()
+  return Response.json({ plans, reminders, deadlines, bookingHolds, walletFundings, wallets: { checked: wallets.checked, caughtUp: wallets.caughtUp, mismatched: wallets.mismatched.length } })
 }

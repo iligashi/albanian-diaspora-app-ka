@@ -404,7 +404,15 @@ const walletSchema = new Schema(
         joinedAt: { type: Date, default: () => new Date() },
       },
     ],
+    /**
+     * Always the `balanceAfterCents` of entry number `seq`. Only `postToWallet` moves
+     * it, in the same write that commits that entry as `lastEntry`.
+     */
     balanceCents: { type: Number, required: true, default: 0, min: 0 },
+    /** Number of ledger entries applied to `balanceCents`. Wallets from before the ledger was numbered have none (0). */
+    seq: { type: Number, default: 0, min: 0 },
+    /** The entry committed with the latest change, kept until its `WalletEntry` row is surely written. */
+    lastEntry: Schema.Types.Mixed,
     currency: currencyField,
   },
   { timestamps: true },
@@ -415,6 +423,8 @@ export type WalletDoc = InferSchemaType<typeof walletSchema> & { _id: Types.Obje
 export const Wallet = model("Wallet", walletSchema)
 
 export const WALLET_ENTRY_TYPES = ["top_up", "payment", "refund", "bonus"] as const
+export const WALLET_LEDGER_INDEX = "one_entry_per_ledger_position"
+export const WALLET_FUNDING_INDEX = "one_entry_per_funding"
 export type WalletEntryType = (typeof WALLET_ENTRY_TYPES)[number]
 
 const walletEntrySchema = new Schema(
@@ -431,12 +441,51 @@ const walletEntrySchema = new Schema(
     subjectId: Schema.Types.ObjectId,
     /** Card payment reference for top-ups. */
     providerReference: String,
+    /** The top-up this entry posts. Unique, so a top-up can never be credited twice. */
+    funding: { type: Schema.Types.ObjectId, ref: "WalletFunding" },
+    /** Position in the wallet's ledger, from 1. Entries written before the ledger was numbered have none. */
+    seq: { type: Number, min: 1 },
   },
   { timestamps: true },
 )
 walletEntrySchema.index({ wallet: 1, createdAt: -1 })
+/** One entry per position: two writers can't both post on top of the same balance. */
+walletEntrySchema.index({ wallet: 1, seq: 1 }, { name: WALLET_LEDGER_INDEX, unique: true, partialFilterExpression: { seq: { $exists: true } } })
+walletEntrySchema.index({ funding: 1 }, { name: WALLET_FUNDING_INDEX, unique: true, partialFilterExpression: { funding: { $exists: true } } })
 export type WalletEntryDoc = InferSchemaType<typeof walletEntrySchema> & { _id: Types.ObjectId }
 export const WalletEntry = model("WalletEntry", walletEntrySchema)
+
+/**
+ * pending: recorded, card not charged yet (or the outcome never came back) ·
+ * charged: the provider took the money, not yet in the wallet · posted: in the ledger ·
+ * failed: declined, nothing moved · unknown: stuck in pending; support checks the provider.
+ */
+export const WALLET_FUNDING_STATUSES = ["pending", "charged", "posted", "failed", "unknown"] as const
+export type WalletFundingStatus = (typeof WALLET_FUNDING_STATUSES)[number]
+
+/** One attempt to add money to a wallet, written before the card is charged so no outcome goes unrecorded. */
+const walletFundingSchema = new Schema(
+  {
+    wallet: { type: Schema.Types.ObjectId, ref: "Wallet", required: true },
+    /** Who paid. They own the money they put in, even if they later leave the wallet. */
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    amountCents: { type: Number, required: true, min: 1 },
+    currency: currencyField,
+    /** Sent to the provider as the charge reference, so a retried charge can be matched to this attempt. */
+    reference: { type: String, required: true, unique: true },
+    method: { type: String, enum: ["card"], required: true, default: "card" },
+    provider: { type: String, required: true },
+    providerReference: String,
+    status: { type: String, enum: WALLET_FUNDING_STATUSES, required: true, default: "pending" },
+    failureReason: String,
+    entry: { type: Schema.Types.ObjectId, ref: "WalletEntry" },
+  },
+  { timestamps: true },
+)
+walletFundingSchema.index({ status: 1, createdAt: 1 })
+walletFundingSchema.index({ wallet: 1, createdAt: -1 })
+export type WalletFundingDoc = InferSchemaType<typeof walletFundingSchema> & { _id: Types.ObjectId }
+export const WalletFunding = model("WalletFunding", walletFundingSchema)
 
 const walletInviteSchema = new Schema(
   {

@@ -20,8 +20,9 @@ that module's application contract or react to its events.
 | `bookings` | orders (+ scheduling, fulfilment, reviews) | `orders.requestBooking`, `updateBooking`, `reviewBooking`, `media.addProof` | `reference` unique; `customer`; `vendor`; `status`; `{vendor, date, timeSlot}` unique (partial) | recipient snapshot, notes, report note | One open booking per `{vendor, date, timeSlot}`: partial unique index `one_open_booking_per_slot` (task 18, fixes R1). Dates are stored as 12:00 UTC on the Kosovo day. |
 | `bills` | bills (deferred) | `orders.payBill`, `admin.settleBill`, `admin.refundBill` | `reference` unique; `customer`; `status` | recipient snapshot, **utility account number** | Account numbers should be classified as financial identifiers. |
 | `transactions` | payments | `core.charge`, `core.refund` | `customer`; `{subjectKind, subjectId}` | none beyond the description | Currently both the charge log and the refund log. Stores `currency` with every amount (task 12). There is no idempotency key and no unique `providerReference`. |
-| `wallets` | wallet (deferred) | `wallet.*` | `members.user`; `{owner, kind}` | none | `balanceCents` is mutable and not derived from the ledger (R5). |
-| `walletentries` | wallet (deferred) | `wallet.entry` (topUp, debit, credit) | `{wallet, createdAt}` | none | Append-only by convention, not enforced. Written separately from the balance `$inc`. |
+| `wallets` | wallet (deferred) | `wallet.*`; `balanceCents`, `seq` and `lastEntry` only through `postToWallet` | `members.user`; `{owner, kind}` | none | `balanceCents` is the balance after entry `seq`, committed in the same write as that entry (`lastEntry`). |
+| `walletentries` | wallet (deferred) | `wallet.postToWallet` (top-up, debit, credit) | `{wallet, createdAt}`; unique `{wallet, seq}` and unique `funding`, both partial | none | The record of truth for balances. Append-only: nothing updates or deletes an entry. Entries from before task 19 have no `seq`. |
+| `walletfundings` | wallet (deferred) | `wallet.topUp`, `settleWalletFundings` | `reference` unique; `{status, createdAt}`; `{wallet, createdAt}` | none (payer id, card reference) | One per top-up attempt, written before the card is charged: pending → charged → posted, or failed / unknown. |
 | `walletinvites` | wallet (deferred) | `wallet.inviteToWallet`, `respondToInvite` | `{email, status}`; `{wallet, email}` | invitee email | No expiry. |
 | `plans` | scheduling | `plans.createPlan`, `setPlanStatus`, `runDuePlans` | `customer`; `{status, nextRunAt}` | none directly (`recipientId` reference) | `payWith` is either "card" or a wallet id, re-checked on every run. |
 | `notifications` | notifications | `core.notify` (called from most services) | `{user, createdAt}` | the text can include first names and references | No delivery channel other than in-app. No retention policy. |
@@ -36,7 +37,7 @@ that module's application contract or react to its events.
   - a unique `{provider, providerReference}` once a real provider exists.
 - **Currency:** every money record now stores `currency` (task 12). Reports and dashboard totals (`lib/report.ts`, `lib/queries.ts`, the admin overview) still add amounts without grouping by currency, which is only correct while EUR is the one supported currency. Group them by `currency` before adding a second one.
 - **Orders:** a unique `idempotencyKey` per customer, so a double submit can't create two orders (R2).
-- **`walletentries`:** if wallets are kept, a unique `{wallet, sequence}` or an equivalent, plus a balance-equals-sum-of-entries reconciliation.
+- ~~**`walletentries`:** a unique `{wallet, sequence}` or an equivalent, plus a balance-equals-sum-of-entries reconciliation.~~ Done in task 19 (`reconcileWallets`).
 - **`media`:** an index on `{subjectKind, subjectId}`.
 - **Index management:** move index creation out of Mongoose `autoIndex` into versioned migrations (R11).
 

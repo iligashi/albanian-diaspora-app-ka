@@ -27,7 +27,7 @@ The code is already in a fairly good place on some roadmap principles:
 - Money is integer minor units with an explicit `currency` on every record, computed through the `Money` value object (`lib/domain/money.ts`).
 - Orders snapshot the recipient (with their notes for vendors), the line items (name, category, description, price), the shop or provider name and the pricing. Those fields are immutable after creation (task 14).
 - Order lifecycles are explicit state machines with compare-and-set transitions.
-- Wallet debits are guarded atomically.
+- Wallet balances are a projection of a numbered, append-only ledger; top-ups are recorded before the card is charged (task 19).
 - Plans are claimed atomically.
 - Media is served only to the parties on the order.
 
@@ -35,7 +35,7 @@ Its main gaps against the roadmap:
 
 - There is no real payment integration.
 - Order creation and charging are not idempotent.
-- Wallet top-ups and refunds have no database-enforced invariants. Booking slots have one since task 18.
+- Card refunds have no database-enforced invariants. Booking slots have one since task 18, wallet ledgers since task 19.
 - Side effects run inline instead of through an outbox.
 - Authorization is role checks plus per-query scoping, not a policy layer.
 
@@ -169,9 +169,14 @@ Bills, gifts and bookings all follow the same sequence:
 - **Wallet types:**
   - Every user has a personal wallet, which holds referral credit.
   - A user can create up to 5 shared family wallets, each with up to 12 members, joined by email invite.
-- **Balance:** a mutable `balanceCents` field.
-  - Debits use `findOneAndUpdate({ balanceCents: {$gte: amount}, members.user }, {$inc: -amount})`, so a wallet can't be overspent concurrently.
-  - Each movement also writes a `WalletEntry` row, in a **separate** write.
+- **Ledger first (task 19).** Every balance change is a `WalletEntry` with the wallet's next number (`seq`) and the balance it leaves (unique on `{wallet, seq}`).
+  - The commit point is one compare-and-set on the wallet: it matches the `seq` that was read plus every guard (membership, currency), and in the same write moves `balanceCents`, advances `seq` and stores the entry as `lastEntry`. Authorization, the funds check and the balance change are therefore atomic: a member who leaves, or another spend landing first, makes it match nothing and the writer re-reads.
+  - The `WalletEntry` row is written from `lastEntry` right after. If a crash stops that, the next writer, or `reconcileWallets` in the scheduled job, writes it first.
+  - `reconcileWallets` also checks each balance against the sum of its entries and alerts support about any difference, without changing the balance. Nothing changes a balance except an entry.
+- **Top-ups** (`topUp`) are a `WalletFunding` written as `pending` before the card is charged, with its reference (`WT-…`) sent to the provider. The outcome moves it to `charged` or `failed`; a charged one is posted once (unique index `one_entry_per_funding`) and marked `posted`.
+  - `settleWalletFundings` in the scheduled job posts charged top-ups that stopped before posting. Pending ones older than 15 minutes never heard back from the card, so they become `unknown` and support is asked to check the provider. Nothing is credited or refunded on a guess.
+  - The payer is recorded on the funding and the entry. Their money lands even if they left the wallet in between.
+  - Stored value is treated as regulated (roadmap §5.7): top-ups are refused unless the payment provider is the test provider, and wallets stay behind `FEATURES`. A real provider also needs confirmed charges (tasks 20 and 22) before this changes.
 - **Referrals:** after a referred user's first successful charge, both users get €5. A `referralRewardedAt` compare-and-set makes sure this happens only once.
 
 ### 6.6 Media (`lib/services/media.ts`, `app/media/[id]`)
@@ -195,7 +200,8 @@ Every write that two people, two tabs or a person and a background job can make 
 | Plan runs | Claimed with a conditional update that also advances the next run (6.4). |
 | Delivery and job photos | The step and the 6-photo limit are checked again in the write, after the upload. A refused upload's file is deleted. |
 | Booking rating recount | Written only if its review count isn't lower than the stored one, so a slower recount can't overwrite a newer one. |
-| Wallet debits, invites, joins; referral rewards | Conditional updates (6.5). |
+| Wallet balance changes | Numbered ledger entries, unique per position; the balance projection moves by compare-and-set (6.5). |
+| Wallet invites, joins; referral rewards | Conditional updates (6.5). |
 | Deadline alerts | Claimed per (order, deadline), retried if not sent (6.1). |
 | Booking slots | Partial unique index `one_open_booking_per_slot` on `{vendor, date, timeSlot}` for bookings that hold a slot (`SLOT_HOLDING_BOOKING`: from creation, while being paid, until they end). Dates are stored as 12:00 UTC on the Kosovo day (`kosovoDay`), so one day always compares equal. A clash returns "That time slot was just taken" before anyone is charged; a booking that would move back into a taken slot is refused with `stale_state`. Needs MongoDB 6.0+. A booking whose placement was interrupted (still awaiting payment after 15 minutes) is settled from the ledger by `releaseAbandonedBookingHolds` in the scheduled job: a succeeded charge goes ahead, a failed one is released, and one with no charge recorded is released with an alert to support to check the provider. Nothing is refunded automatically. |
 | Uniqueness (one shop per user, order references, emails) | Unique indexes. |
@@ -212,7 +218,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 | R2 | **Non-idempotent order placement.** A double submit or retried request creates two orders and charges twice. There is no idempotency key on order or charge creation. | `payBill` / `placeGiftOrder` / `requestBooking`; `charge()` | Critical | 20, 21 |
 | R3 | **Charge and order status can diverge.** The order is created, then charged, then transitioned in separate writes. A crash after a successful charge leaves the order in `awaiting_payment`, with a succeeded `Transaction` and no recovery job. | `lib/services/orders.ts`, `lib/services/core.ts` | Critical | 20, 23, 24 |
 | R4 | **Payment is simulated, and nothing stops it running in production.** `PAYMENT_PROVIDER` only accepts `"test"` and defaults to it. Production now refuses card payments with the test provider unless `ALLOW_TEST_PAYMENTS=true` (demo deployments only). | `lib/env.ts`, `lib/payments.ts` | High until a real provider exists | 7, 8, 20, 22 |
-| R5 | **Wallet top-up is not atomic.** It does a card charge, then a balance `$inc`, then a `WalletEntry` insert. A failure between steps loses money or ledger history, there is no idempotency key, and the balance is a mutable field, not a projection of the ledger. Holding stored value may also be regulated. | `topUp`, `creditWallet` in `lib/services/wallet.ts` | Critical (if real money) | 19, ADR |
+| R5 | ~~**Wallet top-up is not atomic.**~~ **Fixed in task 19.** It charged the card, then did a balance `$inc`, then wrote a `WalletEntry`, so a failure between steps lost money or history. Now each top-up is recorded before the charge and posted once, and the balance is a projection of a numbered ledger (see 6.5). Stored value may still be regulated, so top-ups stay test-only. | `topUp`, `postToWallet` in `lib/services/wallet.ts` | Fixed (legal review before real money) | 19 |
 | R6 | **A refund can fail after the order is already terminal.** The order is moved to `cancelled`/`rejected`/`refunded` first, then `refund()` runs. If the provider fails, the order stays terminal and unrefunded. The only signals are a failed `Transaction` and an error shown to the user; no case or retry is created. `refund()` itself is read-then-write, so two concurrent calls for the same subject could both refund. In practice the compare-and-set transition makes this unlikely. | `updateGiftOrder`, `updateBooking`, `refundBill`, `refund()` | High | 25 |
 | R7 | **Plan runs are at-most-once.** The claim advances the plan before the order is placed. A crash in between silently skips that occurrence. No deterministic occurrence id ties a plan run to its order. Duplicates are prevented (good), but skipped occurrences are not detected. | `runDuePlans` | Medium | 24 |
 | R8 | **Suspended vendors keep access to their open orders.** | `assertOrderAccess` | Medium | 10, 11 |
