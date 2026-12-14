@@ -48,8 +48,9 @@ export function Field({
 
 /**
  * The checkout's idempotency key (task 21). Each time a checkout form is shown it gets
- * a fresh key, and every submission of that form sends it, so a double submit, a
- * retried request or a reload that re-posts places one order. Made after mount, so the
+ * a fresh key, and every submission of that form sends it, so a double submit or a
+ * retry after an error places one order. Reloading or opening the checkout again is a
+ * new checkout, with a new key: families do send the same gift twice. Made after mount, so the
  * server and browser render the same HTML; a form sent before then is refused with
  * "reload the page" rather than placed without a key.
  */

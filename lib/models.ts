@@ -661,9 +661,12 @@ const planSchema = new Schema(
     consecutiveFailures: { type: Number, default: 0 },
     lastRunAt: Date,
     lastResult: String,
+    /** Idempotency key of the checkout that set the plan up, so retrying that checkout can't make a second plan. */
+    checkoutKey: String,
   },
   { timestamps: true },
 )
 planSchema.index({ status: 1, nextRunAt: 1 })
+planSchema.index({ customer: 1, checkoutKey: 1 }, { name: "one_plan_per_checkout", unique: true, partialFilterExpression: { checkoutKey: { $type: "string" } } })
 export type PlanDoc = InferSchemaType<typeof planSchema> & { _id: Types.ObjectId }
 export const Plan = model("Plan", planSchema)

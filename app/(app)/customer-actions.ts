@@ -6,7 +6,7 @@ import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
 import { z } from "zod"
 import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
-import { deleteRecipient, isReplay, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
+import { deleteRecipient, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { getBillProvider } from "@/lib/domain/catalog"
 import { assertFeature, isEnabled } from "@/lib/features"
 import { parsePaymentSource } from "@/lib/services/core"
@@ -44,11 +44,22 @@ function assertCheckoutChoices(input: { payWith: string; repeat: string }) {
   if (input.repeat !== "once") assertFeature("plans")
 }
 
-/** Creates a recurring plan from the order the customer just placed, when they chose "Repeat". */
+/**
+ * Creates a recurring plan from the order the customer just placed, when they chose
+ * "Repeat". Keyed by the checkout, so a retried checkout finishes a plan its first try
+ * didn't get to, and never makes a second one.
+ */
 async function maybeCreatePlan(customerId: string, repeat: string, plan: Parameters<typeof createPlan>[1]) {
   if (repeat === "once") return
   await createPlan(customerId, plan)
 }
+
+/**
+ * Order states that get no plan or voice note: not paid (yet), or already ended. A
+ * resubmission can find the order still `awaiting_payment` while the first submission
+ * pays it; that submission finishes the rest.
+ */
+const UNPAID_OR_ENDED = new Set(["awaiting_payment", "payment_failed", "refunded", "cancelled", "declined"])
 
 export async function payBillAction(_: ActionState, formData: FormData): Promise<ActionState> {
   let id = ""
@@ -59,10 +70,10 @@ export async function payBillAction(_: ActionState, formData: FormData): Promise
     assertCheckoutChoices(input)
     const bill = await payBill(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = bill._id.toString()
-    // A resubmitted checkout: the first submission already made its plan.
-    if (isReplay(bill)) return
-    if (bill.status !== "payment_failed" && input.repeat !== "once") {
+    // Also on a resubmission, in case the first submission failed before making the plan.
+    if (!UNPAID_OR_ENDED.has(bill.status) && input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
+        checkoutKey: input.idempotencyKey,
         kind: "bill",
         title: `${getBillProvider(input.provider)!.name} for ${bill.recipient.fullName}`,
         recipientId: input.recipientId,
@@ -87,11 +98,12 @@ export async function placeGiftOrderAction(_: ActionState, formData: FormData): 
     const voice = isEnabled("voice_notes") ? await readUpload(formData.get("voiceNote"), "voice") : null
     const order = await placeGiftOrder(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = order._id.toString()
-    // A resubmitted checkout: the first submission already attached its voice note and made its plan.
-    if (isReplay(order) || order.paymentStatus === "payment_failed") return
+    // Also on a resubmission, in case the first submission failed before finishing these; both happen once.
+    if (UNPAID_OR_ENDED.has(order.paymentStatus)) return
     if (voice) await attachVoiceNote(user.id, order._id, voice)
     if (input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
+        checkoutKey: input.idempotencyKey,
         kind: "gift",
         title: `${order.items[0].name} for ${order.recipient.fullName}`,
         recipientId: input.recipientId,
@@ -115,10 +127,10 @@ export async function requestBookingAction(_: ActionState, formData: FormData): 
     assertCheckoutChoices(input)
     const booking = await requestBooking(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = booking._id.toString()
-    // A resubmitted checkout: the first submission already made its plan.
-    if (isReplay(booking)) return
-    if (booking.status !== "payment_failed" && input.repeat !== "once") {
+    // Also on a resubmission, in case the first submission failed before making the plan.
+    if (!UNPAID_OR_ENDED.has(booking.status) && input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
+        checkoutKey: input.idempotencyKey,
         kind: "booking",
         title: `${booking.offeringTitle} for ${booking.recipient.fullName}`,
         recipientId: input.recipientId,

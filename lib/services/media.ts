@@ -55,9 +55,18 @@ async function store(owner: string | Types.ObjectId, upload: NonNullable<Awaited
   return Media.create({ owner, kind: upload.kind, contentType: upload.contentType, size: upload.buffer.length, file: fileId, subjectKind: subject.kind, subjectId: subject.id })
 }
 
+/**
+ * Attaches the customer's voice note to their gift order, once: a retried checkout
+ * whose first try already attached one keeps that one, and the copy is removed.
+ */
 export async function attachVoiceNote(customerId: string, orderId: Types.ObjectId, upload: NonNullable<Awaited<ReturnType<typeof readUpload>>>) {
+  if (await GiftOrder.exists({ _id: orderId, customer: customerId, voiceNote: { $exists: true } })) return null
   const media = await store(customerId, upload, { kind: "gift", id: orderId })
-  await GiftOrder.updateOne({ _id: orderId, customer: customerId }, { $set: { voiceNote: media._id } })
+  const attached = await GiftOrder.updateOne({ _id: orderId, customer: customerId, voiceNote: { $exists: false } }, { $set: { voiceNote: media._id } })
+  if (attached.modifiedCount === 0) {
+    await discard(media)
+    return null
+  }
   return media
 }
 

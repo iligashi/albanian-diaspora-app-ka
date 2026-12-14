@@ -140,6 +140,27 @@ describe("checkout idempotency keys", () => {
     assert.equal(again._id.toString(), placed[0]._id.toString())
   })
 
+  it("a plan for a checkout is made once, and a retry makes the one an earlier try didn't", async () => {
+    const plans = await import("./plans")
+    const key = newKey()
+    const plan = { kind: "bill" as const, title: "KESCO for Shqipe", recipientId: mom, interval: "monthly" as const, payWith: "card", firstOccurrence: new Date(), bill: { provider: "kesco", accountNumber: "1029384756", amountCents: 2350 }, checkoutKey: key }
+    const made = await Promise.all([1, 2, 3].map(() => plans.createPlan(arben, plan)))
+    assert.equal(new Set(made.map((p) => p._id.toString())).size, 1)
+    assert.equal(await M.Plan.countDocuments({ checkoutKey: key }), 1)
+    assert.equal((await plans.createPlan(arben, plan))._id.toString(), made[0]._id.toString())
+  })
+
+  it("a voice note is attached once, whichever try gets there first", async () => {
+    const media = await import("./media")
+    const order = await orders.placeGiftOrder(arben, gift(), { idempotencyKey: newKey() })
+    const voice = (await media.readUpload(new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0])], "note.webm"), "voice"))!
+    const attached = await Promise.all([1, 2, 3].map(() => media.attachVoiceNote(arben, order._id, voice)))
+    const kept = attached.filter(Boolean)
+    assert.equal(kept.length, 1)
+    assert.equal((await M.GiftOrder.findById(order._id).lean())!.voiceNote?.toString(), kept[0]!._id.toString())
+    assert.equal(await M.Media.countDocuments({ subjectId: order._id }), 1)
+  })
+
   it("orders without a key (plans, older callers) are placed as before", async () => {
     const a = await orders.payBill(arben, bill())
     const b = await orders.payBill(arben, bill())

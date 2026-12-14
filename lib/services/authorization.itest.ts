@@ -81,7 +81,7 @@ before(async () => {
   const product = (await M.Product.findOne({ vendor: flora.vendorId }).lean())!
   const placed = await orders.placeGiftOrder(arben.id, { productId: product._id.toString(), quantity: 1, recipientId: arbenRecipient, deliveryDate: inDays(3), message: undefined })
   const voice = (await media.readUpload(new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0])], "note.webm"), "voice"))!
-  const note = await media.attachVoiceNote(arben.id, placed._id, voice)
+  const note = (await media.attachVoiceNote(arben.id, placed._id, voice))!
   order = { id: placed._id.toString(), voiceNote: note._id.toString() }
 })
 
