@@ -183,10 +183,24 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
 
   const result: Outcome = card
     ? await card.charge({ amount, description: subject.description, reference: subject.reference, customerId: subject.customer.toString(), idempotencyKey: attempt.idempotencyKey })
-    : await debitWallet((source as { walletId: string }).walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description })
+    : await debitWallet((source as { walletId: string }).walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description }, attempt.idempotencyKey)
   await completeAttempt(attempt, result)
   if (result.ok) await rewardReferral(subject.customer)
   return result
+}
+
+/**
+ * Posts a wallet payment attempt (a payment or a refund) to its wallet, keyed by the
+ * attempt's idempotency key: posting it again, after a crash or from the scheduled
+ * job, returns the entry already posted instead of moving the money twice.
+ */
+export async function postWalletAttempt(attempt: PaymentAttemptDoc): Promise<Outcome> {
+  const { creditWallet, debitWallet } = await import("./wallet")
+  const amount = money(attempt.amountCents, currencyOf(attempt))
+  const subject = { kind: attempt.subjectKind, id: attempt.subjectId, description: attempt.description.replace(/^Refund: /, "") }
+  return attempt.type === "refund"
+    ? creditWallet(attempt.wallet!, attempt.customer, amount, "refund", attempt.description, subject, attempt.idempotencyKey)
+    : debitWallet(attempt.wallet!, attempt.customer, amount, subject, attempt.idempotencyKey)
 }
 
 /**
@@ -230,8 +244,7 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationI
 
   let result: Outcome
   if (toWallet) {
-    const { creditWallet } = await import("./wallet")
-    result = await creditWallet(original.wallet!, original.customer, amount, "refund", `Refund: ${original.description}`, { kind, id, description: original.description })
+    result = await postWalletAttempt(attempt)
   } else {
     result = await paymentProvider().refund({ providerReference: original.providerReference!, amount, idempotencyKey: attempt.idempotencyKey })
   }

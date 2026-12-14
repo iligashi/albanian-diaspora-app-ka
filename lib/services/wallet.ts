@@ -134,7 +134,17 @@ export async function leaveWallet(userId: string, walletId: string) {
 const MAX_POST_ATTEMPTS = 25
 const backOff = (attempt: number) => new Promise((resolve) => setTimeout(resolve, Math.random() * 5 * Math.min(attempt, 10)))
 
-type Draft = { user: Types.ObjectId; type: WalletEntryType; amount: Money; description: string; funding?: Types.ObjectId; extra?: Record<string, unknown> }
+type Draft = {
+  user: Types.ObjectId
+  type: WalletEntryType
+  amount: Money
+  description: string
+  /** The top-up this posts. */
+  funding?: Types.ObjectId
+  /** The financial operation this posts (a payment attempt's idempotency key). */
+  operation?: string
+  extra?: Record<string, unknown>
+}
 type Posted = { ok: true; entry: WalletEntryDoc; wallet: WalletDoc } | { ok: false; reason: "not_found" | "insufficient_funds" }
 type CommittedWallet = WalletDoc & { lastEntry?: WalletEntryDoc | null }
 
@@ -154,9 +164,24 @@ async function writeLastEntry(wallet: CommittedWallet): Promise<boolean> {
 }
 
 /**
+ * Writes the ledger row of the wallet's last committed change, if a crash left it only
+ * on the wallet. Call before treating a missing entry as proof that no money moved.
+ */
+export async function flushWalletLedger(walletId: string | Types.ObjectId) {
+  const wallet = await Wallet.findById(oid(walletId)).lean<CommittedWallet>()
+  if (wallet) await writeLastEntry(wallet)
+}
+
+/**
  * Appends a change to a wallet's ledger and moves its balance. `guard` narrows which
  * wallet qualifies (membership, currency) and is re-checked in the committing write.
- * Spending refuses to go below zero. A top-up (`draft.funding`) is posted only once.
+ * Spending refuses to go below zero.
+ *
+ * A top-up (`draft.funding`) or operation (`draft.operation`) is posted only once:
+ * posting it again returns the entry already posted. That check is reliable because
+ * every commit first writes the previous commit's entry (`writeLastEntry`) and commits
+ * are compare-and-set on `seq`, so of two concurrent posts of the same operation one
+ * commits and the other re-reads and finds its entry.
  */
 async function postToWallet(walletId: Types.ObjectId, guard: Record<string, unknown>, draft: Draft): Promise<Posted> {
   const filter = { _id: walletId, ...guard }
@@ -166,8 +191,8 @@ async function postToWallet(walletId: Types.ObjectId, guard: Record<string, unkn
     if (!wallet) return { ok: false, reason: "not_found" }
     await writeLastEntry(wallet)
 
-    if (draft.funding) {
-      const posted = await WalletEntry.findOne({ funding: draft.funding }).lean<WalletEntryDoc>()
+    if (draft.funding || draft.operation) {
+      const posted = await WalletEntry.findOne(draft.funding ? { funding: draft.funding } : { operation: draft.operation }).lean<WalletEntryDoc>()
       if (posted) return { ok: true, entry: posted, wallet }
     }
 
@@ -186,6 +211,7 @@ async function postToWallet(walletId: Types.ObjectId, guard: Record<string, unkn
       description: draft.description,
       seq: seq + 1,
       ...(draft.funding ? { funding: draft.funding } : {}),
+      ...(draft.operation ? { operation: draft.operation } : {}),
       ...draft.extra,
       createdAt: now,
       updatedAt: now,
@@ -328,11 +354,11 @@ type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
  * Spends from a wallet. Fails cleanly (no partial state) when the balance is too low,
  * the wallet holds another currency, or the user isn't a member.
  */
-export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, subject: Subject) {
+export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, subject: Subject, operation?: string) {
   const posted = await postToWallet(
     oid(walletId),
     { "members.user": oid(userId), currency: holding(amount.currency) },
-    { user: oid(userId), type: "payment", amount: negate(amount), description: subject.description, extra: { subjectKind: subject.kind, subjectId: subject.id } },
+    { user: oid(userId), type: "payment", amount: negate(amount), description: subject.description, operation, extra: { subjectKind: subject.kind, subjectId: subject.id } },
   )
   if (!posted.ok) {
     if (posted.reason === "insufficient_funds") return { ok: false as const, reason: "Not enough money in the wallet" }
@@ -344,11 +370,11 @@ export async function debitWallet(walletId: string | Types.ObjectId, userId: str
   return { ok: true as const, providerReference: posted.entry._id.toString() }
 }
 
-export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, type: "refund" | "bonus", description: string, subject?: Subject) {
+export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, type: "refund" | "bonus", description: string, subject?: Subject, operation?: string) {
   const posted = await postToWallet(
     oid(walletId),
     { currency: holding(amount.currency) },
-    { user: oid(userId), type, amount, description, extra: subject ? { subjectKind: subject.kind, subjectId: subject.id } : {} },
+    { user: oid(userId), type, amount, description, operation, extra: subject ? { subjectKind: subject.kind, subjectId: subject.id } : {} },
   )
   if (!posted.ok) return { ok: false as const, reason: "Wallet not found" }
   return { ok: true as const, providerReference: posted.entry._id.toString() }

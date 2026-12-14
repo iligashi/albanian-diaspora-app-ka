@@ -1,9 +1,9 @@
 import "server-only"
 import type { Types } from "mongoose"
 import { format, money } from "../domain/money"
-import { PaymentAttempt, ProviderEvent, User, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
+import { PaymentAttempt, ProviderEvent, User, WalletEntry, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
 import { webhookAdapter, type ProviderAnswer } from "../webhooks"
-import { completeAttempt, currencyOf, notify, recordAttemptInLedger } from "./core"
+import { completeAttempt, currencyOf, notify, postWalletAttempt, recordAttemptInLedger } from "./core"
 
 /**
  * How long an attempt may wait for its provider's answer before support is asked to
@@ -27,7 +27,9 @@ async function notifyAdmins(title: string, body: string) {
  *
  * - an attempt with the provider's answer but no `Transaction` gets its ledger entry
  *   (unique per attempt, so this can't double it);
- * - an attempt still pending after STUCK_ATTEMPT_AFTER_MS never stored an answer, so
+ * - a wallet attempt that never stored its answer is settled from the wallet ledger,
+ *   where its entry is keyed by the attempt's idempotency key (settleWalletAttempts);
+ * - a card attempt still pending after STUCK_ATTEMPT_AFTER_MS never stored an answer, so
  *   nobody knows if money moved: it becomes `unknown` and support is asked to check
  *   the provider for its idempotency key (until that alert has gone out). Nothing is
  *   retried, credited or refunded on a guess; a late answer still settles it.
@@ -35,7 +37,7 @@ async function notifyAdmins(title: string, body: string) {
  * Run from the scheduled job; safe to run often and concurrently.
  */
 export async function settlePaymentAttempts(now = new Date()) {
-  const summary = { recorded: 0, unknown: 0 }
+  const summary = { recorded: 0, wallet: 0, unknown: 0 }
 
   const unrecorded = await PaymentAttempt.aggregate<PaymentAttemptDoc>([
     { $match: { status: { $in: ["succeeded", "failed"] }, createdAt: { $gte: new Date(now.getTime() - LEDGER_REPAIR_WINDOW_MS) } } },
@@ -48,7 +50,9 @@ export async function settlePaymentAttempts(now = new Date()) {
     summary.recorded++
   }
 
-  const flagged = await PaymentAttempt.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }, { $set: { status: "unknown", flaggedUnknownAt: now } })
+  summary.wallet = await settleWalletAttempts(now)
+
+  const flagged = await PaymentAttempt.updateMany({ status: "pending", method: { $ne: "wallet" }, createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }, { $set: { status: "unknown", flaggedUnknownAt: now } })
   summary.unknown = flagged.modifiedCount
 
   // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
@@ -62,6 +66,51 @@ export async function settlePaymentAttempts(now = new Date()) {
   const resolved = await PaymentAttempt.find({ status: { $in: ["succeeded", "failed"] }, flaggedUnknownAt: { $exists: true }, resolvedAlertAt: { $exists: false } }).lean<PaymentAttemptDoc[]>()
   for (const attempt of resolved) await alertResolved(attempt)
   return summary
+}
+
+/**
+ * Wallet payments and refunds don't need a person to check a provider: the wallet
+ * ledger is ours, and each entry carries the attempt's idempotency key (`operation`).
+ * For an attempt that never stored its answer, after STUCK_ATTEMPT_AFTER_MS:
+ *
+ * - its entry exists: the money moved, so it succeeded;
+ * - no entry, a payment: nothing was taken, so it failed (the order then moves to
+ *   payment_failed through the outbox) — the process that would have posted it
+ *   stopped long ago;
+ * - no entry, a refund: the customer is still owed it, so it's posted now, once.
+ *
+ * Entries posted before they were keyed have no `operation`; for those the entry is
+ * matched by wallet, order, type and amount, posted after the attempt was made.
+ */
+export async function settleWalletAttempts(now = new Date()) {
+  const stuck = await PaymentAttempt.find({
+    method: "wallet",
+    status: { $in: ["pending", "unknown"] },
+    createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) },
+  }).lean<PaymentAttemptDoc[]>()
+  let settled = 0
+  const { flushWalletLedger } = await import("./wallet")
+  for (const attempt of stuck) {
+    // A crash between the wallet's commit and its ledger row leaves the entry only on the wallet.
+    if (attempt.wallet) await flushWalletLedger(attempt.wallet)
+    const entry =
+      (await WalletEntry.findOne({ operation: attempt.idempotencyKey }).select("_id").lean()) ??
+      (await WalletEntry.findOne({
+        wallet: attempt.wallet,
+        operation: { $exists: false },
+        subjectId: attempt.subjectId,
+        type: attempt.type === "refund" ? "refund" : "payment",
+        amountCents: attempt.type === "refund" ? attempt.amountCents : -attempt.amountCents,
+        createdAt: { $gte: attempt.createdAt },
+      })
+        .select("_id")
+        .lean())
+    if (entry) await completeAttempt(attempt, { ok: true, providerReference: entry._id.toString() })
+    else if (attempt.type === "refund") await completeAttempt(attempt, await postWalletAttempt(attempt))
+    else await completeAttempt(attempt, { ok: false, reason: "The wallet payment didn't go through." })
+    settled++
+  }
+  return settled
 }
 
 /**
