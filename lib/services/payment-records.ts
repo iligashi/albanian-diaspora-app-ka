@@ -18,8 +18,8 @@ const LEDGER_REPAIR_WINDOW_MS = 30 * 24 * 60 * 60_000
  *   (unique per attempt, so this can't double it);
  * - an attempt still pending after STUCK_ATTEMPT_AFTER_MS never stored an answer, so
  *   nobody knows if money moved: it becomes `unknown` and support is asked to check
- *   the provider for its idempotency key. Nothing is retried, credited or refunded on
- *   a guess.
+ *   the provider for its idempotency key (until that alert has gone out). Nothing is
+ *   retried, credited or refunded on a guess; a late answer still settles it.
  *
  * Run from the scheduled job; safe to run often and concurrently.
  */
@@ -37,11 +37,12 @@ export async function settlePaymentAttempts(now = new Date()) {
     summary.recorded++
   }
 
-  const stuck = await PaymentAttempt.find({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }).lean<PaymentAttemptDoc[]>()
-  for (const attempt of stuck) {
-    const flagged = await PaymentAttempt.updateOne({ _id: attempt._id, status: "pending" }, { $set: { status: "unknown" } })
-    if (!flagged.modifiedCount) continue
-    summary.unknown++
+  const flagged = await PaymentAttempt.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }, { $set: { status: "unknown" } })
+  summary.unknown = flagged.modifiedCount
+
+  // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
+  const unalerted = await PaymentAttempt.find({ status: "unknown", alertedAt: { $exists: false } }).lean<PaymentAttemptDoc[]>()
+  for (const attempt of unalerted) {
     const what = `${attempt.type === "refund" ? "Refund" : "Charge"} of ${format(money(attempt.amountCents, currencyOf(attempt)))} for ${attempt.subjectReference}`
     const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
     await Promise.all(
@@ -49,6 +50,7 @@ export async function settlePaymentAttempts(now = new Date()) {
         notify(a._id, `Check payment ${attempt.subjectReference}`, `${what} (${attempt.provider}, key ${attempt.idempotencyKey}) never recorded an answer. Check the provider, then settle the order by hand.`, "/admin"),
       ),
     )
+    await PaymentAttempt.updateOne({ _id: attempt._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
   }
   return summary
 }

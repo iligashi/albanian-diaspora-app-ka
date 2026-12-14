@@ -108,6 +108,25 @@ describe("wallet top-up", () => {
     assert.equal((await wallet.settleWalletFundings(later(30))).unknown, 0, "alerted once")
   })
 
+  it("a card answer arriving after the top-up was marked unknown still credits it", async () => {
+    const before = await balance()
+    let answer!: () => void
+    card.charge = (input) =>
+      new Promise((resolve) => {
+        answer = () => resolve(realCharge(input))
+      })
+    const toppingUp = wallet.topUp(besa, familyWallet, money(700))
+    let funding = null
+    while (!funding) funding = await M.WalletFunding.findOne({ user: besa, status: "pending" }).lean()
+    await wallet.settleWalletFundings(later(16))
+    assert.equal((await M.WalletFunding.findById(funding._id).lean())!.status, "unknown")
+
+    answer()
+    await toppingUp
+    assert.equal((await M.WalletFunding.findById(funding._id).lean())!.status, "posted")
+    assert.equal(await balance(), before + 700)
+  })
+
   it("a top-up charged before a crash is posted by the scheduled job, exactly once", async () => {
     const before = await balance()
     const funding = await M.WalletFunding.create({

@@ -110,9 +110,11 @@ export async function recordAttemptInLedger(attempt: PaymentAttemptDoc) {
 }
 
 /**
- * Gives a pending attempt the provider's answer, then writes it to the ledger. The
- * answer is stored first: it's the fact the ledger entry is rebuilt from if a crash
- * comes in between.
+ * Gives an attempt the provider's answer, then writes it to the ledger. The answer is
+ * stored first: it's the fact the ledger entry is rebuilt from if a crash comes in
+ * between. A late answer, arriving after the scheduled job gave up and marked the
+ * attempt `unknown`, still counts: the provider's word settles it. The ledger is
+ * always written from what was stored, never from an answer that wasn't.
  */
 async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcome) {
   const done = {
@@ -121,8 +123,8 @@ async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcome) {
     failureReason: result.ok ? undefined : result.reason,
     completedAt: new Date(),
   }
-  await PaymentAttempt.updateOne({ _id: attempt._id, status: "pending" }, { $set: done })
-  await recordAttemptInLedger({ ...attempt, ...done })
+  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done }, { new: true }).lean<PaymentAttemptDoc>()
+  await recordAttemptInLedger(stored ?? (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!)
 }
 
 /**

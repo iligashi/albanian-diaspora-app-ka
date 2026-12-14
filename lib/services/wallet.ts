@@ -239,10 +239,11 @@ export async function topUp(userId: string, walletId: string, amount: Money) {
     throw new AppError(`We couldn't confirm your payment (${funding.reference}). If your card was charged, the money will be added or refunded.`)
   }
   if (!result.ok) {
-    await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "failed", failureReason: result.reason } })
+    await WalletFunding.updateOne({ _id: funding._id, status: { $in: ["pending", "unknown"] } }, { $set: { status: "failed", failureReason: result.reason } })
     throw new AppError(`Your card was declined: ${result.reason}`)
   }
-  await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "charged", providerReference: result.providerReference } })
+  // A late answer (after the scheduled job marked it unknown) still counts: the provider's word settles it.
+  await WalletFunding.updateOne({ _id: funding._id, status: { $in: ["pending", "unknown"] } }, { $set: { status: "charged", providerReference: result.providerReference } })
   await postFunding(funding._id)
 
   if (wallet.kind === "family") {
@@ -282,13 +283,13 @@ export async function settleWalletFundings(now = new Date()) {
     await postFunding(funding._id)
     summary.posted++
   }
-  const stuck = await WalletFunding.find({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_FUNDING_AFTER_MS) } }).lean<WalletFundingDoc[]>()
-  for (const funding of stuck) {
-    const flagged = await WalletFunding.updateOne({ _id: funding._id, status: "pending" }, { $set: { status: "unknown" } })
-    if (!flagged.modifiedCount) continue
-    summary.unknown++
+  const flagged = await WalletFunding.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_FUNDING_AFTER_MS) } }, { $set: { status: "unknown" } })
+  summary.unknown = flagged.modifiedCount
+  // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
+  for (const funding of await WalletFunding.find({ status: "unknown", alertedAt: { $exists: false } }).lean<WalletFundingDoc[]>()) {
     await notify(funding.user, `Top-up ${funding.reference} needs checking`, "We couldn't confirm your card payment. If you were charged, the money will be added or refunded.", `/wallet/${funding.wallet}`)
     await notifyAdmins(`Check top-up ${funding.reference}`, `A wallet top-up of ${format(money(funding.amountCents, currencyOf(funding)))} never recorded its card outcome. Check the payment provider for this reference, then credit or refund it.`)
+    await WalletFunding.updateOne({ _id: funding._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
   }
   return summary
 }

@@ -168,6 +168,60 @@ describe("settling payment attempts", () => {
   })
 })
 
+describe("late answers and alerts", () => {
+  it("an answer arriving after the attempt was marked unknown still settles it, and the ledger agrees", async () => {
+    let answer!: () => void
+    card.charge = (input) =>
+      new Promise((resolve) => {
+        answer = () => resolve(realCharge(input))
+      })
+    const placing = orders.placeGiftOrder(arben, gift())
+    let attempt = null
+    while (!attempt) attempt = await M.PaymentAttempt.findOne({ status: "pending" }).lean()
+    await records.settlePaymentAttempts(later(16))
+    assert.equal((await M.PaymentAttempt.findById(attempt._id).lean())!.status, "unknown")
+
+    answer()
+    await placing
+    const settled = (await M.PaymentAttempt.findById(attempt._id).lean())!
+    assert.equal(settled.status, "succeeded")
+    const tx = (await M.Transaction.findOne({ attempt: attempt._id }).lean())!
+    assert.equal(tx.status, "succeeded")
+    assert.equal(tx.providerReference, settled.providerReference)
+  })
+
+  it("an alert that failed to send is retried on the next run, then sent only once", async () => {
+    const attempt = await M.PaymentAttempt.create({
+      type: "charge",
+      customer: arben,
+      subjectKind: "gift",
+      subjectId: new Types.ObjectId(),
+      subjectReference: "GF-ALERT01",
+      description: "Flowers",
+      amountCents: 1000,
+      method: "card",
+      provider: "test",
+      idempotencyKey: "pa_alert_retry",
+      createdAt: later(-20),
+    })
+    const create = M.Notification.create.bind(M.Notification)
+    M.Notification.create = (async () => {
+      throw new Error("database unavailable")
+    }) as unknown as typeof M.Notification.create
+    try {
+      await assert.rejects(records.settlePaymentAttempts(), /database unavailable/)
+    } finally {
+      M.Notification.create = create
+    }
+    assert.equal((await M.PaymentAttempt.findById(attempt._id).lean())!.status, "unknown")
+
+    await records.settlePaymentAttempts()
+    await records.settlePaymentAttempts()
+    assert.equal(await M.Notification.countDocuments({ title: "Check payment GF-ALERT01" }), 1)
+    assert.ok((await M.PaymentAttempt.findById(attempt._id).lean())!.alertedAt)
+  })
+})
+
 describe("provider events", () => {
   const event = (eventId: string, signatureVerified = true) => ({
     provider: "test",

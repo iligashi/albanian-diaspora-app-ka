@@ -413,6 +413,8 @@ const paymentAttemptSchema = new Schema(
     /** For a refund: the charge attempt it reverses. */
     refundOf: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
     completedAt: Date,
+    /** When support was told about an `unknown` attempt. Unset until the alert went out, so a failed one is retried. */
+    alertedAt: Date,
   },
   { timestamps: true },
 )
@@ -568,6 +570,8 @@ const walletFundingSchema = new Schema(
     status: { type: String, enum: WALLET_FUNDING_STATUSES, required: true, default: "pending" },
     failureReason: String,
     entry: { type: Schema.Types.ObjectId, ref: "WalletEntry" },
+    /** When the payer and support were told about an `unknown` top-up. Unset until sent, so a failed alert is retried. */
+    alertedAt: Date,
   },
   { timestamps: true },
 )
