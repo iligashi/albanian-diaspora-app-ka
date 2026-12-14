@@ -623,6 +623,7 @@ export const Wallet = model("Wallet", walletSchema)
 export const WALLET_ENTRY_TYPES = ["top_up", "payment", "refund", "bonus"] as const
 export const WALLET_LEDGER_INDEX = "one_entry_per_ledger_position"
 export const WALLET_FUNDING_INDEX = "one_entry_per_funding"
+export const WALLET_OPERATION_INDEX = "one_entry_per_operation"
 export type WalletEntryType = (typeof WALLET_ENTRY_TYPES)[number]
 
 const walletEntrySchema = new Schema(
@@ -641,6 +642,12 @@ const walletEntrySchema = new Schema(
     providerReference: String,
     /** The top-up this entry posts. Unique, so a top-up can never be credited twice. */
     funding: { type: Schema.Types.ObjectId, ref: "WalletFunding" },
+    /**
+     * The financial operation this entry posts: a payment attempt's idempotency key for
+     * wallet payments and refunds. Unique, so retrying an operation (after a crash, or
+     * from two places) finds its entry instead of moving the money again.
+     */
+    operation: String,
     /** Position in the wallet's ledger, from 1. Entries written before the ledger was numbered have none. */
     seq: { type: Number, min: 1 },
   },
@@ -650,6 +657,7 @@ walletEntrySchema.index({ wallet: 1, createdAt: -1 })
 /** One entry per position: two writers can't both post on top of the same balance. */
 walletEntrySchema.index({ wallet: 1, seq: 1 }, { name: WALLET_LEDGER_INDEX, unique: true, partialFilterExpression: { seq: { $exists: true } } })
 walletEntrySchema.index({ funding: 1 }, { name: WALLET_FUNDING_INDEX, unique: true, partialFilterExpression: { funding: { $exists: true } } })
+walletEntrySchema.index({ operation: 1 }, { name: WALLET_OPERATION_INDEX, unique: true, partialFilterExpression: { operation: { $type: "string" } } })
 export type WalletEntryDoc = InferSchemaType<typeof walletEntrySchema> & { _id: Types.ObjectId }
 export const WalletEntry = model("WalletEntry", walletEntrySchema)
 
