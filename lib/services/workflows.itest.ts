@@ -57,6 +57,8 @@ before(async () => {
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("workflow-tests"))
   await seedDemoData()
+  // The indexes production has (unique keys the services rely on), built before any test runs.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()))
   const customer = await User.findOne({ email: DEMO_ACCOUNTS.customer }).lean()
   customerId = customer!._id.toString()
   adminId = (await User.findOne({ role: "admin" }).lean())!._id.toString()

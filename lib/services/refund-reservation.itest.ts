@@ -171,6 +171,24 @@ describe("ledger gaps", () => {
   })
 })
 
+describe("ledger rows", () => {
+  it("writing an attempt's ledger row again is a no-op, even where the unique index isn't built", async () => {
+    const order = await paidGift()
+    const charge = (await M.PaymentAttempt.findOne({ subjectId: order._id, type: "charge" }).lean())!
+    await M.Transaction.collection.dropIndex("attempt_1")
+    try {
+      await core.recordAttemptInLedger(charge)
+      assert.equal(await core.refund("gift", order._id), "refunded")
+      assert.equal(await M.Transaction.countDocuments({ attempt: charge._id }), 1)
+    } finally {
+      // Should a row have been written twice, keep one so the index builds again for the tests after this one.
+      const rows = await M.Transaction.find({ attempt: charge._id }).sort({ _id: 1 }).select("_id").lean()
+      await M.Transaction.deleteMany({ _id: { $in: rows.slice(1).map((r) => r._id) } })
+      await M.Transaction.syncIndexes()
+    }
+  })
+})
+
 describe("invariant", () => {
   it("over random bursts of refunds with random provider failures, a charge is refunded at most once, and fully once one succeeds", async () => {
     let seed = 7

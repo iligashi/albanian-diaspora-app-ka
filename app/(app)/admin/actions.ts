@@ -83,7 +83,7 @@ export async function runPlansAction(): Promise<ActionState> {
     const r = isEnabled("plans") ? await runDuePlans() : null
     const reminders = await sendBirthdayReminders()
     revalidatePath("/admin", "layout")
-    const plans = !r ? "Recurring plans are switched off" : r.ran === 0 ? "No plans were due" : `Ran ${r.ran} plan(s): ${r.succeeded} placed, ${r.failed} failed`
+    const plans = !r ? "Recurring plans are switched off" : r.ran === 0 ? "No plans were due" : `Ran ${r.ran} plan(s): ${r.succeeded} placed, ${r.failed} failed${r.skipped ? `, ${r.skipped} skipped` : ""}`
     return { ok: true, message: `${plans}. ${reminders} birthday reminder(s) sent.` }
   })
 }

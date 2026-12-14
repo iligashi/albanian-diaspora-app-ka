@@ -37,6 +37,8 @@ before(async () => {
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("money-tests"))
   await (await import("../seed")).seedDemoData()
+  // The indexes production has (unique keys the services rely on), built before any test runs.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()))
   const a = (await M.User.findOne({ email: "arben@demo.test" }).lean())!
   arben = a._id.toString()
   mom = (await M.Recipient.findOne({ owner: a._id, city: "Prishtinë" }).lean())!._id.toString()

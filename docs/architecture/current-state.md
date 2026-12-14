@@ -176,7 +176,17 @@ Bills, gifts and bookings all follow the same sequence:
 
 ### 6.4 Recurring plans (`lib/services/plans.ts`)
 
-- `runDuePlans` claims one due plan at a time with an atomic update that also advances `nextOccurrence` and `nextRunAt`. Overlapping runners therefore can't place the same occurrence twice. This is tested.
+- **Every occurrence is recorded before the plan moves on (review finding DC-003).** For each due plan, `runDuePlans`:
+  1. records the occurrence as a `PlanRun` (unique `one_run_per_occurrence` on `{plan, occurrence}`);
+  2. moves the plan on to its next date (compare-and-set on `nextRunAt`, once);
+  3. carries the run out under a 10-minute lease (`PLAN_RUN_LEASE_MS`): it places the order with the run's key (`plan_run_<id>`, the checkout idempotency key from task 21), records the outcome (`claimed` → `recorded`), updates the plan and tells the customer (→ `done`).
+- **A run that stops part way is finished, never skipped or doubled.** Each invocation first carries out runs left `claimed` or `recorded` whose lease is free.
+  - An order an earlier attempt placed is found by its key instead of being placed again.
+  - If nothing was placed and the customer paused or cancelled the plan meanwhile, the run ends `skipped`.
+  - Only the holder of the latest lease (`attempts`) can record the outcome.
+  - An error in one run is left for a later invocation and doesn't stop the others.
+- **Each run is counted and announced once.** The plan's `consecutiveFailures` is worked out from its runs, newest first, since it was last resumed (`resumedAt`), not incremented. A streak that reaches back past the plan's first run continues the count the plan had before runs were recorded (`carriedFailures`, captured once and dropped on resume), so a plan already failing before this change still pauses on time. A pause records the run that caused it (`pausedByRun`), so finishing that run again sends the same message, and the notice is keyed by run (`dedupeKey`).
+- Overlapping runners can't place the same occurrence twice: the unique run, its lease and the order's key each prevent it. This is tested, including crashes before and after the order is placed.
 - A plan auto-pauses after 3 consecutive failures.
 - Resuming a plan skips occurrences that were missed.
 
@@ -254,7 +264,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 | R4 | **Payment is simulated, and nothing stops it running in production.** `PAYMENT_PROVIDER` only accepts `"test"` and defaults to it. Production now refuses card payments with the test provider unless `ALLOW_TEST_PAYMENTS=true` (demo deployments only). | `lib/env.ts`, `lib/payments.ts` | High until a real provider exists | 7, 8, 20, 22 |
 | R5 | ~~**Wallet top-up is not atomic.**~~ **Fixed in task 19.** It charged the card, then did a balance `$inc`, then wrote a `WalletEntry`, so a failure between steps lost money or history. Now each top-up is recorded before the charge and posted once, and the balance is a projection of a numbered ledger (see 6.5). Stored value may still be regulated, so top-ups stay test-only. | `topUp`, `postToWallet` in `lib/services/wallet.ts` | Fixed (legal review before real money) | 19 |
 | R6 | **A refund can fail after the order is already terminal.** The order is moved to `cancelled`/`rejected`/`refunded` first, then `refund()` runs. If the provider fails, the order stays terminal and unrefunded. The only signals are a failed `Transaction` and an error shown to the user; no case or retry is created. `refund()` itself is read-then-write, so two concurrent calls for the same subject could both refund. In practice the compare-and-set transition makes this unlikely. | `updateGiftOrder`, `updateBooking`, `refundBill`, `refund()` | High | 25 |
-| R7 | **Plan runs are at-most-once.** The claim advances the plan before the order is placed. A crash in between silently skips that occurrence. No deterministic occurrence id ties a plan run to its order. Duplicates are prevented (good), but skipped occurrences are not detected. | `runDuePlans` | Medium | 24 |
+| R7 | ~~**Plan runs are at-most-once.**~~ **Fixed (review finding DC-003).** The claim advanced the plan before the order was placed, so a crash in between silently skipped that occurrence. Each occurrence is now a `PlanRun` (unique per plan and occurrence), recorded before the plan moves on and carried out under a lease. A run that stops part way is finished by a later one, and its order carries the run's key, so it's never placed twice (6.4). | `runDuePlans` | Fixed | DC-003 |
 | R8 | **Suspended vendors keep access to their open orders.** | `assertOrderAccess` | Medium | 10, 11 |
 | R9 | **Side effects run inline.** Notifications and refunds run inside the request after the state change. A failure surfaces as an error to the user even though the state did change, and nothing retries it. | `notify()` call sites | Medium | 23, 24 |
 | R10 | **No admin MFA, step-up or audit trail** for refunds, settlements and vendor or user status changes. | `app/(app)/admin/actions.ts` | High (before launch) | 9, 10 |

@@ -231,7 +231,7 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 
 ### Recurring plans and scheduled jobs
 
-Plans are placed ahead of their date (bills on the day, gifts 3 days and services 4 days before). `runDuePlans` claims each plan atomically, so overlapping runners never place the same order twice; after 3 failures in a row a plan pauses and the customer is told why.
+Plans are placed ahead of their date (bills on the day, gifts 3 days and services 4 days before). `runDuePlans` records each occurrence (a `PlanRun`) before moving the plan on and places its order under a lease, with the run's key as the order's idempotency key. Overlapping runners never place the same order twice, and a run that stops part way is finished by the next one instead of being skipped. After 3 failures in a row a plan pauses and the customer is told why.
 
 `GET /api/cron/daily` with `Authorization: Bearer $CRON_SECRET` runs due plans and birthday reminders. It's safe to call more often than daily. Admins can also trigger it with **Run due plans**.
 
