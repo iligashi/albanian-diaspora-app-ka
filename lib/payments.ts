@@ -14,9 +14,12 @@ export type ChargeResult = { ok: true; providerReference: string } | { ok: false
 export interface PaymentProvider {
   readonly name: string
   readonly isTest: boolean
-  /** The amount carries its currency, so a provider can never be asked to charge "3599" of an unknown currency. */
-  charge(input: { amount: Money; description: string; reference: string; customerId: string }): Promise<ChargeResult>
-  refund(input: { providerReference: string; amount: Money }): Promise<ChargeResult>
+  /**
+   * The amount carries its currency, so a provider can never be asked to charge "3599" of an unknown currency.
+   * `idempotencyKey` identifies this one attempt: a provider that supports it must not move money twice for the same key.
+   */
+  charge(input: { amount: Money; description: string; reference: string; customerId: string; idempotencyKey: string }): Promise<ChargeResult>
+  refund(input: { providerReference: string; amount: Money; idempotencyKey: string }): Promise<ChargeResult>
 }
 
 /** Approves every charge instantly. No money moves. Clearly labelled as test mode in the UI. */

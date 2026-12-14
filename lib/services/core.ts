@@ -2,7 +2,7 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 import type { Model, Types } from "mongoose"
 import { assertTransition, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
-import { Notification, Transaction, type SubjectKind } from "../models"
+import { Notification, PaymentAttempt, Transaction, type PaymentAttemptDoc, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
 import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
 import { cardPayments, paymentProvider } from "../payments"
@@ -75,35 +75,88 @@ export function currencyOf(record: { currency?: string | null }): Currency {
 /** A new id for one operation (placing an order, cancelling it), shared by its events and ledger entries. */
 export const newCorrelationId = () => randomUUID()
 
-/** Charges the customer and records the attempt in the ledger, whatever the outcome. */
+type Outcome = { ok: true; providerReference: string } | { ok: false; reason: string }
+
+/** A fresh key for one payment attempt, sent to the provider so a retry of it can't move money twice. */
+const newAttemptKey = () => `pa_${randomUUID().replace(/-/g, "")}`
+
+/**
+ * Writes an attempt's outcome to the `Transaction` ledger. Safe to repeat: the entry
+ * is unique per attempt, so the scheduled job can write ones a crash left out.
+ */
+export async function recordAttemptInLedger(attempt: PaymentAttemptDoc) {
+  if (attempt.status !== "succeeded" && attempt.status !== "failed") return
+  try {
+    await Transaction.create({
+      customer: attempt.customer,
+      subjectKind: attempt.subjectKind,
+      subjectId: attempt.subjectId,
+      subjectReference: attempt.subjectReference,
+      correlationId: attempt.correlationId,
+      description: attempt.description,
+      type: attempt.type,
+      amountCents: attempt.amountCents,
+      currency: currencyOf(attempt),
+      provider: attempt.provider,
+      providerReference: attempt.providerReference,
+      wallet: attempt.wallet,
+      status: attempt.status,
+      failureReason: attempt.failureReason,
+      attempt: attempt._id,
+    })
+  } catch (error) {
+    if ((error as { code?: number }).code !== 11000) throw error // already in the ledger
+  }
+}
+
+/**
+ * Gives an attempt the provider's answer, then writes it to the ledger. The answer is
+ * stored first: it's the fact the ledger entry is rebuilt from if a crash comes in
+ * between. A late answer, arriving after the scheduled job gave up and marked the
+ * attempt `unknown`, still counts: the provider's word settles it. The ledger is
+ * always written from what was stored, never from an answer that wasn't.
+ */
+async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcome) {
+  const done = {
+    status: result.ok ? ("succeeded" as const) : ("failed" as const),
+    providerReference: result.ok ? result.providerReference : undefined,
+    failureReason: result.ok ? undefined : result.reason,
+    completedAt: new Date(),
+  }
+  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done }, { new: true }).lean<PaymentAttemptDoc>()
+  await recordAttemptInLedger(stored ?? (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!)
+}
+
+/**
+ * Charges the customer. A `PaymentAttempt` is written before the provider (or wallet)
+ * is asked, carrying the idempotency key sent with the request; the answer is stored on
+ * it and then written to the `Transaction` ledger, whatever the outcome.
+ */
 export async function charge(subject: Subject, amount: Money, source: PaymentSource = { type: "card" }, correlationId?: string) {
   const { debitWallet, rewardReferral } = await import("./wallet")
-  let provider: string
-  let result: { ok: true; providerReference: string } | { ok: false; reason: string }
-  if (source.type === "wallet") {
-    provider = "wallet"
-    result = await debitWallet(source.walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description })
-  } else {
-    const card = paymentProvider()
-    provider = card.name
-    result = await card.charge({ amount, description: subject.description, reference: subject.reference, customerId: subject.customer.toString() })
-  }
-  await Transaction.create({
-    customer: subject.customer,
-    subjectKind: subject.kind,
-    subjectId: subject.id,
-    subjectReference: subject.reference,
-    correlationId,
-    description: subject.description,
-    type: "charge",
-    amountCents: amount.amount,
-    currency: amount.currency,
-    provider,
-    providerReference: result.ok ? result.providerReference : undefined,
-    wallet: source.type === "wallet" ? source.walletId : undefined,
-    status: result.ok ? "succeeded" : "failed",
-    failureReason: result.ok ? undefined : result.reason,
-  })
+  const card = source.type === "card" ? paymentProvider() : null
+  const attempt = (
+    await PaymentAttempt.create({
+      type: "charge",
+      customer: subject.customer,
+      subjectKind: subject.kind,
+      subjectId: subject.id,
+      subjectReference: subject.reference,
+      description: subject.description,
+      correlationId,
+      amountCents: amount.amount,
+      currency: amount.currency,
+      method: source.type,
+      provider: card ? card.name : "wallet",
+      wallet: source.type === "wallet" ? source.walletId : undefined,
+      idempotencyKey: newAttemptKey(),
+    })
+  ).toObject() as PaymentAttemptDoc
+
+  const result: Outcome = card
+    ? await card.charge({ amount, description: subject.description, reference: subject.reference, customerId: subject.customer.toString(), idempotencyKey: attempt.idempotencyKey })
+    : await debitWallet((source as { walletId: string }).walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description })
+  await completeAttempt(attempt, result)
   if (result.ok) await rewardReferral(subject.customer)
   return result
 }
@@ -112,7 +165,8 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
  * Refunds the successful charge for a subject back to where it came from (card
  * or wallet). Safe to call twice: it refuses to refund more than was charged.
  * Returns "refunded" once the whole charge is back with the customer, "none" when
- * nothing was charged; throws when the provider refuses.
+ * nothing was charged; throws when the provider refuses. Recorded as a refund
+ * attempt first, like a charge.
  */
 export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string): Promise<"refunded" | "none"> {
   const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
@@ -126,29 +180,34 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationI
   const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
   if (!isPositive(amount)) return "refunded"
 
-  let result: { ok: true; providerReference: string } | { ok: false; reason: string }
-  if (original.provider === "wallet" && original.wallet) {
+  const toWallet = original.provider === "wallet" && Boolean(original.wallet)
+  const attempt = (
+    await PaymentAttempt.create({
+      type: "refund",
+      customer: original.customer,
+      subjectKind: kind,
+      subjectId: id,
+      subjectReference: original.subjectReference,
+      description: `Refund: ${original.description}`,
+      correlationId,
+      amountCents: amount.amount,
+      currency: amount.currency,
+      method: toWallet ? "wallet" : "card",
+      provider: original.provider,
+      wallet: original.wallet,
+      idempotencyKey: newAttemptKey(),
+      refundOf: original.attempt,
+    })
+  ).toObject() as PaymentAttemptDoc
+
+  let result: Outcome
+  if (toWallet) {
     const { creditWallet } = await import("./wallet")
-    result = await creditWallet(original.wallet, original.customer, amount, "refund", `Refund: ${original.description}`, { kind, id, description: original.description })
+    result = await creditWallet(original.wallet!, original.customer, amount, "refund", `Refund: ${original.description}`, { kind, id, description: original.description })
   } else {
-    result = await paymentProvider().refund({ providerReference: original.providerReference!, amount })
+    result = await paymentProvider().refund({ providerReference: original.providerReference!, amount, idempotencyKey: attempt.idempotencyKey })
   }
-  await Transaction.create({
-    customer: original.customer,
-    subjectKind: kind,
-    subjectId: id,
-    subjectReference: original.subjectReference,
-    description: `Refund: ${original.description}`,
-    correlationId,
-    type: "refund",
-    amountCents: amount.amount,
-    currency: amount.currency,
-    provider: original.provider,
-    wallet: original.wallet,
-    providerReference: result.ok ? result.providerReference : undefined,
-    status: result.ok ? "succeeded" : "failed",
-    failureReason: result.ok ? undefined : result.reason,
-  })
+  await completeAttempt(attempt, result)
   if (!result.ok) throw new AppError("The refund could not be processed. Please contact support.")
   return "refunded"
 }

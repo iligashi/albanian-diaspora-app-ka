@@ -366,12 +366,103 @@ const transactionSchema = new Schema(
     wallet: { type: Schema.Types.ObjectId, ref: "Wallet" },
     status: { type: String, enum: ["succeeded", "failed"], required: true },
     failureReason: String,
+    /** The attempt this entry records. Unique: an attempt is written to the ledger once. */
+    attempt: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
   },
   { timestamps: true },
 )
 transactionSchema.index({ subjectKind: 1, subjectId: 1 })
+transactionSchema.index({ attempt: 1 }, { unique: true, partialFilterExpression: { attempt: { $exists: true } } })
 export type TransactionDoc = InferSchemaType<typeof transactionSchema> & { _id: Types.ObjectId }
 export const Transaction = model("Transaction", transactionSchema)
+
+/**
+ * pending: written, provider called (or about to be) and no answer recorded yet ·
+ * succeeded / failed: the provider's answer · unknown: stayed pending too long, so
+ * nobody knows if money moved; support checks the provider for its key.
+ */
+export const PAYMENT_ATTEMPT_STATUSES = ["pending", "succeeded", "failed", "unknown"] as const
+export type PaymentAttemptStatus = (typeof PAYMENT_ATTEMPT_STATUSES)[number]
+
+/**
+ * One call to move money for an order: a charge, or a refund of one. Written before the
+ * provider is called and given its answer before the `Transaction` ledger entry, so a
+ * crash anywhere leaves a record of what was asked and, if known, what happened.
+ */
+const paymentAttemptSchema = new Schema(
+  {
+    type: { type: String, enum: ["charge", "refund"], required: true },
+    customer: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    subjectKind: { type: String, enum: SUBJECT_KINDS, required: true },
+    subjectId: { type: Schema.Types.ObjectId, required: true },
+    subjectReference: { type: String, required: true },
+    description: { type: String, required: true },
+    correlationId: String,
+    amountCents: { type: Number, required: true, min: 1 },
+    currency: currencyField,
+    /** "card" goes through the payment provider; "wallet" through the wallet ledger. */
+    method: { type: String, enum: ["card", "wallet"], required: true },
+    /** Provider name, e.g. "test", or "wallet". */
+    provider: { type: String, required: true },
+    wallet: { type: Schema.Types.ObjectId, ref: "Wallet" },
+    /** Sent to the provider with the request, so a retry of this same attempt can't move money twice. */
+    idempotencyKey: { type: String, required: true, unique: true },
+    status: { type: String, enum: PAYMENT_ATTEMPT_STATUSES, required: true, default: "pending" },
+    providerReference: String,
+    failureReason: String,
+    /** For a refund: the charge attempt it reverses. */
+    refundOf: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
+    completedAt: Date,
+    /** When support was told about an `unknown` attempt. Unset until the alert went out, so a failed one is retried. */
+    alertedAt: Date,
+  },
+  { timestamps: true },
+)
+paymentAttemptSchema.index({ subjectKind: 1, subjectId: 1, createdAt: 1 })
+paymentAttemptSchema.index({ status: 1, createdAt: 1 })
+paymentAttemptSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
+export type PaymentAttemptDoc = InferSchemaType<typeof paymentAttemptSchema> & { _id: Types.ObjectId }
+export const PaymentAttempt = model("PaymentAttempt", paymentAttemptSchema)
+
+/**
+ * received: stored, not handled yet · processed: handled · ignored: nothing to do
+ * (unknown type or reference) · failed: handling threw; `lastError` says why, and it can
+ * be replayed.
+ */
+export const PROVIDER_EVENT_STATUSES = ["received", "processed", "ignored", "failed"] as const
+export type ProviderEventStatus = (typeof PROVIDER_EVENT_STATUSES)[number]
+
+/**
+ * A notification from a payment provider (a webhook), stored as received before it is
+ * acknowledged or acted on. Unique per provider and event id, so a redelivered event
+ * is recognised and handled once. The raw payload is kept for audit.
+ */
+const providerEventSchema = new Schema(
+  {
+    provider: { type: String, required: true },
+    eventId: { type: String, required: true },
+    /** The provider's own event type, kept as sent (e.g. "payment_intent.succeeded"). */
+    type: { type: String, required: true },
+    /** The provider payment or refund the event is about, when it names one. */
+    providerReference: String,
+    payload: { type: Schema.Types.Mixed, required: true },
+    /** Whether the signature was checked against the raw body. Unverified events are never acted on. */
+    signatureVerified: { type: Boolean, required: true },
+    status: { type: String, enum: PROVIDER_EVENT_STATUSES, required: true, default: "received" },
+    /** Handling attempts so far, and the last error if one failed. */
+    attempts: { type: Number, required: true, default: 0, min: 0 },
+    lastError: String,
+    processedAt: Date,
+    /** The attempt the event was matched to, once handled. */
+    attempt: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
+  },
+  { timestamps: true },
+)
+providerEventSchema.index({ provider: 1, eventId: 1 }, { unique: true })
+providerEventSchema.index({ status: 1, createdAt: 1 })
+providerEventSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
+export type ProviderEventDoc = InferSchemaType<typeof providerEventSchema> & { _id: Types.ObjectId }
+export const ProviderEvent = model("ProviderEvent", providerEventSchema)
 
 // ---------------------------------------------------------------- notifications
 
@@ -479,6 +570,8 @@ const walletFundingSchema = new Schema(
     status: { type: String, enum: WALLET_FUNDING_STATUSES, required: true, default: "pending" },
     failureReason: String,
     entry: { type: Schema.Types.ObjectId, ref: "WalletEntry" },
+    /** When the payer and support were told about an `unknown` top-up. Unset until sent, so a failed alert is retried. */
+    alertedAt: Date,
   },
   { timestamps: true },
 )
