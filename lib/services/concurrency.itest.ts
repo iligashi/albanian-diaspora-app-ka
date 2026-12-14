@@ -148,7 +148,26 @@ describe("status changes apply once", () => {
     // Both can win only one after the other: the pause lands, then the cancel reads "paused" and
     // cancels it, which is allowed. Never the reverse, so a cancelled plan is never paused again.
     assert.ok(won === 1 || (won === 2 && status === "cancelled"), `${won} winners, ended ${status}`)
-    await assert.rejects(plans.setPlanStatus(arbenId, id, status === "paused" ? "paused" : "active"), status === "paused" ? CONFLICT : /not found/)
+    await assert.rejects(plans.setPlanStatus(arbenId, id, status === "paused" ? "paused" : "active"), CONFLICT)
+  })
+
+  it("a change that reaches a plan after its cancel is told it was cancelled, a conflict like any other", async () => {
+    // The other order the race above can take: the cancel lands before the pause even reads the plan.
+    const recipient = (await M.Recipient.findOne({ owner: arbenId }).lean())!
+    const plan = await plans.createPlan(arbenId, {
+      kind: "bill",
+      title: "Water, cancelled first",
+      recipientId: recipient._id.toString(),
+      interval: "monthly",
+      payWith: "card",
+      firstOccurrence: new Date(Date.now() + 7 * 864e5),
+      bill: { provider: "kru-prishtina", accountNumber: "W-78", amountCents: 1890 },
+    })
+    const id = plan._id.toString()
+    await plans.setPlanStatus(arbenId, id, "cancelled")
+    for (const to of ["paused", "active", "cancelled"] as const) {
+      await assert.rejects(plans.setPlanStatus(arbenId, id, to), (e: Error) => (e as { code?: string }).code === "stale_state" && /already cancelled/.test(e.message))
+    }
   })
 })
 

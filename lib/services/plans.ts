@@ -73,8 +73,10 @@ function newPlan(customerId: string, input: PlanInput, nextOccurrence: Date) {
 }
 
 export async function setPlanStatus(customerId: string, planId: string, status: "active" | "paused" | "cancelled") {
-  const plan = await Plan.findOne({ _id: planId, customer: customerId, status: { $ne: "cancelled" } }).lean<PlanDoc>()
+  const plan = await Plan.findOne({ _id: planId, customer: customerId }).lean<PlanDoc>()
   if (!plan) throw new AppError("Plan not found.")
+  // A cancelled plan is final, and no longer listed: a change from a stale tab, or one racing
+  // the cancel, is told it was cancelled, not that the plan is gone (it can move nowhere).
   if (!PLAN_MOVES[status].includes(plan.status)) throw new ConflictError(`This plan is already ${plan.status}. Refresh to see its current state.`)
   const set: Record<string, unknown> = { status }
   if (status === "active") {
