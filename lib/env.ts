@@ -1,5 +1,6 @@
 import "server-only"
 import { z } from "zod"
+import { APP_ENVS, resolveAppEnv, type AppEnv } from "./domain/app-env"
 import { FeatureConfigError, parseFeatures } from "./domain/features"
 
 const schema = z.object({
@@ -8,16 +9,14 @@ const schema = z.object({
   NEXT_PUBLIC_APP_URL: z.string().url().default("http://localhost:3000"),
   PAYMENT_PROVIDER: z.enum(["test"]).default("test"),
   /**
-   * Lets a production build use the test provider, for demo deployments only. Without it,
-   * card payments are refused in production so no order is accepted without payment.
+   * Where the app runs: development, staging, demo or production (lib/domain/app-env.ts).
+   * Unset, a production build is production, where card payments need a provider that
+   * moves real money and no setting allows the test provider (review finding DC-005).
    */
-  ALLOW_TEST_PAYMENTS: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((value) => value === "true"),
+  APP_ENV: z.enum(APP_ENVS).optional(),
   /**
    * Signs the test provider's webhooks (/api/webhooks/test). Leave unset to refuse them.
-   * Never accepted where test payments are refused (production without ALLOW_TEST_PAYMENTS).
+   * Only accepted where the app takes test payments, never in production.
    */
   TEST_WEBHOOK_SECRET: z.string().min(32, "TEST_WEBHOOK_SECRET must be at least 32 characters").optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
@@ -37,7 +36,7 @@ const schema = z.object({
     }),
 })
 
-export type Env = z.infer<typeof schema>
+export type Env = Omit<z.infer<typeof schema>, "APP_ENV"> & { APP_ENV: AppEnv }
 
 let cached: Env | null = null
 
@@ -55,8 +54,21 @@ export function env(): Env {
   if (parsed.data.NODE_ENV === "production" && parsed.data.MONGODB_URI === "memory") {
     throw new Error("MONGODB_URI=memory is for local development only.")
   }
-  cached = parsed.data
+  const APP_ENV = resolveAppEnv(parsed.data)
+  if (parsed.data.NODE_ENV === "production" && APP_ENV === "development") {
+    throw new Error("APP_ENV=development is for local development only: a deployment is staging, demo or production.")
+  }
+  cached = { ...parsed.data, APP_ENV }
   return cached
+}
+
+/**
+ * Where the app runs, read without the rest of env(): the root layout reads it while
+ * `next build` prerenders pages, where the app's secrets needn't be set. env() reports
+ * an invalid APP_ENV; here it counts as production.
+ */
+export function appEnv(): AppEnv {
+  return resolveAppEnv(process.env)
 }
 
 /** For tests that change the environment: the next env() call reads it again. */

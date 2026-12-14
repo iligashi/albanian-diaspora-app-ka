@@ -156,21 +156,25 @@ describe("webhook signatures", () => {
     }
   })
 
-  it("test webhooks are refused in production unless test payments are allowed there", async () => {
+  it("test webhooks are refused in production, even with the old ALLOW_TEST_PAYMENTS opt-in, and accepted on a demo deployment", async () => {
     const { webhookAdapter } = await import("../webhooks")
-    const saved = { NODE_ENV: process.env.NODE_ENV, MONGODB_URI: process.env.MONGODB_URI, ALLOW: process.env.ALLOW_TEST_PAYMENTS }
-    Object.assign(process.env, { NODE_ENV: "production", MONGODB_URI: "mongodb://unused" })
+    const vars = process.env as Record<string, string | undefined>
+    const keys = ["NODE_ENV", "MONGODB_URI", "APP_ENV", "ALLOW_TEST_PAYMENTS"]
+    const saved = keys.map((key) => [key, vars[key]] as const)
+    Object.assign(vars, { NODE_ENV: "production", MONGODB_URI: "mongodb://unused", ALLOW_TEST_PAYMENTS: "true" })
+    delete vars.APP_ENV
     try {
       envModule.resetEnvForTests()
       assert.equal(webhookAdapter("test"), null)
-      process.env.ALLOW_TEST_PAYMENTS = "true"
+      vars.APP_ENV = "demo"
       envModule.resetEnvForTests()
       assert.notEqual(webhookAdapter("test"), null)
     } finally {
-      for (const [k, v] of Object.entries({ NODE_ENV: saved.NODE_ENV, MONGODB_URI: saved.MONGODB_URI, ALLOW_TEST_PAYMENTS: saved.ALLOW })) {
-        if (v === undefined) delete process.env[k]
-        else process.env[k] = v
+      for (const [key, value] of saved) {
+        if (value === undefined) delete vars[key]
+        else vars[key] = value
       }
+      envModule.resetEnvForTests()
     }
   })
 })

@@ -21,7 +21,8 @@ Last checked: 2026-12-12, deployment of `main` at `4156df1`.
 | `MONGODB_URI` | yes (sensitive) | Must name the database: `...mongodb.net/diaspora-connect?retryWrites=true&w=majority` |
 | `SESSION_SECRET` | yes (sensitive) | 48 random bytes, base64url |
 | `NEXT_PUBLIC_APP_URL` | yes, but stale | Still the old `v0-new-project-…` address; set it to `https://disaspora-connect.vercel.app`. Only validated today, not read, so nothing breaks meanwhile |
-| `ALLOW_TEST_PAYMENTS` | yes, `true` | Demo only. Remove before taking real money; checkout is then refused until a real provider exists |
+| `APP_ENV` | **no** | Unset means production: checkout refuses card payments until a real provider is integrated, and no setting changes that. Set `demo` only while this deployment is a public demo: it then takes test payments, every page says so, and search engines are asked not to list it. Never on a deployment that takes real orders |
+| `ALLOW_TEST_PAYMENTS` | yes, `true` | **No longer read** (review finding DC-005): it used to let production take test payments. Delete it |
 | `TEST_WEBHOOK_SECRET` | no | Leave unset in production. Only for exercising the webhook inbox; a real provider will bring its own secret |
 | `CRON_SECRET` | **no** | Needed before scheduling the daily job |
 | `FEATURES` | no | Empty means gift delivery only, which is the launch scope |
@@ -30,11 +31,12 @@ Changing a variable only takes effect on the next deployment (Deployments, then 
 
 ## Still to do
 
-1. **Create the admin.** Put the production `MONGODB_URI`, `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (12+ characters) in `.env.local`, run `npm run seed`, then set `MONGODB_URI` back to `memory`. Use an email that has **not** signed up already: `ensureAdmin` leaves an existing account untouched and does not promote it.
-2. **Schedule the daily job.** Add `CRON_SECRET` (24+ characters) on Vercel and redeploy. Vercel Cron on the Hobby plan runs at most once a day; for hourly deadline alerts use an external scheduler such as a GitHub Actions `schedule` workflow calling the route with `Authorization: Bearer $CRON_SECRET`.
-3. **Backups.** The free Atlas tier has no backups. Move to a paid tier, or schedule `mongodump`, before real orders.
-4. **Network access.** Atlas allows `0.0.0.0/0` because Vercel has no fixed outbound IPs on Hobby. The database password is the only barrier; keep it long and random, and rotate it if it leaks.
-5. **Vercel account.** Turn on two-factor authentication for the account that owns the project.
+1. **Decide what this deployment is** (review finding DC-005). Production no longer takes test payments, and `ALLOW_TEST_PAYMENTS` no longer overrides that, so after the next deploy checkout refuses card payments here. To keep it as a public demo, set `APP_ENV=demo` and redeploy. To prepare it for real orders, leave `APP_ENV` unset: checkout stays closed until a real provider is integrated. Delete `ALLOW_TEST_PAYMENTS` either way. Preview deployments are production builds too: set `APP_ENV=staging` for the Preview environment to try checkout there.
+2. **Create the admin.** Put the production `MONGODB_URI`, `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` (12+ characters) in `.env.local`, run `npm run seed`, then set `MONGODB_URI` back to `memory`. Use an email that has **not** signed up already: `ensureAdmin` leaves an existing account untouched and does not promote it.
+3. **Schedule the daily job.** Add `CRON_SECRET` (24+ characters) on Vercel and redeploy. Vercel Cron on the Hobby plan runs at most once a day; for hourly deadline alerts use an external scheduler such as a GitHub Actions `schedule` workflow calling the route with `Authorization: Bearer $CRON_SECRET`.
+4. **Backups.** The free Atlas tier has no backups. Move to a paid tier, or schedule `mongodump`, before real orders.
+5. **Network access.** Atlas allows `0.0.0.0/0` because Vercel has no fixed outbound IPs on Hobby. The database password is the only barrier; keep it long and random, and rotate it if it leaks.
+6. **Vercel account.** Turn on two-factor authentication for the account that owns the project.
 
 ## Checks after a deploy
 
@@ -42,3 +44,4 @@ Changing a variable only takes effect on the next deployment (Deployments, then 
 - `GET /api/health` returns `200` (database answers) rather than `503`.
 - `GET /api/cron/daily` without a token returns `401`. A `500` here means the environment is incomplete; the runtime log names the missing variable.
 - Signing up creates a document in `diaspora-connect.users`.
+- A gift's order form says card payments aren't available yet on production, until a real provider exists. On a demo, every page starts with the "Demo site" banner and the form says "Test mode".

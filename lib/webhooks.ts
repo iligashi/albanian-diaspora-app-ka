@@ -92,11 +92,11 @@ function testAdapter(secret: string): WebhookAdapter {
 
 /**
  * The adapter for a provider, or null when its webhooks aren't accepted here. The test
- * provider's need a secret, and are refused wherever test payments are (production
- * without the demo opt-in, threat model P1): there, no test event can settle anything.
+ * provider's need a secret, and are only accepted where the app takes test payments,
+ * never in production (review finding DC-005): there, no test event can settle anything.
  */
 export function webhookAdapter(provider: string): WebhookAdapter | null {
   const { TEST_WEBHOOK_SECRET } = env()
-  if (provider === "test" && TEST_WEBHOOK_SECRET && cardPayments() !== "unavailable") return testAdapter(TEST_WEBHOOK_SECRET)
+  if (provider === "test" && TEST_WEBHOOK_SECRET && cardPayments() === "test") return testAdapter(TEST_WEBHOOK_SECRET)
   return null
 }

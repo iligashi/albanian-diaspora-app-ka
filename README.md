@@ -122,7 +122,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `SESSION_SECRET` | yes | At least 32 characters; signs session cookies |
 | `NEXT_PUBLIC_APP_URL` | no | Public URL used for absolute links (default `http://localhost:3000`) |
 | `PAYMENT_PROVIDER` | no | `test` is the only provider today: approves instantly, moves no money |
-| `ALLOW_TEST_PAYMENTS` | no | `true` lets a production build use the test provider, for demo deployments only. Without it, production refuses card payments. |
+| `APP_ENV` | no | Where the app runs: `development`, `staging`, `demo` or `production`. Unset, a production build is `production`: card payments need a provider that moves real money there, and no setting allows the test provider. `staging` and `demo` take test payments, say so on every page and ask search engines not to list them. |
 | `TEST_WEBHOOK_SECRET` | no | At least 32 characters; accepts signed test-provider webhooks at `/api/webhooks/test`. Ignored wherever test payments are refused |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
 | `FEATURES` | no | Capabilities beyond gift delivery: comma-separated `bills`, `bookings`, `plans`, `wallets`, `voice_notes`, or `all`. Empty (the default) is the gift-only launch pilot; see [launch scope](docs/product/launch-scope.md). Unknown names stop the app. |
@@ -237,7 +237,7 @@ Plans are placed ahead of their date (bills on the day, gifts 3 days and service
 
 ### Payments
 
-[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. In production it is refused, so checkout says card payments aren't available and no order is created, unless a demo deployment sets `ALLOW_TEST_PAYMENTS=true`. Adding Stripe means one more provider plus a webhook; order code doesn't change.
+[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. In production it is refused, with no setting to allow it, so checkout says card payments aren't available and no order is created. A public demo runs with `APP_ENV=demo`: it takes test payments and every page says it's a demo. Adding Stripe means one more provider plus a webhook; order code doesn't change.
 
 ## Testing
 
