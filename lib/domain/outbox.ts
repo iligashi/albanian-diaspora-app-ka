@@ -35,7 +35,10 @@ export function paymentEventType(attempt: { type: "charge" | "refund"; status: "
   return `${attempt.type === "refund" ? "refund" : "payment"}.${attempt.status}`
 }
 
-/** Delay before retrying a consumer that failed `attempts` times: 1, 2, 4… minutes, capped at an hour, with jitter. */
+/**
+ * Delay before retrying work that failed `attempts` times (an outbox consumer, a
+ * provider event): 1, 2, 4… minutes, capped at an hour, with jitter.
+ */
 export function retryDelayMs(attempts: number, random = Math.random) {
   const base = Math.min(60, 2 ** Math.max(0, attempts - 1)) * 60_000
   return Math.round(base * (0.8 + 0.4 * random()))

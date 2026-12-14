@@ -12,8 +12,9 @@ export const dynamic = "force-dynamic"
  *    the database.
  * 2. The event is stored, unique per provider and event id, before anything acts on
  *    it. A redelivery is recognised and acknowledged without being handled again.
- * 3. It's handled once stored. If that fails, it's still acknowledged: the event is
- *    safe in the inbox and the scheduled job retries it, rather than the provider
+ * 3. It's handled once stored, under a lease, so the scheduled job can't handle it at
+ *    the same time. If that fails, it's still acknowledged: the event is safe in the
+ *    inbox and the scheduled job retries it with backoff, rather than the provider
  *    resending it for days.
  */
 /**

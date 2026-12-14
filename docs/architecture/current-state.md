@@ -170,7 +170,12 @@ Bills, gifts and bookings all follow the same sequence:
   - The event is stored once, then handled by `processProviderEvent`. A redelivery is acknowledged as a duplicate and not handled again.
   - Handling settles a pending or `unknown` attempt with the provider's answer (writing the ledger once). When an attempt support was told was `unknown` gets settled, by a webhook or a late answer, support is told how it ended; that alert is tracked on the attempt (`flaggedUnknownAt`, `resolvedAlertAt`) and retried by the scheduled job, and marks an event that agrees with our records `processed`.
   - It never applies an event that disagrees on outcome, amount, currency, kind or reference: that goes to `needs_review` and support is alerted. Events about no payment of ours, or of types nothing acts on, are `ignored`.
-  - If handling throws, the event is still acknowledged; `retryProviderEvents` in the scheduled job retries it up to 5 times, then alerts support.
+  - Each event is handled under a lease (review finding DC-007). A worker claims it atomically (`claimEvent`): status `processing`, `leaseUntil` a minute ahead, `attempts` up by one. So the webhook and the scheduled job never handle the same event at once, and concurrent scheduled runs share due events out.
+    - The worker renews its lease while it works, so slow handling isn't mistaken for a stopped worker. A lease that runs out means the worker stopped (a crash or a timeout), and the next run takes the event over.
+    - The claim's number (`attempts`) fences off a worker whose lease ran out: only the latest claim can renew the lease or record the outcome.
+  - If handling throws, the event is still acknowledged, and becomes `failed`. `retryProviderEvents` in the scheduled job tries it again after a backoff (1, 2, 4, 8 minutes, with jitter). After 5 tries it's `dead_letter`: kept for support and never tried again by itself, as is an event whose last try stopped part way.
+  - Support is alerted about `needs_review` and `dead_letter` events with notices keyed per event and admin, so concurrent runs, and retries after a stop between sending and marking sent, can't send one twice. The payment alerts (an attempt left `unknown`, and how it ended) are keyed the same way.
+  - `webhooks.itest.ts` tests this with real races: a gate holds one worker inside handling while others try. Another worker or a scheduled run can't claim the event; a stopped worker's event is taken over only after its lease runs out; an overtaken worker can't overwrite the outcome; long handling keeps its lease; backoff, dead-lettering, and one alert per admin.
   - Only the test provider has an adapter today, and only with `TEST_WEBHOOK_SECRET` set where the app takes test payments, never in production. Moving an order on from an event is the outbox's job (tasks 23–24).
 - It is called **after** the status transition has committed. For gifts, the payment moves to `refunded` only once `refund()` has succeeded; if it throws, the payment stays `paid` and the order shows as "Refund not completed" in the support queue.
 
@@ -231,6 +236,7 @@ Every write that two people, two tabs or a person and a background job can make 
 | Shop approve/suspend, account enable/disable (admin) | Applies only if the status actually changes, so a repeat doesn't notify twice or overwrite who made the change and when. |
 | Plan pause/resume/cancel (customer) | Allowed moves only (cancelled is final), and compare-and-set on the status read. The runner pauses a failing plan only while it is still active, so it can't revive a plan the customer cancelled meanwhile. |
 | Plan runs | Claimed with a conditional update that also advances the next run (6.4). |
+| Provider events (webhook inbox) | Claimed atomically under a renewed lease, with the claim's number fencing off a worker whose lease ran out; support alerts keyed per event and admin (6.3, DC-007). |
 | Delivery and job photos | The step and the 6-photo limit are checked again in the write, after the upload. A refused upload's file is deleted. |
 | Booking rating recount | Written only if its review count isn't lower than the stored one, so a slower recount can't overwrite a newer one. |
 | Wallet balance changes | Numbered ledger entries, unique per position; the balance projection moves by compare-and-set (6.5). |
