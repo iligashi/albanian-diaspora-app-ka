@@ -138,7 +138,7 @@ describe("moving orders on from their payments", () => {
     const attempt = (await M.PaymentAttempt.findOne({ subjectId: order._id }).lean())!
     const [payment] = await eventsOf(attempt._id)
     assert.equal(payment.status, "done")
-    assert.deepEqual(payment.consumed, ["orders.settle-payment"])
+    assert.deepEqual([...payment.consumed].sort(), ["orders.settle-payment", "wallet.reward-referral"])
   })
 
   it("an order checkout finished itself is left alone, and nobody is told twice", async () => {

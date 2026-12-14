@@ -1,8 +1,9 @@
 import "server-only"
 import { retryDelayMs } from "../domain/outbox"
-import { Bill, Booking, GiftOrder, OutboxEvent, User, type BillDoc, type BookingDoc, type GiftOrderDoc, type OutboxEventDoc } from "../models"
+import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, User, type BillDoc, type BookingDoc, type GiftOrderDoc, type OutboxEventDoc } from "../models"
 import { ConflictError, notify } from "./core"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
+import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
 
 /**
@@ -83,37 +84,57 @@ const announcePaidOrders: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders]
+/**
+ * Pays a referral reward the payment earns (lib/services/wallet.ts): the customer's first
+ * successful payment, if they joined with an invite. Retried with the event until it's paid.
+ */
+const rewardReferrals: Consumer = {
+  name: "wallet.reward-referral",
+  types: ["payment.succeeded"],
+  async handle(event) {
+    const attempt = await PaymentAttempt.findById(event.aggregate!.id).select("customer").lean()
+    if (attempt) await rewardReferral(attempt.customer)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))
 }
 
 /**
- * Runs the consumers still owed for one event. An error backs the event off
+ * Runs the consumers still owed for one event. Consumers are independent: one waiting
+ * for its time, or failing, doesn't hold up the others. An error backs the event off
  * (retryDelayMs) and, after MAX_OUTBOX_ATTEMPTS, marks it failed and alerts support.
+ * The event is done when every consumer has finished.
  */
 export async function dispatchOutboxEvent(event: OutboxEventDoc, now = new Date()) {
+  let wakeAt: Date | undefined
+  const errors: string[] = []
   for (const consumer of consumersOf(event.type)) {
     if (event.consumed.includes(consumer.name)) continue
-    let outcome: Outcome
     try {
-      outcome = await consumer.handle(event, now)
+      const outcome = await consumer.handle(event, now)
+      if (outcome === "done") await OutboxEvent.updateOne({ _id: event._id }, { $addToSet: { consumed: consumer.name } })
+      else if (!wakeAt || outcome.later < wakeAt) wakeAt = outcome.later
     } catch (error) {
-      const attempts = event.attempts + 1
-      const message = (error instanceof Error ? error.message : String(error)).slice(0, 500)
-      const failed = attempts >= MAX_OUTBOX_ATTEMPTS
-      await OutboxEvent.updateOne(
-        { _id: event._id },
-        { $set: { attempts, lastError: `${consumer.name}: ${message}`, nextAttemptAt: new Date(now.getTime() + retryDelayMs(attempts)), ...(failed && { status: "failed" }) } },
-      )
-      return failed ? "failed" : "retrying"
+      errors.push(`${consumer.name}: ${(error instanceof Error ? error.message : String(error)).slice(0, 500)}`)
     }
-    if (outcome !== "done") {
-      await OutboxEvent.updateOne({ _id: event._id }, { $set: { nextAttemptAt: outcome.later } })
-      return "waiting"
-    }
-    await OutboxEvent.updateOne({ _id: event._id }, { $addToSet: { consumed: consumer.name } })
+  }
+  if (errors.length) {
+    const attempts = event.attempts + 1
+    const failed = attempts >= MAX_OUTBOX_ATTEMPTS
+    const retryAt = new Date(now.getTime() + retryDelayMs(attempts))
+    // A consumer that only waits isn't kept waiting longer by another one's backoff.
+    const nextAttemptAt = wakeAt && wakeAt < retryAt ? wakeAt : retryAt
+    await OutboxEvent.updateOne({ _id: event._id }, { $set: { attempts, lastError: errors.join("; "), nextAttemptAt, ...(failed && { status: "failed" }) } })
+    return failed ? "failed" : "retrying"
+  }
+  if (wakeAt) {
+    await OutboxEvent.updateOne({ _id: event._id }, { $set: { nextAttemptAt: wakeAt } })
+    return "waiting"
   }
   await OutboxEvent.updateOne({ _id: event._id, status: "pending" }, { $set: { status: "done", completedAt: now }, $unset: { lastError: 1 } })
   return "done"
