@@ -73,7 +73,7 @@ async function alertResolved(attempt: PaymentAttemptDoc, source?: string) {
   if (!attempt.flaggedUnknownAt || attempt.resolvedAlertAt || (attempt.status !== "succeeded" && attempt.status !== "failed")) return
   await notifyAdmins(
     `Payment ${attempt.subjectReference} ${attempt.status === "succeeded" ? "confirmed" : "failed"}`,
-    `${describe(attempt)} was ${attempt.status}${source ? ` according to ${source}` : ""}, after being marked unknown. Settle the order to match.`,
+    `${describe(attempt)} was ${attempt.status}${source ? ` according to ${source}` : ""}, after being marked unknown. The order is moved on to match by the scheduled job; check it if it hasn't changed within the hour.`,
   )
   await PaymentAttempt.updateOne({ _id: attempt._id, resolvedAlertAt: { $exists: false } }, { $set: { resolvedAlertAt: new Date() } })
 }

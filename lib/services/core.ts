@@ -4,6 +4,8 @@ import type { Model, Types } from "mongoose"
 import { assertTransition, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
 import { Notification, PaymentAttempt, Transaction, type PaymentAttemptDoc, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
+import { aggregateName, newEvent, paymentEventType } from "../domain/outbox"
+import { relaySoon } from "./outbox-relay"
 import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
 import { cardPayments, paymentProvider } from "../payments"
 
@@ -44,8 +46,16 @@ export function nextVersion(set: Record<string, unknown>, unset?: Record<string,
 export const CHANGED_ELSEWHERE = (what: string, reopen: string) =>
   `${what} was changed somewhere else (another tab, device or person) since you opened it, so your changes weren't saved. ${reopen} to see the latest version.`
 
-export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string) {
-  await Notification.create({ user: userId, title, body, href })
+/**
+ * Sends an in-app notification. With a `dedupeKey`, sending it again (a retried
+ * outbox consumer) is a no-op, so a retry can't notify anyone twice.
+ */
+export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string, dedupeKey?: string) {
+  try {
+    await Notification.create({ user: userId, title, body, href, dedupeKey })
+  } catch (error) {
+    if (!(dedupeKey && (error as { code?: number }).code === 11000)) throw error
+  }
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; reference: string; description: string; customer: Types.ObjectId }
@@ -123,8 +133,26 @@ export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcom
     failureReason: result.ok ? undefined : result.reason,
     completedAt: new Date(),
   }
-  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done }, { new: true }).lean<PaymentAttemptDoc>()
+  // Announced in the same update that stores the answer (outbox, task 23): whatever moves the order on hears of it.
+  const fact = newEvent({
+    type: paymentEventType({ type: attempt.type, status: done.status }),
+    producer: "payments",
+    aggregate: { type: "payment_attempt", id: String(attempt._id) },
+    correlationId: attempt.correlationId ?? newCorrelationId(),
+    occurredAt: done.completedAt,
+    data: {
+      subjectKind: attempt.subjectKind,
+      subjectId: String(attempt.subjectId),
+      subjectReference: attempt.subjectReference,
+      amountCents: attempt.amountCents,
+      currency: currencyOf(attempt),
+      providerReference: done.providerReference ?? null,
+      reason: done.failureReason ?? null,
+    },
+  })
+  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done, $push: { outbox: fact } }, { new: true }).lean<PaymentAttemptDoc>()
   await recordAttemptInLedger(stored ?? (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!)
+  if (stored) await relaySoon(PaymentAttempt, attempt._id)
 }
 
 /**
@@ -256,10 +284,20 @@ export async function transition<S extends string, D extends { _id: Types.Object
     { status: to, from, machine: machine.key, actor, by, note, correlationId, at },
     ...(opts.alsoRecord ?? []).map((e) => ({ status: e.status, machine: e.machine.key, actor, by, correlationId, at })),
   ]
+  // The fact, for the outbox: written in this same update, so it exists exactly when the change does.
+  const aggregate = aggregateName(model.modelName)
+  const fact = newEvent({
+    type: `${aggregate}.${to}`,
+    producer: "orders",
+    aggregate: { type: aggregate, id: String(doc._id) },
+    correlationId,
+    occurredAt: at,
+    data: { reference: ((doc as Record<string, unknown>).reference as string | undefined) ?? null, machine: machine.key, from, to, actor },
+  })
   const updated = await model
     .findOneAndUpdate(
       { ...opts.where, _id: doc._id, [field]: from } as never,
-      { $set: { [field]: to, ...set }, $push: { events: { $each: events } } } as never,
+      { $set: { [field]: to, ...set }, $push: { events: { $each: events }, outbox: fact } } as never,
       { returnDocument: "after" },
     )
     .lean<D>()
@@ -270,5 +308,6 @@ export async function transition<S extends string, D extends { _id: Types.Object
       throw error
     })
   if (!updated) throw new TransitionError("stale_state", "This item was just updated by someone else. Refresh and try again.")
+  await relaySoon(model, doc._id)
   return { updated, refunds: Boolean(rule.refunds), correlationId }
 }
