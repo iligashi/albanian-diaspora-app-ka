@@ -204,6 +204,18 @@ export function PaymentModeNote({ mode, className }: { mode: CardPayments; class
   )
 }
 
+/** On every page of a deployment that isn't production (staging, demo), so nobody takes it for the real service. */
+export function EnvironmentBanner({ label }: { label: string }) {
+  return (
+    <div className="flex items-center justify-center gap-2 bg-amber-100 px-4 py-1.5 text-center text-xs text-amber-950">
+      <FlaskConical className="size-3.5 shrink-0" />
+      <p>
+        <strong>{label}.</strong> Payments are simulated and no money moves. Please don&apos;t enter real personal details.
+      </p>
+    </div>
+  )
+}
+
 export function PriceBreakdown({ lines, total }: { lines: Array<[string, string]>; total: string }) {
   return (
     <div className="space-y-1.5 text-sm">

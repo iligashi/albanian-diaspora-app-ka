@@ -6,6 +6,7 @@
  * Reads .env.local / .env automatically.
  */
 import mongoose from "mongoose"
+import { allowsDemoData } from "../lib/domain/app-env"
 import { DEMO_ACCOUNTS, DEMO_PASSWORD, ensureAdmin, seedDemoData } from "../lib/seed"
 
 for (const file of [".env.local", ".env"]) {
@@ -34,7 +35,7 @@ async function main() {
   }
 
   if (process.argv.includes("--demo")) {
-    if (process.env.NODE_ENV === "production") throw new Error("Refusing to create demo data in production.")
+    if (!allowsDemoData(process.env)) throw new Error("Refusing to create demo data in production.")
     const created = await seedDemoData()
     console.info(created ? "Demo data created." : "Demo data already present.")
     console.info(`Demo logins (password "${DEMO_PASSWORD}"): ${Object.values(DEMO_ACCOUNTS).join(", ")}`)

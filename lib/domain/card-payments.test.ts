@@ -2,21 +2,19 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 import { cardPaymentsMode } from "./card-payments"
 
+const ELSEWHERE = ["development", "staging", "demo"] as const
+
 describe("cardPaymentsMode", () => {
-  it("allows the test provider outside production", () => {
-    assert.equal(cardPaymentsMode({ provider: "test", nodeEnv: "development", allowTestInProduction: false }), "test")
-    assert.equal(cardPaymentsMode({ provider: "test", nodeEnv: "test", allowTestInProduction: false }), "test")
+  it("takes simulated payments outside production", () => {
+    for (const appEnv of ELSEWHERE) assert.equal(cardPaymentsMode({ appEnv, providerIsTest: true }), "test")
   })
 
-  it("refuses the test provider in production by default", () => {
-    assert.equal(cardPaymentsMode({ provider: "test", nodeEnv: "production", allowTestInProduction: false }), "unavailable")
+  it("refuses simulated payments in production", () => {
+    assert.equal(cardPaymentsMode({ appEnv: "production", providerIsTest: true }), "unavailable")
   })
 
-  it("allows the test provider in production only when a demo deployment opts in", () => {
-    assert.equal(cardPaymentsMode({ provider: "test", nodeEnv: "production", allowTestInProduction: true }), "test")
-  })
-
-  it("treats any real provider as live", () => {
-    assert.equal(cardPaymentsMode({ provider: "stripe", nodeEnv: "production", allowTestInProduction: false }), "live")
+  it("takes real payments in production only", () => {
+    assert.equal(cardPaymentsMode({ appEnv: "production", providerIsTest: false }), "live")
+    for (const appEnv of ELSEWHERE) assert.equal(cardPaymentsMode({ appEnv, providerIsTest: false }), "unavailable")
   })
 })

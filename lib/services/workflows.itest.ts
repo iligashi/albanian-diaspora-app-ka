@@ -26,7 +26,9 @@ let media: typeof import("./media")
 let adminOrders: typeof import("./admin-orders")
 let AppError: typeof import("./core").AppError
 let GiftOrder: typeof import("../models").GiftOrder
+let env: typeof import("../env").env
 let resetEnvForTests: typeof import("../env").resetEnvForTests
+let cardPayments: typeof import("../payments").cardPayments
 const DEMO_ACCOUNTS = { customer: "arben@demo.test", giftVendor: "flora@demo.test", serviceVendor: "pastrim@demo.test" }
 
 let server: MongoMemoryServer
@@ -52,7 +54,8 @@ before(async () => {
   adminOrders = await import("./admin-orders")
   ;({ AppError } = await import("./core"))
   ;({ GiftOrder } = await import("../models"))
-  ;({ resetEnvForTests } = await import("../env"))
+  ;({ env, resetEnvForTests } = await import("../env"))
+  ;({ cardPayments } = await import("../payments"))
   const { seedDemoData } = await import("../seed")
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("workflow-tests"))
@@ -113,15 +116,17 @@ describe("bills", () => {
   })
 })
 
-describe("card payments in production", () => {
+describe("card payments on a deployment (review finding DC-005)", () => {
   const vars = process.env as Record<string, string | undefined>
   // MONGODB_URI is only read by env() here (the tests connect directly), but production refuses "memory".
-  const saved = { NODE_ENV: vars.NODE_ENV, ALLOW_TEST_PAYMENTS: vars.ALLOW_TEST_PAYMENTS, MONGODB_URI: vars.MONGODB_URI }
-  function asProduction(allowTestPayments: boolean) {
-    vars.NODE_ENV = "production"
-    vars.MONGODB_URI = "mongodb://unused"
-    if (allowTestPayments) vars.ALLOW_TEST_PAYMENTS = "true"
-    else delete vars.ALLOW_TEST_PAYMENTS
+  const saved = { NODE_ENV: vars.NODE_ENV, APP_ENV: vars.APP_ENV, ALLOW_TEST_PAYMENTS: vars.ALLOW_TEST_PAYMENTS, MONGODB_URI: vars.MONGODB_URI }
+  /** A production build, as deployed with these variables (unset when not given). */
+  function deployed(set: { APP_ENV?: string; ALLOW_TEST_PAYMENTS?: string } = {}) {
+    Object.assign(vars, { NODE_ENV: "production", MONGODB_URI: "mongodb://unused" })
+    for (const key of ["APP_ENV", "ALLOW_TEST_PAYMENTS"] as const) {
+      if (set[key] === undefined) delete vars[key]
+      else vars[key] = set[key]
+    }
     resetEnvForTests()
   }
   after(() => {
@@ -135,17 +140,37 @@ describe("card payments in production", () => {
     return orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(2), message: undefined })
   }
 
-  it("refuses the test provider before creating anything", async () => {
-    asProduction(false)
+  it("refuses the test provider in production before creating anything", async () => {
+    deployed()
     const [ordersBefore, chargesBefore] = await Promise.all([GiftOrder.countDocuments(), Transaction.countDocuments()])
     await assert.rejects(tryGiftOrder(), (e: Error) => e instanceof AppError && /aren't available yet/.test(e.message))
     assert.equal(await GiftOrder.countDocuments(), ordersBefore)
     assert.equal(await Transaction.countDocuments(), chargesBefore)
   })
 
-  it("takes test payments in production only when a demo deployment opts in", async () => {
-    asProduction(true)
-    assert.equal((await tryGiftOrder()).paymentStatus, "paid")
+  it("has no setting that lets production take test payments: the old ALLOW_TEST_PAYMENTS opt-in does nothing", async () => {
+    for (const appEnv of [undefined, "production"]) {
+      deployed({ APP_ENV: appEnv, ALLOW_TEST_PAYMENTS: "true" })
+      assert.equal(cardPayments(), "unavailable")
+      const ordersBefore = await GiftOrder.countDocuments()
+      await assert.rejects(tryGiftOrder(), (e: Error) => e instanceof AppError && /aren't available yet/.test(e.message))
+      assert.equal(await GiftOrder.countDocuments(), ordersBefore)
+    }
+  })
+
+  it("takes test payments on a demo or staging deployment, which says so on every page", async () => {
+    for (const appEnv of ["demo", "staging"]) {
+      deployed({ APP_ENV: appEnv })
+      assert.equal(cardPayments(), "test")
+      assert.equal((await tryGiftOrder()).paymentStatus, "paid")
+    }
+  })
+
+  it("won't run a deployment as development, or guess what a misspelt environment means", () => {
+    deployed({ APP_ENV: "development" })
+    assert.throws(() => env(), /APP_ENV=development is for local development only/)
+    deployed({ APP_ENV: "prod" })
+    assert.throws(() => env(), /APP_ENV/)
   })
 })
 
