@@ -217,6 +217,11 @@ export async function postWalletAttempt(attempt: PaymentAttemptDoc): Promise<Out
  * provider (or the wallet ledger, DC-002) moves the money once however often it's asked.
  */
 export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string): Promise<"refunded" | "none"> {
+  // The amount left is read from the ledger, so first write any row a crash kept out of it
+  // (an answered charge or refund whose Transaction was never written). One row per attempt.
+  const answered = await PaymentAttempt.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean<PaymentAttemptDoc[]>()
+  for (const attempt of answered) await recordAttemptInLedger(attempt)
+
   for (let round = 0; round < MAX_REFUND_ROUNDS; round++) {
     const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
     const original = charges.find((t) => t.type === "charge")

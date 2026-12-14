@@ -153,6 +153,24 @@ describe("partial failure", () => {
   })
 })
 
+describe("ledger gaps", () => {
+  it("a succeeded refund whose ledger row was lost in a crash is counted, not refunded again", async () => {
+    const order = await paidGift()
+    const charge = (await M.PaymentAttempt.findOne({ subjectId: order._id, type: "charge" }).lean())!
+    // A refund from before reservations: answered, but the process stopped before the ledger write.
+    await M.PaymentAttempt.create({
+      type: "refund", customer: arben, subjectKind: "gift", subjectId: order._id, subjectReference: order.reference, description: "Refund: legacy",
+      amountCents: charge.amountCents, currency: "EUR", method: "card", provider: charge.provider, idempotencyKey: `pay_${new Types.ObjectId()}`,
+      status: "succeeded", providerReference: "test_re_legacy", completedAt: new Date(),
+    })
+    const keys = countProviderRefunds()
+    assert.equal(await core.refund("gift", order._id), "refunded")
+    assert.equal(keys.length, 0, "nothing sent to the provider")
+    const { charged, refunded: back } = await refunded(order._id)
+    assert.equal(back, charged)
+  })
+})
+
 describe("invariant", () => {
   it("over random bursts of refunds with random provider failures, a charge is refunded at most once, and fully once one succeeds", async () => {
     let seed = 7
