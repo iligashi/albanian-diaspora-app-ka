@@ -142,9 +142,12 @@ describe("status changes apply once", () => {
   it("a plan paused and cancelled at once ends up in one of the two, never resurrected", async () => {
     const plan = (await M.Plan.findOne({ customer: arbenId, status: "active" }).lean())!
     const id = plan._id.toString()
-    assert.equal(await winners([plans.setPlanStatus(arbenId, id, "cancelled"), plans.setPlanStatus(arbenId, id, "paused")]), 1)
+    const won = await winners([plans.setPlanStatus(arbenId, id, "cancelled"), plans.setPlanStatus(arbenId, id, "paused")])
     const status = (await M.Plan.findById(id).lean())!.status
     assert.ok(status === "cancelled" || status === "paused")
+    // Both can win only one after the other: the pause lands, then the cancel reads "paused" and
+    // cancels it, which is allowed. Never the reverse, so a cancelled plan is never paused again.
+    assert.ok(won === 1 || (won === 2 && status === "cancelled"), `${won} winners, ended ${status}`)
     await assert.rejects(plans.setPlanStatus(arbenId, id, status === "paused" ? "paused" : "active"), status === "paused" ? CONFLICT : /not found/)
   })
 })
