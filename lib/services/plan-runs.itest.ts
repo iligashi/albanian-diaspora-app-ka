@@ -181,6 +181,31 @@ describe("the plan and the customer hear of each run once", () => {
     assert.equal(await M.Notification.countDocuments({ user: arben, title: "Plan paused: Internet, empty wallet" }), 1)
   })
 
+  it("a plan already failing before runs were recorded keeps its count: one more failure pauses it", async () => {
+    const empty = await wallet.createFamilyWallet(arben, "Empty, legacy")
+    const id = await duePlan("Internet, legacy streak", empty._id.toString())
+    // As stored before this release: two failures in a row, no runs, no carried count.
+    await M.Plan.updateOne({ _id: id }, { $set: { consecutiveFailures: 2 }, $unset: { carriedFailures: 1 } })
+    await plans.runDuePlans()
+    const plan = (await M.Plan.findById(id).lean())!
+    assert.equal(plan.carriedFailures, 2)
+    assert.equal(plan.consecutiveFailures, 3)
+    assert.equal(plan.status, "paused")
+    assert.equal(await M.Notification.countDocuments({ user: arben, title: "Plan paused: Internet, legacy streak" }), 1)
+  })
+
+  it("a legacy count is dropped when the customer resumes the plan", async () => {
+    const empty = await wallet.createFamilyWallet(arben, "Empty, legacy resumed")
+    const id = await duePlan("Internet, legacy resumed", empty._id.toString())
+    await M.Plan.updateOne({ _id: id }, { $set: { consecutiveFailures: 2, status: "paused" }, $unset: { carriedFailures: 1 } })
+    await plans.setPlanStatus(arben, id.toString(), "active")
+    await makeDue(id)
+    await plans.runDuePlans()
+    const plan = (await M.Plan.findById(id).lean())!
+    assert.equal(plan.status, "active")
+    assert.equal(plan.consecutiveFailures, 1)
+  })
+
   it("failures before the customer resumed the plan don't count toward pausing it again", async () => {
     const empty = await wallet.createFamilyWallet(arben, "Empty again")
     const id = await duePlan("Internet, resumed", empty._id.toString())

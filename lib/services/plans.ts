@@ -81,7 +81,7 @@ export async function setPlanStatus(customerId: string, planId: string, status: 
     // Resuming skips any occurrences that passed while paused.
     let occurrence = plan.nextOccurrence
     while (runAtFor(plan.kind, occurrence) < new Date()) occurrence = nextOccurrenceAfter(occurrence, plan.interval)
-    Object.assign(set, { nextOccurrence: occurrence, nextRunAt: runAtFor(plan.kind, occurrence), consecutiveFailures: 0, resumedAt: new Date() })
+    Object.assign(set, { nextOccurrence: occurrence, nextRunAt: runAtFor(plan.kind, occurrence), consecutiveFailures: 0, resumedAt: new Date(), carriedFailures: 0 })
   }
   // Compare-and-set on the status we read: a cancel in another tab, or the runner
   // pausing the plan after repeated failures, must not be undone by a stale click.
@@ -172,7 +172,11 @@ async function placeOccurrence(plan: PlanDoc, run: PlanRunDoc): Promise<RunOutco
   }
 }
 
-/** Failed runs in a row, newest occurrence first, since the customer last resumed the plan. */
+/**
+ * Failed runs in a row, newest occurrence first, since the customer last resumed the
+ * plan. A streak that reaches back past the plan's first run continues the count it had
+ * before runs were recorded (`carriedFailures`).
+ */
 async function failuresInARow(plan: PlanDoc) {
   const recent = await PlanRun.find({ plan: plan._id, outcome: { $in: ["placed", "failed"] }, ...(plan.resumedAt && { recordedAt: { $gt: plan.resumedAt } }) })
     .sort({ occurrence: -1 })
@@ -180,7 +184,15 @@ async function failuresInARow(plan: PlanDoc) {
     .select("outcome")
     .lean()
   const lastPlaced = recent.findIndex((r) => r.outcome === "placed")
-  return lastPlaced === -1 ? recent.length : lastPlaced
+  if (lastPlaced !== -1) return lastPlaced
+  const wholeHistory = recent.length < MAX_CONSECUTIVE_FAILURES
+  return wholeHistory ? recent.length + (plan.carriedFailures ?? 0) : recent.length
+}
+
+/** Keeps a plan's failure count from before runs were recorded, before its first run replaces the count. Once per plan. */
+async function carryFailureCount(plan: PlanDoc) {
+  if (typeof plan.carriedFailures === "number") return
+  await Plan.updateOne({ _id: plan._id, carriedFailures: { $exists: false } }, { $set: { carriedFailures: plan.consecutiveFailures ?? 0 } })
 }
 
 /**
@@ -293,6 +305,7 @@ export async function runDuePlans(now = new Date(), limit = 100) {
   for (let i = 0; i < limit; i++) {
     const due = await Plan.findOne({ status: "active", nextRunAt: { $lte: now } }).sort({ nextRunAt: 1 }).lean<PlanDoc>()
     if (!due) break
+    await carryFailureCount(due)
     const run = await recordOccurrence(due, now)
     const following = nextOccurrenceAfter(due.nextOccurrence, due.interval)
     await Plan.updateOne(

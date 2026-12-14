@@ -185,7 +185,7 @@ Bills, gifts and bookings all follow the same sequence:
   - If nothing was placed and the customer paused or cancelled the plan meanwhile, the run ends `skipped`.
   - Only the holder of the latest lease (`attempts`) can record the outcome.
   - An error in one run is left for a later invocation and doesn't stop the others.
-- **Each run is counted and announced once.** The plan's `consecutiveFailures` is worked out from its runs, newest first, since it was last resumed (`resumedAt`), not incremented. A pause records the run that caused it (`pausedByRun`), so finishing that run again sends the same message, and the notice is keyed by run (`dedupeKey`).
+- **Each run is counted and announced once.** The plan's `consecutiveFailures` is worked out from its runs, newest first, since it was last resumed (`resumedAt`), not incremented. A streak that reaches back past the plan's first run continues the count the plan had before runs were recorded (`carriedFailures`, captured once and dropped on resume), so a plan already failing before this change still pauses on time. A pause records the run that caused it (`pausedByRun`), so finishing that run again sends the same message, and the notice is keyed by run (`dedupeKey`).
 - Overlapping runners can't place the same occurrence twice: the unique run, its lease and the order's key each prevent it. This is tested, including crashes before and after the order is placed.
 - A plan auto-pauses after 3 consecutive failures.
 - Resuming a plan skips occurrences that were missed.

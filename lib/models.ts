@@ -773,6 +773,12 @@ const planSchema = new Schema(
     lastResult: String,
     /** When the customer last resumed the plan: failures before it don't count toward pausing it again. */
     resumedAt: Date,
+    /**
+     * Failures in a row from before occurrences were recorded as runs, carried into the
+     * count until a run succeeds or the plan is resumed. Captured once, before the plan's
+     * first run; 0 for plans that never had a count of their own.
+     */
+    carriedFailures: Number,
     /** The run whose failures paused the plan, so finishing that run again tells the customer the same thing. */
     pausedByRun: { type: Schema.Types.ObjectId, ref: "PlanRun" },
     /** Idempotency key of the checkout that set the plan up, so retrying that checkout can't make a second plan. */
