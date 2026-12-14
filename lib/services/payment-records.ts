@@ -183,6 +183,15 @@ type Handled = { status: "processed" | "ignored" | "needs_review"; note?: string
 /** What became of a claimed event. */
 type EventOutcome = Handled["status"] | "failed" | "dead_letter"
 
+/** The time now. A worker reads it at each step: handling, or a whole run, takes a while. */
+type Clock = () => Date
+
+/** A clock that reads `now` at first and then moves on in real time (tests start it ahead). */
+function clockFrom(now: Date): Clock {
+  const startedAt = Date.now()
+  return () => new Date(now.getTime() + Date.now() - startedAt)
+}
+
 /** The payment attempt an answer is about: by the key we sent, else by the provider's reference. Always the provider's own. */
 async function attemptFor(provider: string, answer: ProviderAnswer) {
   if (answer.idempotencyKey) {
@@ -247,9 +256,9 @@ function claimEvent(now: Date, leaseMs: number, eventId?: Types.ObjectId) {
  * that runs long isn't taken for a stopped worker. A renewal never shortens the lease,
  * and changes nothing once the claim has been overtaken.
  */
-async function holdLease<T>(held: ProviderEventDoc, leaseMs: number, work: () => Promise<T>): Promise<T> {
+async function holdLease<T>(held: ProviderEventDoc, clock: Clock, leaseMs: number, work: () => Promise<T>): Promise<T> {
   const renewal = setInterval(() => {
-    ProviderEvent.updateOne({ _id: held._id, status: "processing", attempts: held.attempts }, { $max: { leaseUntil: new Date(Date.now() + leaseMs) } }).catch((error: unknown) =>
+    ProviderEvent.updateOne({ _id: held._id, status: "processing", attempts: held.attempts }, { $max: { leaseUntil: new Date(clock().getTime() + leaseMs) } }).catch((error: unknown) =>
       console.error(`[webhooks] couldn't renew the lease on ${held.provider} event ${held.eventId}`, error),
     )
   }, leaseMs / 3)
@@ -277,22 +286,23 @@ async function recordOutcome(held: ProviderEventDoc, set: Record<string, unknown
  * Handles a claimed event and records what became of it:
  *
  * - handled: processed, ignored, or needs_review (support is alerted);
- * - an error with tries left: failed, tried again after a backoff (retryDelayMs);
+ * - an error with tries left: failed, tried again after a backoff (retryDelayMs) counted from the failure;
  * - an error on the last try: dead_letter (support is alerted), never tried again by itself.
  *
  * Null when the claim was overtaken (recordOutcome). An alert that fails to send is
  * left to the scheduled job, so it can't change the outcome.
  */
-async function handleClaimed(held: ProviderEventDoc, now: Date, leaseMs: number): Promise<EventOutcome | null> {
+async function handleClaimed(held: ProviderEventDoc, clock: Clock, leaseMs: number): Promise<EventOutcome | null> {
   let handled: Handled
   try {
-    handled = await holdLease(held, leaseMs, () => handle(held))
+    handled = await holdLease(held, clock, leaseMs, () => handle(held))
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 500)
     const outOfTries = held.attempts >= MAX_EVENT_ATTEMPTS
     const recorded = await recordOutcome(
       held,
-      outOfTries ? { status: "dead_letter", lastError: message } : { status: "failed", lastError: message, nextAttemptAt: new Date(now.getTime() + retryDelayMs(held.attempts)) },
+      // Backed off from when it failed: handling can take longer than the delay itself.
+      outOfTries ? { status: "dead_letter", lastError: message } : { status: "failed", lastError: message, nextAttemptAt: new Date(clock().getTime() + retryDelayMs(held.attempts)) },
     )
     if (!recorded) return null
     if (outOfTries) await alertEventOrLeave(held, alertReason({ status: "dead_letter", attempts: held.attempts, lastError: message }))
@@ -301,7 +311,7 @@ async function handleClaimed(held: ProviderEventDoc, now: Date, leaseMs: number)
 
   const recorded = await recordOutcome(
     held,
-    { status: handled.status, processedAt: new Date(), attempt: handled.attempt?._id, ...(handled.note ? { lastError: handled.note } : {}) },
+    { status: handled.status, processedAt: clock(), attempt: handled.attempt?._id, ...(handled.note ? { lastError: handled.note } : {}) },
     handled.note ? [] : ["lastError"],
   )
   if (!recorded) return null
@@ -334,8 +344,9 @@ async function handleClaimed(held: ProviderEventDoc, now: Date, leaseMs: number)
  * `leaseMs` (EVENT_LEASE_MS) are there for tests, to stand in for time passing.
  */
 export async function processProviderEvent(eventId: Types.ObjectId, { now = new Date(), leaseMs = EVENT_LEASE_MS }: { now?: Date; leaseMs?: number } = {}) {
-  const held = await claimEvent(now, leaseMs, eventId)
-  return held ? handleClaimed(held, now, leaseMs) : null
+  const clock = clockFrom(now)
+  const held = await claimEvent(clock(), leaseMs, eventId)
+  return held ? handleClaimed(held, clock, leaseMs) : null
 }
 
 /** Why support is asked to look at an event: the same text whether it's sent at once or by the scheduled job. */
@@ -359,13 +370,14 @@ async function alertEventOrLeave(event: ProviderEventDoc, why: string) {
 }
 
 /**
- * Events stored before leases have no `nextAttemptAt`, and those that ran out of tries
- * are still `failed`: this brings them into the scheme above. Indexed and idempotent;
- * it can go once every deployment has run it.
+ * Events stored before leases have no `nextAttemptAt`, and those out of tries were left
+ * as they were: `failed`, or still `received` if the worker on the last try stopped
+ * before recording anything (the old claim didn't change the status). This brings them
+ * into the scheme above. Indexed and idempotent; it can go once every deployment has run it.
  */
 async function adoptPreLeaseEvents(now: Date) {
   await ProviderEvent.updateMany({ status: { $in: ["received", "failed"] }, nextAttemptAt: { $exists: false } }, { $set: { nextAttemptAt: now } })
-  await ProviderEvent.updateMany({ status: "failed", attempts: { $gte: MAX_EVENT_ATTEMPTS } }, { $set: { status: "dead_letter" } })
+  await ProviderEvent.updateMany({ status: { $in: ["received", "failed"] }, attempts: { $gte: MAX_EVENT_ATTEMPTS } }, { $set: { status: "dead_letter" } })
 }
 
 const COUNTED_AS = { processed: "processed", ignored: "ignored", needs_review: "needsReview", failed: "failed", dead_letter: "deadLettered" } as const satisfies Record<EventOutcome, string>
@@ -379,13 +391,15 @@ const COUNTED_AS = { processed: "processed", ignored: "ignored", needs_review: "
  * any alert that didn't go out.
  */
 export async function retryProviderEvents(now = new Date(), limit = 100) {
-  await adoptPreLeaseEvents(now)
+  // Read at each claim, so a claim late in a long run still gets a full lease.
+  const clock = clockFrom(now)
+  await adoptPreLeaseEvents(clock())
   const summary = { processed: 0, ignored: 0, needsReview: 0, failed: 0, deadLettered: 0 }
   for (let claimed = 0; claimed < limit; claimed++) {
-    const held = await claimEvent(now, EVENT_LEASE_MS)
+    const held = await claimEvent(clock(), EVENT_LEASE_MS)
     if (!held) break
     try {
-      const outcome = await handleClaimed(held, now, EVENT_LEASE_MS)
+      const outcome = await handleClaimed(held, clock, EVENT_LEASE_MS)
       if (outcome) summary[COUNTED_AS[outcome]]++
     } catch (error) {
       // One event can't stop the rest: its lease runs out, and a later run takes it over.
@@ -395,7 +409,7 @@ export async function retryProviderEvents(now = new Date(), limit = 100) {
 
   // A worker that stopped during an event's last try left it processing, out of tries.
   const stopped = await ProviderEvent.updateMany(
-    { status: "processing", leaseUntil: { $lte: now }, attempts: { $gte: MAX_EVENT_ATTEMPTS } },
+    { status: "processing", leaseUntil: { $lte: clock() }, attempts: { $gte: MAX_EVENT_ATTEMPTS } },
     { $set: { status: "dead_letter", lastError: "The last try stopped part way (a crash or a timeout)" }, $unset: { leaseUntil: 1 } },
   )
   summary.deadLettered += stopped.modifiedCount

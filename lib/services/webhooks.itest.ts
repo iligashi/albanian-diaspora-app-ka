@@ -543,22 +543,76 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
   })
 
   it("events stored before leases are brought in: retried while they have tries left, dead-lettered when not", async () => {
-    const payments = await Promise.all([1, 2].map(() => attempt()))
-    const [retried, exhausted] = payments.map((a, i) => JSON.parse(charge(a, `test_ch_legacy_${i}`)) as { id: string; type: string })
-    // As the inbox stored them before this change: no nextAttemptAt, and `failed` even when out of tries.
-    const legacy = (payload: { id: string; type: string }, attempts: number) =>
-      M.ProviderEvent.collection.insertOne({ provider: "test", eventId: payload.id, type: payload.type, payload, signatureVerified: true, status: "failed", attempts, lastError: "database unavailable", createdAt: new Date(), updatedAt: new Date() })
-    await legacy(retried, 2)
-    await legacy(exhausted, records.MAX_EVENT_ATTEMPTS)
+    const payments = await Promise.all([1, 2, 3].map(() => attempt()))
+    const [retried, exhausted, stuck] = payments.map((a, i) => JSON.parse(charge(a, `test_ch_legacy_${i}`)) as { id: string; type: string })
+    // As the inbox stored them before this change: no nextAttemptAt, `failed` when out of tries, and
+    // still `received` when the worker on the last try stopped before recording anything.
+    const legacy = (payload: { id: string; type: string }, status: "received" | "failed", attempts: number) =>
+      M.ProviderEvent.collection.insertOne({ provider: "test", eventId: payload.id, type: payload.type, payload, signatureVerified: true, status, attempts, lastError: "database unavailable", createdAt: new Date(), updatedAt: new Date() })
+    await legacy(retried, "failed", 2)
+    await legacy(exhausted, "failed", records.MAX_EVENT_ATTEMPTS)
+    await legacy(stuck, "received", records.MAX_EVENT_ATTEMPTS)
 
     await records.retryProviderEvents()
     const done = (await stored(retried.id))!
     assert.equal(done.status, "processed")
     assert.equal(done.attempts, 3)
     assert.equal((await M.PaymentAttempt.findById(payments[0]._id).lean())!.status, "succeeded")
-    const dead = (await stored(exhausted.id))!
-    assert.equal(dead.status, "dead_letter")
-    assert.equal(dead.attempts, records.MAX_EVENT_ATTEMPTS)
-    assert.equal(await M.Notification.countDocuments({ title: `Check test event ${exhausted.id}` }), await admins())
+    for (const out of [exhausted, stuck]) {
+      const dead = (await stored(out.id))!
+      assert.equal(dead.status, "dead_letter", out.id)
+      assert.equal(dead.attempts, records.MAX_EVENT_ATTEMPTS)
+      assert.equal(await M.Notification.countDocuments({ title: `Check test event ${out.id}` }), await admins())
+    }
+    assert.equal((await M.PaymentAttempt.findById(payments[2]._id).lean())!.status, "unknown", "the stuck one isn't handled again")
+  })
+
+  it("a failed event backs off from when it failed, not from when it was claimed: handling can outlast the delay", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_slow_failure"))
+    const inside = gate()
+    const release = gate()
+    const restore = stallFirstLookup(inside.open, release.passed, new Error("connection reset"))
+    const random = Math.random
+    // No jitter: the first retry waits exactly 48 seconds (retryDelayMs).
+    Math.random = () => 0
+    let failedFrom = 0
+    try {
+      const slow = records.processProviderEvent(e._id)
+      await inside.passed
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      failedFrom = Date.now()
+      release.open()
+      assert.equal(await slow, "failed")
+    } finally {
+      Math.random = random
+      restore()
+    }
+    const wait = (await stored(e.eventId))!.nextAttemptAt.getTime() - failedFrom
+    assert.ok(wait >= 48_000, `tried again ${wait} ms after it failed`)
+  })
+
+  it("a claim made late in a long scheduled run still gets a full lease", async () => {
+    const payments = await Promise.all([1, 2].map(() => attempt()))
+    for (const [i, a] of payments.entries()) await inbox(charge(a, `test_ch_late_claim_${i}`))
+    // Each claim: when it was made, and the lease it set.
+    const claims: { at: number; leaseUntil: number }[] = []
+    const findOneAndUpdate = M.ProviderEvent.findOneAndUpdate
+    M.ProviderEvent.findOneAndUpdate = function (this: unknown, ...args: unknown[]) {
+      const lease = (args[1] as { $set?: { leaseUntil?: Date } } | undefined)?.$set?.leaseUntil
+      if (lease) claims.push({ at: Date.now(), leaseUntil: lease.getTime() })
+      return (findOneAndUpdate as (...a: unknown[]) => unknown).apply(this, args)
+    } as unknown as typeof M.ProviderEvent.findOneAndUpdate
+    const release = gate()
+    // The run's first event takes half a second to handle, so the next claim comes later in the run.
+    const restore = stallFirstLookup(() => setTimeout(release.open, 500), release.passed)
+    try {
+      await records.retryProviderEvents()
+    } finally {
+      restore()
+      M.ProviderEvent.findOneAndUpdate = findOneAndUpdate
+    }
+    assert.ok(claims.length >= 2, `${claims.length} claims`)
+    for (const claim of claims) assert.ok(claim.leaseUntil >= claim.at + records.EVENT_LEASE_MS - 50, `a lease of ${claim.leaseUntil - claim.at} ms`)
   })
 })
