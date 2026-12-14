@@ -452,7 +452,12 @@ export const PaymentAttempt = model("PaymentAttempt", paymentAttemptSchema)
  * (unknown type or reference) · failed: handling threw; `lastError` says why, and it can
  * be replayed.
  */
-export const PROVIDER_EVENT_STATUSES = ["received", "processed", "ignored", "failed"] as const
+/**
+ * received: stored, not handled yet. processed: applied (or already true). ignored: an
+ * event type nothing acts on, or about no payment of ours. failed: handling threw and
+ * will be retried. needs_review: the provider and our records disagree; support decides.
+ */
+export const PROVIDER_EVENT_STATUSES = ["received", "processed", "ignored", "failed", "needs_review"] as const
 export type ProviderEventStatus = (typeof PROVIDER_EVENT_STATUSES)[number]
 
 /**
@@ -478,6 +483,8 @@ const providerEventSchema = new Schema(
     processedAt: Date,
     /** The attempt the event was matched to, once handled. */
     attempt: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
+    /** When support was told about this event (needs review, or out of retries). */
+    alertedAt: Date,
   },
   { timestamps: true },
 )

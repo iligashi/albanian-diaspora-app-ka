@@ -22,6 +22,7 @@ Last checked: 2026-12-12, deployment of `main` at `4156df1`.
 | `SESSION_SECRET` | yes (sensitive) | 48 random bytes, base64url |
 | `NEXT_PUBLIC_APP_URL` | yes, but stale | Still the old `v0-new-project-…` address; set it to `https://disaspora-connect.vercel.app`. Only validated today, not read, so nothing breaks meanwhile |
 | `ALLOW_TEST_PAYMENTS` | yes, `true` | Demo only. Remove before taking real money; checkout is then refused until a real provider exists |
+| `TEST_WEBHOOK_SECRET` | no | Leave unset in production. Only for exercising the webhook inbox; a real provider will bring its own secret |
 | `CRON_SECRET` | **no** | Needed before scheduling the daily job |
 | `FEATURES` | no | Empty means gift delivery only, which is the launch scope |
 

@@ -1,7 +1,9 @@
 import "server-only"
+import type { Types } from "mongoose"
 import { format, money } from "../domain/money"
 import { PaymentAttempt, ProviderEvent, User, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
-import { currencyOf, notify, recordAttemptInLedger } from "./core"
+import { webhookAdapter, type ProviderAnswer } from "../webhooks"
+import { completeAttempt, currencyOf, notify, recordAttemptInLedger } from "./core"
 
 /**
  * How long an attempt may wait for its provider's answer before support is asked to
@@ -10,6 +12,15 @@ import { currencyOf, notify, recordAttemptInLedger } from "./core"
 export const STUCK_ATTEMPT_AFTER_MS = 15 * 60_000
 /** How far back the scheduled job looks for answered attempts missing from the ledger. */
 const LEDGER_REPAIR_WINDOW_MS = 30 * 24 * 60 * 60_000
+
+function describe(attempt: PaymentAttemptDoc) {
+  return `${attempt.type === "refund" ? "Refund" : "Charge"} of ${format(money(attempt.amountCents, currencyOf(attempt)))} for ${attempt.subjectReference}`
+}
+
+async function notifyAdmins(title: string, body: string) {
+  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
+  await Promise.all(admins.map((a) => notify(a._id, title, body, "/admin")))
+}
 
 /**
  * Finishes payment attempts a crash left part way:
@@ -43,13 +54,7 @@ export async function settlePaymentAttempts(now = new Date()) {
   // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
   const unalerted = await PaymentAttempt.find({ status: "unknown", alertedAt: { $exists: false } }).lean<PaymentAttemptDoc[]>()
   for (const attempt of unalerted) {
-    const what = `${attempt.type === "refund" ? "Refund" : "Charge"} of ${format(money(attempt.amountCents, currencyOf(attempt)))} for ${attempt.subjectReference}`
-    const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-    await Promise.all(
-      admins.map((a) =>
-        notify(a._id, `Check payment ${attempt.subjectReference}`, `${what} (${attempt.provider}, key ${attempt.idempotencyKey}) never recorded an answer. Check the provider, then settle the order by hand.`, "/admin"),
-      ),
-    )
+    await notifyAdmins(`Check payment ${attempt.subjectReference}`, `${describe(attempt)} (${attempt.provider}, key ${attempt.idempotencyKey}) never recorded an answer. Check the provider, then settle the order by hand.`)
     await PaymentAttempt.updateOne({ _id: attempt._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
   }
   return summary
@@ -83,4 +88,133 @@ export async function recordProviderEvent(input: IncomingProviderEvent): Promise
 /** The attempt a provider reference belongs to, for matching an incoming event to what was asked. */
 export async function attemptForProviderReference(provider: string, providerReference: string) {
   return PaymentAttempt.findOne({ provider, providerReference }).lean<PaymentAttemptDoc>()
+}
+
+// ------------------------------------------------------------------ the inbox
+
+/** Handling attempts before an event is left to support. */
+export const MAX_EVENT_ATTEMPTS = 5
+/** A stored event not yet handled after this long was dropped by a crash; the scheduled job handles it. */
+const UNHANDLED_EVENT_AFTER_MS = 60_000
+
+type Handled = { status: "processed" | "ignored" | "needs_review"; note?: string; attempt?: PaymentAttemptDoc; settledUnknown?: boolean }
+
+/** The payment attempt an answer is about: by the key we sent, else by the provider's reference. Always the provider's own. */
+async function attemptFor(provider: string, answer: ProviderAnswer) {
+  if (answer.idempotencyKey) {
+    const byKey = await PaymentAttempt.findOne({ provider, idempotencyKey: answer.idempotencyKey }).lean<PaymentAttemptDoc>()
+    if (byKey) return byKey
+  }
+  return answer.providerReference ? attemptForProviderReference(provider, answer.providerReference) : null
+}
+
+async function handle(event: ProviderEventDoc): Promise<Handled> {
+  const adapter = webhookAdapter(event.provider)
+  if (!adapter) throw new Error(`Webhooks from ${event.provider} aren't accepted here`)
+  const answer = adapter.interpret(event.payload)
+  if (!answer) return { status: "ignored", note: "Event type not acted on" }
+  const attempt = await attemptFor(event.provider, answer)
+  if (!attempt) return { status: "ignored", note: "No payment of ours matches this event" }
+
+  // The provider must be describing what we asked for; anything else is for a person.
+  if (attempt.type !== answer.type || attempt.amountCents !== answer.amountCents || currencyOf(attempt) !== answer.currency) {
+    return { status: "needs_review", attempt, note: `Event is a ${answer.type} of ${answer.amountCents} ${answer.currency}; we asked for a ${attempt.type} of ${attempt.amountCents} ${currencyOf(attempt)}` }
+  }
+  if (answer.ok && !answer.providerReference) return { status: "needs_review", attempt, note: "Success event without a provider reference" }
+
+  let current = attempt
+  let settledUnknown = false
+  if (attempt.status === "pending" || attempt.status === "unknown") {
+    // The provider's word settles an attempt that never stored an answer (or is still waiting for one).
+    await completeAttempt(attempt, answer.ok ? { ok: true, providerReference: answer.providerReference! } : { ok: false, reason: answer.reason ?? "Declined by the provider" })
+    current = (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!
+    settledUnknown = attempt.status === "unknown"
+  }
+  const agrees = (current.status === "succeeded") === answer.ok && (!answer.ok || !current.providerReference || current.providerReference === answer.providerReference)
+  if (!agrees) {
+    return { status: "needs_review", attempt: current, note: `Provider says ${answer.ok ? "succeeded" : "failed"}; we recorded ${current.status}${current.providerReference ? ` (${current.providerReference})` : ""}` }
+  }
+  return { status: "processed", attempt: current, settledUnknown }
+}
+
+/**
+ * Applies one stored provider event (roadmap §5.3–5.4). Safe to repeat and to run
+ * concurrently: settling an attempt is conditional and the ledger is unique per
+ * attempt, so the same event handled twice changes nothing the second time.
+ *
+ * - An attempt still pending or `unknown` is settled with the provider's answer. If it
+ *   was `unknown`, support is told the order can now be settled; moving the order on by
+ *   itself is the outbox's job (tasks 23–24).
+ * - An answer that agrees with what we recorded is simply marked processed.
+ * - A disagreement (outcome, amount, currency, kind or reference) is never applied:
+ *   the event goes to `needs_review` and support is alerted.
+ * - An error leaves it `failed`, retried by the scheduled job up to MAX_EVENT_ATTEMPTS.
+ */
+export async function processProviderEvent(eventId: Types.ObjectId) {
+  const event = await ProviderEvent.findOneAndUpdate(
+    { _id: eventId, signatureVerified: true, status: { $in: ["received", "failed"] }, attempts: { $lt: MAX_EVENT_ATTEMPTS } },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  ).lean<ProviderEventDoc>()
+  if (!event) return null
+  try {
+    const handled = await handle(event)
+    await ProviderEvent.updateOne(
+      { _id: event._id },
+      { $set: { status: handled.status, processedAt: new Date(), attempt: handled.attempt?._id, ...(handled.note ? { lastError: handled.note } : {}) }, ...(handled.note ? {} : { $unset: { lastError: 1 } }) },
+    )
+    if (handled.status === "needs_review") await alertEvent(event, handled.note!)
+    if (handled.settledUnknown && handled.attempt) {
+      await notifyAdmins(
+        `Payment ${handled.attempt.subjectReference} confirmed`,
+        `${describe(handled.attempt)} was ${handled.attempt.status} according to ${event.provider} (event ${event.eventId}). Settle the order to match.`,
+      )
+    }
+    return handled.status
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await ProviderEvent.updateOne({ _id: event._id }, { $set: { status: "failed", lastError: message.slice(0, 500) } })
+    if (event.attempts >= MAX_EVENT_ATTEMPTS) await alertEvent(event, `Gave up after ${event.attempts} tries: ${message}`)
+    return "failed"
+  }
+}
+
+/** Tells support about an event a person has to look at; once sent, it isn't sent again. */
+async function alertEvent(event: ProviderEventDoc, why: string) {
+  const fresh = await ProviderEvent.findOne({ _id: event._id, alertedAt: { $exists: false } }).select("_id").lean()
+  if (!fresh) return
+  await notifyAdmins(`Check ${event.provider} event ${event.eventId}`, `${event.type}: ${why}`)
+  await ProviderEvent.updateOne({ _id: event._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
+}
+
+/**
+ * Handles stored events a crash left unhandled and retries failed ones, then sends any
+ * alert that didn't go out. Run from the scheduled job (a worker with leases takes this
+ * over in task 24).
+ */
+export async function retryProviderEvents(now = new Date()) {
+  const summary = { processed: 0, ignored: 0, needsReview: 0, failed: 0 }
+  const due = await ProviderEvent.find({
+    signatureVerified: true,
+    attempts: { $lt: MAX_EVENT_ATTEMPTS },
+    $or: [{ status: "failed" }, { status: "received", createdAt: { $lte: new Date(now.getTime() - UNHANDLED_EVENT_AFTER_MS) } }],
+  })
+    .select("_id")
+    .sort({ createdAt: 1 })
+    .limit(100)
+    .lean()
+  for (const { _id } of due) {
+    const status = await processProviderEvent(_id)
+    if (status === "processed") summary.processed++
+    else if (status === "ignored") summary.ignored++
+    else if (status === "needs_review") summary.needsReview++
+    else if (status === "failed") summary.failed++
+  }
+
+  const unalerted = await ProviderEvent.find({
+    alertedAt: { $exists: false },
+    $or: [{ status: "needs_review" }, { status: "failed", attempts: { $gte: MAX_EVENT_ATTEMPTS } }],
+  }).lean<ProviderEventDoc[]>()
+  for (const event of unalerted) await alertEvent(event, event.lastError ?? "Needs review")
+  return summary
 }
