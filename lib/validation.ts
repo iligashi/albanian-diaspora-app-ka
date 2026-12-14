@@ -57,6 +57,8 @@ const payWith = z
   .transform((v) => v || "card")
   .refine((v) => v === "card" || /^[a-f\d]{24}$/i.test(v), "Choose how you want to pay")
 const repeat = z.enum(["once", ...PLAN_INTERVALS]).default("once")
+/** Made by the checkout form when it's shown (CheckoutKeyInput), so submitting it twice places one order. */
+const idempotencyKey = z.string({ message: "This form has expired. Reload the page and try again." }).regex(/^[A-Za-z0-9_-]{16,64}$/, "This form has expired. Reload the page and try again.")
 const birthdayPart = (max: number) =>
   z
     .string()
@@ -113,6 +115,7 @@ export const billSchema = z.object({
   amount: money("Amount"),
   payWith,
   repeat,
+  idempotencyKey,
 })
 
 export const giftOrderSchema = z.object({
@@ -123,6 +126,7 @@ export const giftOrderSchema = z.object({
   message: optional(500),
   payWith,
   repeat,
+  idempotencyKey,
 })
 
 export const bookingSchema = z.object({
@@ -133,6 +137,7 @@ export const bookingSchema = z.object({
   notes: optional(1000),
   payWith,
   repeat,
+  idempotencyKey,
 })
 
 export const reviewSchema = z.object({

@@ -6,7 +6,7 @@ import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { requireUser } from "@/lib/auth/session"
 import { z } from "zod"
 import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
-import { deleteRecipient, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
+import { deleteRecipient, isReplay, payBill, placeGiftOrder, requestBooking, reviewBooking, saveRecipient, updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { getBillProvider } from "@/lib/domain/catalog"
 import { assertFeature, isEnabled } from "@/lib/features"
 import { parsePaymentSource } from "@/lib/services/core"
@@ -57,8 +57,10 @@ export async function payBillAction(_: ActionState, formData: FormData): Promise
     const user = await requireUser("customer")
     const input = parseForm(billSchema, formData)
     assertCheckoutChoices(input)
-    const bill = await payBill(user.id, input, { source: parsePaymentSource(input.payWith) })
+    const bill = await payBill(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = bill._id.toString()
+    // A resubmitted checkout: the first submission already made its plan.
+    if (isReplay(bill)) return
     if (bill.status !== "payment_failed" && input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
         kind: "bill",
@@ -83,9 +85,10 @@ export async function placeGiftOrderAction(_: ActionState, formData: FormData): 
     assertCheckoutChoices(input)
     // Check the voice note before charging, so a bad file never leaves a paid order behind.
     const voice = isEnabled("voice_notes") ? await readUpload(formData.get("voiceNote"), "voice") : null
-    const order = await placeGiftOrder(user.id, input, { source: parsePaymentSource(input.payWith) })
+    const order = await placeGiftOrder(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = order._id.toString()
-    if (order.paymentStatus === "payment_failed") return
+    // A resubmitted checkout: the first submission already attached its voice note and made its plan.
+    if (isReplay(order) || order.paymentStatus === "payment_failed") return
     if (voice) await attachVoiceNote(user.id, order._id, voice)
     if (input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
@@ -110,8 +113,10 @@ export async function requestBookingAction(_: ActionState, formData: FormData): 
     const user = await requireUser("customer")
     const input = parseForm(bookingSchema, formData)
     assertCheckoutChoices(input)
-    const booking = await requestBooking(user.id, input, { source: parsePaymentSource(input.payWith) })
+    const booking = await requestBooking(user.id, input, { source: parsePaymentSource(input.payWith), idempotencyKey: input.idempotencyKey })
     id = booking._id.toString()
+    // A resubmitted checkout: the first submission already made its plan.
+    if (isReplay(booking)) return
     if (booking.status !== "payment_failed" && input.repeat !== "once") {
       await maybeCreatePlan(user.id, input.repeat, {
         kind: "booking",

@@ -1,12 +1,13 @@
 import "server-only"
-import { Types } from "mongoose"
+import { Types, type Model } from "mongoose"
 import type { z } from "zod"
 import { getBillProvider } from "../domain/catalog"
 import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, TransitionError, type Actor, type BookingStatus, type FulfilmentStatus } from "../domain/workflow"
 import { DEFAULT_CURRENCY, format, money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
 import { kosovoDay } from "../domain/deadlines"
-import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, User, Vendor, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
+import { requestHash } from "../domain/idempotency"
+import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, User, Vendor, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
 import {
@@ -26,10 +27,49 @@ import {
   type PaymentSource,
 } from "./core"
 
-/** Options shared by every order: how to pay, and the recurring plan that created it (if any). */
-export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId }
+/**
+ * Options shared by every order: how to pay, the recurring plan that created it (if
+ * any), and the checkout's idempotency key. Checkouts send a key; plan orders don't
+ * need one, as each occurrence is claimed once (lib/services/plans.ts).
+ */
+export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId; idempotencyKey?: string }
 
 const oid = (id: string) => new Types.ObjectId(id)
+
+/** A checkout's key and the fingerprint of what it asked for, stored on the order it places. */
+type Checkout = { idempotencyKey: string; requestHash: string }
+
+function checkoutOf(kind: string, request: Record<string, unknown>, opts: OrderOptions): Checkout | undefined {
+  if (!opts.idempotencyKey) return undefined
+  return { idempotencyKey: opts.idempotencyKey, requestHash: requestHash(kind, { ...request, source: opts.source ?? { type: "card" } }) }
+}
+
+/** An order an earlier submission of the same checkout placed. Its side effects (plan, voice note) were that submission's to do. */
+export type Replayed<T> = T & { replayed: true }
+
+export function isReplay(order: object): boolean {
+  return "replayed" in order && order.replayed === true
+}
+
+/**
+ * The order this checkout already placed, if any (roadmap §5.4). A double submit, a
+ * retried request or a second tab gets the first order back instead of a second
+ * charge. Reusing a key for a different request is refused rather than guessed at.
+ */
+async function placedBefore<T extends { requestHash?: string | null }>(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  model: Model<any>,
+  customerId: string,
+  checkout: Checkout | undefined,
+): Promise<Replayed<T> | null> {
+  if (!checkout) return null
+  const existing = await model.findOne({ customer: customerId, idempotencyKey: checkout.idempotencyKey }).lean<T>()
+  if (!existing) return null
+  if (existing.requestHash !== checkout.requestHash) {
+    throw new AppError("This checkout was already used for a different order. Reload the page and try again.")
+  }
+  return Object.assign(existing, { replayed: true as const })
+}
 
 /** The family member as they are when the order is placed (see the order schemas in lib/models.ts). */
 function snapshot(r: RecipientDoc) {
@@ -80,6 +120,10 @@ export async function deleteRecipient(customerId: string, recipientId: string) {
 
 export async function payBill(customerId: string, input: Pick<z.infer<typeof billSchema>, "recipientId" | "provider" | "accountNumber" | "period" | "amount">, opts: OrderOptions = {}) {
   assertCanPay(opts.source)
+  const { recipientId, provider: providerId, accountNumber, period, amount: amountCents } = input
+  const checkout = checkoutOf("bill", { recipientId, providerId, accountNumber, period, amountCents }, opts)
+  const earlier = await placedBefore<BillDoc>(Bill, customerId, checkout)
+  if (earlier) return earlier
   const recipient = await ownedRecipient(customerId, input.recipientId)
   const provider = getBillProvider(input.provider)!
   // Utility bills in Kosovo are in euros.
@@ -87,20 +131,26 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   const price = quoteBill(amount)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
-  const bill = await Bill.create({
-    reference: makeReference("BL"),
-    customer: customerId,
-    recipient: snapshot(recipient),
-    provider: input.provider,
-    providerName: provider.name,
-    accountNumber: input.accountNumber,
-    period: input.period,
-    amountCents: amount.amount,
-    ...quoteTotals(price),
-    status: billMachine.initial,
-    plan: opts.planId,
-    events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
-  })
+  const placed = await createOrReplay(
+    () => Bill.create({
+      reference: makeReference("BL"),
+      customer: customerId,
+      recipient: snapshot(recipient),
+      provider: input.provider,
+      providerName: provider.name,
+      accountNumber: input.accountNumber,
+      period: input.period,
+      amountCents: amount.amount,
+      ...quoteTotals(price),
+      status: billMachine.initial,
+      plan: opts.planId,
+      ...checkout,
+      events: [{ status: billMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
+    }),
+    () => placedBefore<BillDoc>(Bill, customerId, checkout),
+  )
+  if ("earlier" in placed) return placed.earlier
+  const bill = placed.created
 
   const result = await charge(
     { kind: "bill", id: bill._id, reference: bill.reference, customer: bill.customer, description: `${provider.name} bill for ${recipient.fullName}` },
@@ -127,6 +177,10 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
 
 export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typeof giftOrderSchema>, "productId" | "quantity" | "recipientId" | "deliveryDate" | "message">, opts: OrderOptions = {}) {
   assertCanPay(opts.source)
+  const { productId, quantity, recipientId, deliveryDate, message } = input
+  const checkout = checkoutOf("gift", { productId, quantity, recipientId, deliveryDate, message }, opts)
+  const earlier = await placedBefore<GiftOrderDoc>(GiftOrder, customerId, checkout)
+  if (earlier) return earlier
   const [recipient, product] = await Promise.all([
     ownedRecipient(customerId, input.recipientId),
     Product.findOne({ _id: input.productId, active: true }).lean(),
@@ -142,32 +196,38 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
   const price = quoteGift({ name: product.name, unitPrice }, input.quantity)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
-  const order = await GiftOrder.create({
-    reference: makeReference("GF"),
-    customer: customerId,
-    vendor: vendor._id,
-    vendorName: vendor.businessName,
-    recipient: snapshot(recipient),
-    items: [
-      {
-        product: product._id,
-        name: product.name,
-        category: product.category,
-        description: product.description || undefined,
-        unitPriceCents: unitPrice.amount,
-        quantity: input.quantity,
-      },
-    ],
-    subtotalCents: price.subtotal.amount,
-    ...quoteTotals(price),
-    message: input.message,
-    deliveryDate: input.deliveryDate,
-    paymentStatus: giftPaymentMachine.initial,
-    plan: opts.planId,
-    events: [
-      { status: giftPaymentMachine.initial, machine: giftPaymentMachine.key, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId },
-    ],
-  })
+  const placed = await createOrReplay(
+    () => GiftOrder.create({
+      reference: makeReference("GF"),
+      customer: customerId,
+      vendor: vendor._id,
+      vendorName: vendor.businessName,
+      recipient: snapshot(recipient),
+      items: [
+        {
+          product: product._id,
+          name: product.name,
+          category: product.category,
+          description: product.description || undefined,
+          unitPriceCents: unitPrice.amount,
+          quantity: input.quantity,
+        },
+      ],
+      subtotalCents: price.subtotal.amount,
+      ...quoteTotals(price),
+      message: input.message,
+      deliveryDate: input.deliveryDate,
+      paymentStatus: giftPaymentMachine.initial,
+      plan: opts.planId,
+      ...checkout,
+      events: [
+        { status: giftPaymentMachine.initial, machine: giftPaymentMachine.key, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId },
+      ],
+    }),
+    () => placedBefore<GiftOrderDoc>(GiftOrder, customerId, checkout),
+  )
+  if ("earlier" in placed) return placed.earlier
+  const order = placed.created
 
   const result = await charge(
     { kind: "gift", id: order._id, reference: order.reference, customer: order.customer, description: `${product.name} for ${recipient.fullName}` },
@@ -268,6 +328,22 @@ export function isSlotTaken(error: unknown) {
   return e?.code === 11000 && (e.message?.includes(BOOKING_SLOT_INDEX) || Boolean(e.keyPattern && "timeSlot" in e.keyPattern))
 }
 
+/**
+ * Creates an order, unless a submission of the same checkout running at the same
+ * moment got there first: the unique checkout index refuses the second, and the
+ * order the first placed is returned instead. For a booking the slot index may be the
+ * one that refuses it, so any failure is checked against the checkout.
+ */
+async function createOrReplay<D, E>(create: () => Promise<D>, earlier: () => Promise<E | null>): Promise<{ created: D } | { earlier: E }> {
+  try {
+    return { created: await create() }
+  } catch (error) {
+    const found = await earlier()
+    if (found) return { earlier: found }
+    throw error
+  }
+}
+
 async function holdSlot<T>(create: () => Promise<T>) {
   try {
     return await create()
@@ -279,6 +355,10 @@ async function holdSlot<T>(create: () => Promise<T>) {
 
 export async function requestBooking(customerId: string, input: Pick<z.infer<typeof bookingSchema>, "offeringId" | "recipientId" | "date" | "timeSlot" | "notes">, opts: OrderOptions = {}) {
   assertCanPay(opts.source)
+  const { offeringId, recipientId, date: day, timeSlot, notes } = input
+  const checkout = checkoutOf("booking", { offeringId, recipientId, date: day, timeSlot, notes }, opts)
+  const earlier = await placedBefore<BookingDoc>(Booking, customerId, checkout)
+  if (earlier) return earlier
   const [recipient, offering] = await Promise.all([
     ownedRecipient(customerId, input.recipientId),
     Offering.findOne({ _id: input.offeringId, active: true }).lean(),
@@ -297,25 +377,31 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
   const correlationId = newCorrelationId()
   // Created before charging, so the slot is held while the payment runs. The unique
   // index refuses a second open booking for the slot, however close together they come.
-  const booking = await holdSlot(() => Booking.create({
-    reference: makeReference("BK"),
-    customer: customerId,
-    vendor: vendor._id,
-    vendorName: vendor.businessName,
-    offering: offering._id,
-    offeringTitle: offering.title,
-    offeringDescription: offering.description || undefined,
-    category: offering.category,
-    recipient: snapshot(recipient),
-    date,
-    timeSlot: input.timeSlot,
-    notes: input.notes,
-    priceCents: price.subtotal.amount,
-    ...quoteTotals(price),
-    status: bookingMachine.initial,
-    plan: opts.planId,
-    events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
-  }))
+  const placed = await createOrReplay(
+    () => holdSlot(() => Booking.create({
+      reference: makeReference("BK"),
+      customer: customerId,
+      vendor: vendor._id,
+      vendorName: vendor.businessName,
+      offering: offering._id,
+      offeringTitle: offering.title,
+      offeringDescription: offering.description || undefined,
+      category: offering.category,
+      recipient: snapshot(recipient),
+      date,
+      timeSlot: input.timeSlot,
+      notes: input.notes,
+      priceCents: price.subtotal.amount,
+      ...quoteTotals(price),
+      status: bookingMachine.initial,
+      plan: opts.planId,
+      ...checkout,
+      events: [{ status: bookingMachine.initial, actor: opts.planId ? "system" : "customer", by: opts.planId ? undefined : customerId, correlationId }],
+    })),
+    () => placedBefore<BookingDoc>(Booking, customerId, checkout),
+  )
+  if ("earlier" in placed) return placed.earlier
+  const booking = placed.created
 
   const result = await charge(
     { kind: "booking", id: booking._id, reference: booking.reference, customer: booking.customer, description: `${offering.title} for ${recipient.fullName}` },

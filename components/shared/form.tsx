@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useFormStatus } from "react-dom"
 import { AlertCircle, Loader2 } from "lucide-react"
 import { toast } from "sonner"
@@ -44,6 +44,19 @@ export function Field({
       ) : null}
     </div>
   )
+}
+
+/**
+ * The checkout's idempotency key (task 21). Each time a checkout form is shown it gets
+ * a fresh key, and every submission of that form sends it, so a double submit, a
+ * retried request or a reload that re-posts places one order. Made after mount, so the
+ * server and browser render the same HTML; a form sent before then is refused with
+ * "reload the page" rather than placed without a key.
+ */
+export function CheckoutKeyInput() {
+  const [key, setKey] = useState("")
+  useEffect(() => setKey(crypto.randomUUID()), [])
+  return <input type="hidden" name="idempotencyKey" value={key} />
 }
 
 export function SubmitButton({ children, pendingText, ...props }: ButtonProps & { pendingText?: string }) {

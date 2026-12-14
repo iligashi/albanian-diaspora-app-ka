@@ -209,6 +209,14 @@ const fixed = { immutable: true } as const
 
 /** Name of the index that gives each open booking its own slot; a duplicate-key error naming it means the slot is taken. */
 export const BOOKING_SLOT_INDEX = "one_open_booking_per_slot"
+
+/** Name of the index that lets one checkout place one order; a duplicate-key error naming it means the checkout was already placed. */
+export const CHECKOUT_KEY_INDEX = "one_order_per_checkout"
+
+/** Each customer's checkout key places at most one order of each kind. Partial: older orders and plan orders have no key. */
+function oneOrderPerCheckout(schema: Schema) {
+  schema.index({ customer: 1, idempotencyKey: 1 }, { name: CHECKOUT_KEY_INDEX, unique: true, partialFilterExpression: { idempotencyKey: { $type: "string" } } })
+}
 const orderCurrency = { ...currencyField, ...fixed }
 
 /** A product as it was when ordered. */
@@ -243,10 +251,15 @@ const billSchema = new Schema(
     settlementReference: String,
     settledAt: Date,
     plan: { type: Schema.Types.ObjectId, ref: "Plan" },
+    /** The checkout's idempotency key (task 21): a resubmission of the same checkout returns this order. Absent on orders from before then and on plan orders. */
+    idempotencyKey: { type: String, ...fixed },
+    /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different order. */
+    requestHash: { type: String, ...fixed },
     events: [eventSchema],
   },
   { timestamps: true },
 )
+oneOrderPerCheckout(billSchema)
 export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Types.ObjectId }
 export const Bill = model("Bill", billSchema)
 
@@ -288,10 +301,15 @@ const giftOrderSchema = new Schema(
         { _id: false },
       ),
     ],
+    /** The checkout's idempotency key (task 21): a resubmission of the same checkout returns this order. Absent on orders from before then and on plan orders. */
+    idempotencyKey: { type: String, ...fixed },
+    /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different order. */
+    requestHash: { type: String, ...fixed },
     events: [eventSchema],
   },
   { timestamps: true },
 )
+oneOrderPerCheckout(giftOrderSchema)
 export type GiftOrderDoc = InferSchemaType<typeof giftOrderSchema> & { _id: Types.ObjectId }
 export const GiftOrder = model("GiftOrder", giftOrderSchema)
 
@@ -320,6 +338,10 @@ const bookingSchema = new Schema(
     /** Short visit report from the provider, e.g. after a wellbeing check-in. */
     reportNote: { type: String, trim: true, maxlength: 1000 },
     plan: { type: Schema.Types.ObjectId, ref: "Plan" },
+    /** The checkout's idempotency key (task 21): a resubmission of the same checkout returns this booking. Absent on bookings from before then and on plan bookings. */
+    idempotencyKey: { type: String, ...fixed },
+    /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different booking. */
+    requestHash: { type: String, ...fixed },
     review: {
       rating: { type: Number, min: 1, max: 5 },
       comment: { type: String, trim: true, maxlength: 1000 },
@@ -340,6 +362,7 @@ bookingSchema.index(
   { vendor: 1, date: 1, timeSlot: 1 },
   { name: BOOKING_SLOT_INDEX, unique: true, partialFilterExpression: { status: { $in: [...SLOT_HOLDING_BOOKING] } } },
 )
+oneOrderPerCheckout(bookingSchema)
 export type BookingDoc = InferSchemaType<typeof bookingSchema> & { _id: Types.ObjectId }
 export const Booking = model("Booking", bookingSchema)
 
