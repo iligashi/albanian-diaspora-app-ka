@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
-import { APP_ENVS, deploymentLabel, resolveAppEnv } from "./app-env"
+import { allowsDemoData, APP_ENVS, deploymentLabel, resolveAppEnv } from "./app-env"
 
 describe("resolveAppEnv", () => {
   it("is production for a production build that names no environment, and development otherwise", () => {
@@ -17,6 +17,22 @@ describe("resolveAppEnv", () => {
   it("counts a name it doesn't know as production, the strictest", () => {
     assert.equal(resolveAppEnv({ APP_ENV: "prod", NODE_ENV: "development" }), "production")
     assert.equal(resolveAppEnv({ APP_ENV: "", NODE_ENV: "development" }), "production")
+  })
+})
+
+describe("allowsDemoData", () => {
+  it("never allows demo data in a production build, whatever APP_ENV says", () => {
+    for (const APP_ENV of [undefined, ...APP_ENVS, "prod"]) assert.equal(allowsDemoData({ APP_ENV, NODE_ENV: "production" }), false, `APP_ENV=${APP_ENV}`)
+  })
+
+  it("never allows it where APP_ENV is production, or a name it doesn't know", () => {
+    assert.equal(allowsDemoData({ APP_ENV: "production" }), false)
+    assert.equal(allowsDemoData({ APP_ENV: "prod" }), false)
+  })
+
+  it("allows it on a developer's machine, and for a demo or staging database", () => {
+    assert.equal(allowsDemoData({}), true)
+    for (const APP_ENV of ["development", "staging", "demo"]) assert.equal(allowsDemoData({ APP_ENV, NODE_ENV: "development" }), true)
   })
 })
 

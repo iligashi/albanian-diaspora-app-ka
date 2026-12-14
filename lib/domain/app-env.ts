@@ -21,6 +21,16 @@ export function resolveAppEnv(vars: { APP_ENV?: string; NODE_ENV?: string }): Ap
   return APP_ENVS.find((name) => name === vars.APP_ENV) ?? "production"
 }
 
+/**
+ * Whether demo data may be written where these variables point. Its logins share a
+ * published password, so never in production by either measure: a production build
+ * refuses it whatever APP_ENV says, since accounts written while it was misconfigured
+ * would outlive the fix.
+ */
+export function allowsDemoData(vars: { APP_ENV?: string; NODE_ENV?: string }): boolean {
+  return vars.NODE_ENV !== "production" && resolveAppEnv(vars) !== "production"
+}
+
 /** How a deployment that isn't production introduces itself on every page, so nobody takes it for the real service. */
 export function deploymentLabel(appEnv: AppEnv): string | null {
   switch (appEnv) {
