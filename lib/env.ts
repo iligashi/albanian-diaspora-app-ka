@@ -15,6 +15,11 @@ const schema = z.object({
     .enum(["true", "false"])
     .default("false")
     .transform((value) => value === "true"),
+  /**
+   * Signs the test provider's webhooks (/api/webhooks/test). Leave unset to refuse them.
+   * Never accepted where test payments are refused (production without ALLOW_TEST_PAYMENTS).
+   */
+  TEST_WEBHOOK_SECRET: z.string().min(32, "TEST_WEBHOOK_SECRET must be at least 32 characters").optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),

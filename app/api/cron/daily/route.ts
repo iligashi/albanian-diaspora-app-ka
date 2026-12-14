@@ -4,7 +4,7 @@ import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { releaseAbandonedBookingHolds } from "@/lib/services/booking-holds"
 import { escalateMissedDeadlines } from "@/lib/services/escalations"
-import { settlePaymentAttempts } from "@/lib/services/payment-records"
+import { retryProviderEvents, settlePaymentAttempts } from "@/lib/services/payment-records"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
@@ -13,7 +13,7 @@ import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
  * Runs recurring plans and birthday reminders, alerts support about gift orders
  * that missed a fulfilment deadline, and releases booking slots held by bookings
  * whose placement was interrupted (settled from the payment ledger). It also finishes wallet top-ups that
- * stopped part way and checks every wallet balance against its ledger. Payment attempts with an answer but no
+ * stopped part way and checks every wallet balance against its ledger. Provider events left unhandled are retried. Payment attempts with an answer but no
  * ledger entry get one, and attempts that never got an answer are flagged for support. Deadlines fall at any hour, so schedule it at
  * least hourly in production; a daily run alerts up to a day late. Call it from a scheduler (Vercel
  * Cron, GitHub Actions, crontab) with `Authorization: Bearer $CRON_SECRET`.
@@ -29,10 +29,12 @@ export async function GET(request: Request) {
   const plans = isEnabled("plans") ? await runDuePlans() : "disabled"
   const reminders = await sendBirthdayReminders()
   const deadlines = await escalateMissedDeadlines()
-  // First, so bookings below are settled from a complete ledger.
+  // Provider events first, so their answers settle attempts before any is given up as unknown;
+  // then payments, so bookings below are settled from a complete ledger.
+  const providerEvents = await retryProviderEvents()
   const payments = await settlePaymentAttempts()
   const bookingHolds = await releaseAbandonedBookingHolds()
   const walletFundings = await settleWalletFundings()
   const wallets = await reconcileWallets()
-  return Response.json({ plans, reminders, deadlines, payments, bookingHolds, walletFundings, wallets: { checked: wallets.checked, caughtUp: wallets.caughtUp, mismatched: wallets.mismatched.length } })
+  return Response.json({ plans, reminders, deadlines, providerEvents, payments, bookingHolds, walletFundings, wallets: { checked: wallets.checked, caughtUp: wallets.caughtUp, mismatched: wallets.mismatched.length } })
 }

@@ -158,7 +158,14 @@ Bills, gifts and bookings all follow the same sequence:
 
 - `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Like a charge, it is recorded as a `PaymentAttempt` (`type: refund`, `refundOf` the charge attempt) before the provider is called, then as a `Transaction`.
 - `settlePaymentAttempts` in the scheduled job writes the `Transaction` for any attempt that has an answer but lost its ledger write, and marks attempts still `pending` after 15 minutes as `unknown`, alerting support to check the provider for the key. The alert is tracked separately (`alertedAt`), so one that fails to send is retried. An answer that arrives after an attempt was marked `unknown` still settles it, and the ledger is always written from the stored answer. Wallet top-ups follow the same rules. It runs before bookings are released, so they're settled from a complete ledger.
-- Provider notifications have a home: `ProviderEvent`, unique on `{provider, eventId}`, stored by `recordProviderEvent` before anything acts on it (a redelivery comes back as a duplicate). Unverified events are kept as `ignored`. Nothing sends them yet: the webhook endpoint is task 22.
+- Provider notifications have a home: `ProviderEvent`, unique on `{provider, eventId}`, stored by `recordProviderEvent` before anything acts on it (a redelivery comes back as a duplicate). Unverified events are kept as `ignored`.
+- Since task 22, `POST /api/webhooks/[provider]` is the inbox (`app/api/webhooks/[provider]/route.ts`, adapters in `lib/webhooks.ts`):
+  - The signature (HMAC-SHA256 over `timestamp.rawBody`, 5-minute window, `lib/domain/webhook-signature.ts`) is checked on the raw body before it's parsed. A request that fails gets 401 and nothing is stored. Bodies over 64 KB get 413; the body is read in chunks and reading stops at the limit, even when no length is declared.
+  - The event is stored once, then handled by `processProviderEvent`. A redelivery is acknowledged as a duplicate and not handled again.
+  - Handling settles a pending or `unknown` attempt with the provider's answer (writing the ledger once). When an attempt support was told was `unknown` gets settled, by a webhook or a late answer, support is told how it ended; that alert is tracked on the attempt (`flaggedUnknownAt`, `resolvedAlertAt`) and retried by the scheduled job, and marks an event that agrees with our records `processed`.
+  - It never applies an event that disagrees on outcome, amount, currency, kind or reference: that goes to `needs_review` and support is alerted. Events about no payment of ours, or of types nothing acts on, are `ignored`.
+  - If handling throws, the event is still acknowledged; `retryProviderEvents` in the scheduled job retries it up to 5 times, then alerts support.
+  - Only the test provider has an adapter today, and only with `TEST_WEBHOOK_SECRET` set and test payments allowed. Moving an order on from an event is the outbox's job (tasks 23–24).
 - It is called **after** the status transition has committed. For gifts, the payment moves to `refunded` only once `refund()` has succeeded; if it throws, the payment stays `paid` and the order shows as "Refund not completed" in the support queue.
 
 ### 6.4 Recurring plans (`lib/services/plans.ts`)
@@ -280,7 +287,7 @@ in the real environment and recorded here:
 |---|---|
 | Reliability | No production metrics are collected. Failed plan runs are visible only through `Plan.lastResult` and customer notifications. |
 | Performance | Not measured. No tracing. |
-| Payments | Test provider only. No reconciliation. No duplicate-event handling, because there are no webhooks. |
+| Payments | Test provider only. No reconciliation. Signed webhooks go to a deduplicated inbox (task 22), exercised by the test provider until a real one is chosen. |
 | Fulfilment | Order events carry timestamps, so vendor acceptance time could be derived. This isn't reported yet. |
 | Support | No support-case model. Admins act directly on bills, vendors and users. |
 | Security | CI has lint and typecheck but no secret scanning or dependency audit. No authz test suite. |

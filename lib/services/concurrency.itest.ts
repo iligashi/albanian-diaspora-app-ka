@@ -43,6 +43,8 @@ before(async () => {
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("concurrency-tests"))
   await (await import("../seed")).seedDemoData()
+  // These tests rely on unique indexes; wait for them rather than racing Mongoose's background build.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()))
   arbenId = (await M.User.findOne({ email: "arben@demo.test" }).lean())!._id.toString()
   floraUserId = (await M.User.findOne({ email: "flora@demo.test" }).lean())!._id.toString()
   adminId = (await M.User.findOne({ role: "admin" }).lean())!._id.toString()

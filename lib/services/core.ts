@@ -75,7 +75,7 @@ export function currencyOf(record: { currency?: string | null }): Currency {
 /** A new id for one operation (placing an order, cancelling it), shared by its events and ledger entries. */
 export const newCorrelationId = () => randomUUID()
 
-type Outcome = { ok: true; providerReference: string } | { ok: false; reason: string }
+export type Outcome = { ok: true; providerReference: string } | { ok: false; reason: string }
 
 /** A fresh key for one payment attempt, sent to the provider so a retry of it can't move money twice. */
 const newAttemptKey = () => `pa_${randomUUID().replace(/-/g, "")}`
@@ -116,7 +116,7 @@ export async function recordAttemptInLedger(attempt: PaymentAttemptDoc) {
  * attempt `unknown`, still counts: the provider's word settles it. The ledger is
  * always written from what was stored, never from an answer that wasn't.
  */
-async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcome) {
+export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcome) {
   const done = {
     status: result.ok ? ("succeeded" as const) : ("failed" as const),
     providerReference: result.ok ? result.providerReference : undefined,
