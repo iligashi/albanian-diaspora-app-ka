@@ -1,7 +1,7 @@
 "use client"
 
 import { useActionState, useState } from "react"
-import { Field, FormError, SubmitButton, selectClass } from "@/components/shared/form"
+import { CheckoutKeyInput, Field, FormError, SubmitButton, selectClass } from "@/components/shared/form"
 import { PaymentOptions } from "@/components/shared/payment-options"
 import { PaymentModeNote, PriceBreakdown } from "@/components/shared/primitives"
 import { VoiceRecorder } from "@/components/shared/voice-recorder"
@@ -50,6 +50,7 @@ export function GiftOrderForm({
   return (
     <form action={action} className="grid gap-6 lg:grid-cols-[1fr_320px]" noValidate>
       <input type="hidden" name="productId" value={product.id} />
+      <CheckoutKeyInput />
       <div className="space-y-5 rounded-xl border bg-card p-5 sm:p-6">
         <FormError state={state} />
         <Field

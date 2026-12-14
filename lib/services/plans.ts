@@ -27,6 +27,8 @@ type PlanInput = {
   recipientId: string
   interval: PlanInterval
   payWith: string
+  /** The checkout's idempotency key: a retried checkout returns the plan it already made. */
+  checkoutKey?: string
   /** Date of the order the customer just placed; the plan starts from the next one. */
   firstOccurrence: Date
   bill?: { provider: string; accountNumber: string; amountCents: number }
@@ -35,11 +37,26 @@ type PlanInput = {
 }
 
 export async function createPlan(customerId: string, input: PlanInput) {
+  const madeBefore = () => (input.checkoutKey ? Plan.findOne({ customer: customerId, checkoutKey: input.checkoutKey }) : null)
+  const existing = await madeBefore()
+  if (existing) return existing
   const active = await Plan.countDocuments({ customer: customerId, status: { $ne: "cancelled" } })
   if (active >= 30) throw new AppError("You can have up to 30 recurring plans.")
   const nextOccurrence = nextOccurrenceAfter(input.firstOccurrence, input.interval)
+  try {
+    return await newPlan(customerId, input, nextOccurrence)
+  } catch (error) {
+    // The same checkout, retried at the same moment, made it first.
+    const made = await madeBefore()
+    if (made) return made
+    throw error
+  }
+}
+
+function newPlan(customerId: string, input: PlanInput, nextOccurrence: Date) {
   return Plan.create({
     customer: customerId,
+    checkoutKey: input.checkoutKey,
     // Every order a plan places is priced in euros today (see lib/domain/money.ts).
     currency: DEFAULT_CURRENCY,
     kind: input.kind,
