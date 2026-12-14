@@ -62,7 +62,7 @@ function post(body: string, opts: { provider?: string; signature?: string | null
 const event = (type: string, data: Record<string, unknown>, id = `evt_${randomUUID()}`) => JSON.stringify({ id, type, data })
 
 let n = 0
-async function attempt(fields: Partial<{ status: "pending" | "succeeded" | "failed" | "unknown"; providerReference: string }> = {}) {
+async function attempt(fields: Partial<{ status: "pending" | "succeeded" | "failed" | "unknown"; providerReference: string; flaggedUnknownAt: Date }> = {}) {
   n++
   return (
     await M.PaymentAttempt.create({
@@ -77,6 +77,8 @@ async function attempt(fields: Partial<{ status: "pending" | "succeeded" | "fail
       provider: "test",
       idempotencyKey: `pa_${randomUUID().replaceAll("-", "")}`,
       status: "unknown",
+      // As settlePaymentAttempts leaves it when it gives an attempt up as unknown.
+      ...((fields.status ?? "unknown") === "unknown" && { flaggedUnknownAt: new Date() }),
       ...fields,
     })
   ).toObject()
@@ -125,6 +127,23 @@ describe("webhook signatures", () => {
     assert.equal((await post(body)).status, 413)
   })
 
+  it("a body with no declared length stops being read at the limit", async () => {
+    let sent = 0
+    const chunk = new Uint8Array(16 * 1024).fill(120)
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += chunk.byteLength
+        // A sender that would go on far past the limit if allowed to.
+        if (sent > 10 * 1024 * 1024) controller.close()
+        else controller.enqueue(chunk)
+      },
+    })
+    const request = new Request("http://localhost/api/webhooks/test", { method: "POST", body: endless, duplex: "half" } as RequestInit)
+    const res = await route.POST(request, { params: Promise.resolve({ provider: "test" }) })
+    assert.equal(res.status, 413)
+    assert.ok(sent < 200 * 1024, `read ${sent} bytes`)
+  })
+
   it("an unknown provider, or the test provider without a secret, gets 404", async () => {
     const body = event("charge.succeeded", { amountCents: 1, currency: "EUR" })
     assert.equal((await post(body, { provider: "stripe" })).status, 404)
@@ -157,6 +176,29 @@ describe("webhook signatures", () => {
 })
 
 describe("the inbox", () => {
+  it("if telling support a payment was confirmed fails, the scheduled job tells them", async () => {
+    const a = await attempt()
+    const body = event("charge.succeeded", { idempotencyKey: a.idempotencyKey, providerReference: "test_ch_alert", amountCents: 3599, currency: "EUR" })
+    const create = M.Notification.create.bind(M.Notification)
+    M.Notification.create = (async () => {
+      throw new Error("notifications unavailable")
+    }) as unknown as typeof M.Notification.create
+    try {
+      assert.equal((await post(body)).status, 200)
+    } finally {
+      M.Notification.create = create
+    }
+    // The payment itself is settled; only the alert is owed.
+    assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "succeeded")
+    assert.equal((await stored(idOf(body)))!.status, "processed")
+    const title = `Payment ${a.subjectReference} confirmed`
+    assert.equal(await M.Notification.countDocuments({ title }), 0)
+
+    await records.settlePaymentAttempts()
+    await records.settlePaymentAttempts()
+    assert.equal(await M.Notification.countDocuments({ title }), await M.User.countDocuments({ role: "admin", status: "active" }))
+  })
+
   it("settles an attempt that never stored an answer, writes the ledger and tells support", async () => {
     const a = await attempt()
     const body = event("charge.succeeded", { idempotencyKey: a.idempotencyKey, providerReference: "test_ch_late", amountCents: 3599, currency: "EUR" })
@@ -166,6 +208,7 @@ describe("the inbox", () => {
     assert.equal(settled.providerReference, "test_ch_late")
     assert.equal(await M.Transaction.countDocuments({ attempt: a._id, status: "succeeded" }), 1)
     assert.equal(await M.Notification.countDocuments({ title: `Payment ${a.subjectReference} confirmed` }), await M.User.countDocuments({ role: "admin", status: "active" }))
+    assert.ok((await M.PaymentAttempt.findById(a._id).lean())!.resolvedAlertAt)
     assert.equal(String((await stored(idOf(body)))!.attempt), String(a._id))
   })
 

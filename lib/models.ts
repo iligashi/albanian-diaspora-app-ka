@@ -438,6 +438,10 @@ const paymentAttemptSchema = new Schema(
     completedAt: Date,
     /** When support was told about an `unknown` attempt. Unset until the alert went out, so a failed one is retried. */
     alertedAt: Date,
+    /** When the attempt was given up as `unknown`. Kept once it's settled, so support can be told how it ended. */
+    flaggedUnknownAt: Date,
+    /** When support was told how a once-unknown attempt ended. Unset until sent, so a failed alert is retried. */
+    resolvedAlertAt: Date,
   },
   { timestamps: true },
 )

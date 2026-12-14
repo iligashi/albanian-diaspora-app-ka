@@ -48,7 +48,7 @@ export async function settlePaymentAttempts(now = new Date()) {
     summary.recorded++
   }
 
-  const flagged = await PaymentAttempt.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }, { $set: { status: "unknown" } })
+  const flagged = await PaymentAttempt.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_ATTEMPT_AFTER_MS) } }, { $set: { status: "unknown", flaggedUnknownAt: now } })
   summary.unknown = flagged.modifiedCount
 
   // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
@@ -57,7 +57,25 @@ export async function settlePaymentAttempts(now = new Date()) {
     await notifyAdmins(`Check payment ${attempt.subjectReference}`, `${describe(attempt)} (${attempt.provider}, key ${attempt.idempotencyKey}) never recorded an answer. Check the provider, then settle the order by hand.`)
     await PaymentAttempt.updateOne({ _id: attempt._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
   }
+
+  // Attempts support was told were unknown, since settled by a late answer or a webhook: tell them how it ended.
+  const resolved = await PaymentAttempt.find({ status: { $in: ["succeeded", "failed"] }, flaggedUnknownAt: { $exists: true }, resolvedAlertAt: { $exists: false } }).lean<PaymentAttemptDoc[]>()
+  for (const attempt of resolved) await alertResolved(attempt)
   return summary
+}
+
+/**
+ * Tells support how a payment they were asked to check ended, so they can settle its
+ * order to match (moving the order on by itself is tasks 23–24). Tracked on the
+ * attempt, so an alert that fails to send is retried by the scheduled job.
+ */
+async function alertResolved(attempt: PaymentAttemptDoc, source?: string) {
+  if (!attempt.flaggedUnknownAt || attempt.resolvedAlertAt || (attempt.status !== "succeeded" && attempt.status !== "failed")) return
+  await notifyAdmins(
+    `Payment ${attempt.subjectReference} ${attempt.status === "succeeded" ? "confirmed" : "failed"}`,
+    `${describe(attempt)} was ${attempt.status}${source ? ` according to ${source}` : ""}, after being marked unknown. Settle the order to match.`,
+  )
+  await PaymentAttempt.updateOne({ _id: attempt._id, resolvedAlertAt: { $exists: false } }, { $set: { resolvedAlertAt: new Date() } })
 }
 
 export type IncomingProviderEvent = {
@@ -97,7 +115,7 @@ export const MAX_EVENT_ATTEMPTS = 5
 /** A stored event not yet handled after this long was dropped by a crash; the scheduled job handles it. */
 const UNHANDLED_EVENT_AFTER_MS = 60_000
 
-type Handled = { status: "processed" | "ignored" | "needs_review"; note?: string; attempt?: PaymentAttemptDoc; settledUnknown?: boolean }
+type Handled = { status: "processed" | "ignored" | "needs_review"; note?: string; attempt?: PaymentAttemptDoc }
 
 /** The payment attempt an answer is about: by the key we sent, else by the provider's reference. Always the provider's own. */
 async function attemptFor(provider: string, answer: ProviderAnswer) {
@@ -123,18 +141,16 @@ async function handle(event: ProviderEventDoc): Promise<Handled> {
   if (answer.ok && !answer.providerReference) return { status: "needs_review", attempt, note: "Success event without a provider reference" }
 
   let current = attempt
-  let settledUnknown = false
   if (attempt.status === "pending" || attempt.status === "unknown") {
     // The provider's word settles an attempt that never stored an answer (or is still waiting for one).
     await completeAttempt(attempt, answer.ok ? { ok: true, providerReference: answer.providerReference! } : { ok: false, reason: answer.reason ?? "Declined by the provider" })
     current = (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!
-    settledUnknown = attempt.status === "unknown"
   }
   const agrees = (current.status === "succeeded") === answer.ok && (!answer.ok || !current.providerReference || current.providerReference === answer.providerReference)
   if (!agrees) {
     return { status: "needs_review", attempt: current, note: `Provider says ${answer.ok ? "succeeded" : "failed"}; we recorded ${current.status}${current.providerReference ? ` (${current.providerReference})` : ""}` }
   }
-  return { status: "processed", attempt: current, settledUnknown }
+  return { status: "processed", attempt: current }
 }
 
 /**
@@ -143,8 +159,8 @@ async function handle(event: ProviderEventDoc): Promise<Handled> {
  * attempt, so the same event handled twice changes nothing the second time.
  *
  * - An attempt still pending or `unknown` is settled with the provider's answer. If it
- *   was `unknown`, support is told the order can now be settled; moving the order on by
- *   itself is the outbox's job (tasks 23–24).
+ *   had been given up as `unknown`, support is told how it ended so the order can be
+ *   settled (alertResolved); moving the order on by itself is the outbox's job (tasks 23–24).
  * - An answer that agrees with what we recorded is simply marked processed.
  * - A disagreement (outcome, amount, currency, kind or reference) is never applied:
  *   the event goes to `needs_review` and support is alerted.
@@ -164,11 +180,9 @@ export async function processProviderEvent(eventId: Types.ObjectId) {
       { $set: { status: handled.status, processedAt: new Date(), attempt: handled.attempt?._id, ...(handled.note ? { lastError: handled.note } : {}) }, ...(handled.note ? {} : { $unset: { lastError: 1 } }) },
     )
     if (handled.status === "needs_review") await alertEvent(event, handled.note!)
-    if (handled.settledUnknown && handled.attempt) {
-      await notifyAdmins(
-        `Payment ${handled.attempt.subjectReference} confirmed`,
-        `${describe(handled.attempt)} was ${handled.attempt.status} according to ${event.provider} (event ${event.eventId}). Settle the order to match.`,
-      )
+    // Best effort here; if it fails, the scheduled job sends it (settlePaymentAttempts).
+    if (handled.status === "processed" && handled.attempt) {
+      await alertResolved(handled.attempt, `${event.provider} (event ${event.eventId})`).catch((error: unknown) => console.error("[payments] couldn't send a resolved-payment alert; the scheduled job will", error))
     }
     return handled.status
   } catch (error) {
