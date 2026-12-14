@@ -44,8 +44,14 @@ export async function personalWallet(userId: string | Types.ObjectId) {
   const owner = oid(userId)
   const existing = await Wallet.findOne({ owner, kind: "personal" }).lean<WalletDoc>()
   if (existing) return existing
-  const created = await Wallet.create({ kind: "personal", name: "My wallet", owner, members: [{ user: owner }], balanceCents: 0, currency: DEFAULT_CURRENCY })
-  return created.toObject() as WalletDoc
+  try {
+    const created = await Wallet.create({ kind: "personal", name: "My wallet", owner, members: [{ user: owner }], balanceCents: 0, currency: DEFAULT_CURRENCY })
+    return created.toObject() as WalletDoc
+  } catch (error) {
+    // Created by someone else meanwhile (unique `one_personal_wallet_per_user`): use that one.
+    if ((error as { code?: number }).code !== 11000) throw error
+    return (await Wallet.findOne({ owner, kind: "personal" }).lean<WalletDoc>())!
+  }
 }
 
 export async function walletsFor(userId: string) {
@@ -418,17 +424,38 @@ export async function ensureReferralCode(userId: string) {
   throw new AppError("Couldn't create an invite code. Please try again.")
 }
 
-/** After a referred user's first successful payment, both people get wallet credit. Runs at most once per user. */
-export async function rewardReferral(customerId: Types.ObjectId) {
-  const user = await User.findOneAndUpdate(
-    { _id: customerId, referredBy: { $exists: true }, referralRewardedAt: { $exists: false } },
-    { $set: { referralRewardedAt: new Date() } },
-    { new: true },
-  ).lean()
+/**
+ * After a referred user's first successful payment, both people get wallet credit
+ * (review finding DC-004). Run by the outbox consumer of `payment.succeeded`
+ * (lib/services/outbox.ts), so it's retried until it completes, then escalated.
+ *
+ * The reward is one durable operation: earning it sets `referralRewardedAt` and
+ * `referralRewardStatus: owed` in one update, once per user. Each credit and notice has
+ * its own fixed key, so running this again, after a partial failure or from two places
+ * at once, posts and sends only what's missing. It ends `paid` only when both people are
+ * credited and told. A credit that can't be posted throws, so the consumer retries it.
+ */
+export async function rewardReferral(customerId: Types.ObjectId | string) {
+  const owed = { _id: oid(customerId), referredBy: { $exists: true } }
+  // Earned once: the first successful payment claims it.
+  await User.updateOne({ ...owed, referralRewardedAt: { $exists: false } }, { $set: { referralRewardedAt: new Date(), referralRewardStatus: "owed" } })
+  const user = await User.findOne({ ...owed, referralRewardStatus: "owed" }).select("firstName referredBy").lean()
   if (!user?.referredBy) return
+
   const [mine, theirs] = await Promise.all([personalWallet(user._id), personalWallet(user.referredBy)])
-  await creditWallet(mine._id, user._id, REFERRAL_BONUS, "bonus", "Welcome bonus for joining with an invite")
-  await creditWallet(theirs._id, user.referredBy, REFERRAL_BONUS, "bonus", `Thank you: ${user.firstName} joined with your invite`)
-  await notify(user.referredBy, `You earned ${format(REFERRAL_BONUS)}`, `${user.firstName} made their first payment. The credit is in your wallet.`, "/wallet")
-  await notify(user._id, `${format(REFERRAL_BONUS)} welcome credit`, "Thanks for joining with an invite. The credit is in your wallet.", "/wallet")
+  const credits = [
+    creditWallet(mine._id, user._id, REFERRAL_BONUS, "bonus", "Welcome bonus for joining with an invite", undefined, referralKey(user._id, "welcome")),
+    creditWallet(theirs._id, user.referredBy, REFERRAL_BONUS, "bonus", `Thank you: ${user.firstName} joined with your invite`, undefined, referralKey(user._id, "thanks")),
+  ]
+  // Both are let finish before a failure is reported, so nothing is left running when the consumer retries.
+  for (const posted of await Promise.allSettled(credits)) {
+    if (posted.status === "rejected") throw posted.reason
+    if (!posted.value.ok) throw new AppError(`Couldn't post the referral credit for ${user._id}: ${posted.value.reason}`)
+  }
+  await notify(user.referredBy, `You earned ${format(REFERRAL_BONUS)}`, `${user.firstName} made their first payment. The credit is in your wallet.`, "/wallet", referralKey(user._id, "thanks"))
+  await notify(user._id, `${format(REFERRAL_BONUS)} welcome credit`, "Thanks for joining with an invite. The credit is in your wallet.", "/wallet", referralKey(user._id, "welcome"))
+  await User.updateOne({ _id: user._id, referralRewardStatus: "owed" }, { $set: { referralRewardStatus: "paid" } })
 }
+
+/** The fixed identity of one half of a referral reward: its wallet entry's operation and its notice's dedupe key. */
+const referralKey = (referredUser: Types.ObjectId, half: "welcome" | "thanks") => `referral_${half}_${referredUser}`

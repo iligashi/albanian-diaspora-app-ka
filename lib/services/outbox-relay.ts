@@ -40,6 +40,19 @@ export async function relaySoon(model: Model<any>, id: Types.ObjectId | string) 
   }
 }
 
+/**
+ * Handles one aggregate's pending events now, best effort, so their effects don't wait
+ * for the scheduled job, which retries anything that fails here.
+ */
+export async function dispatchSoon(aggregateId: Types.ObjectId | string) {
+  try {
+    const { dispatchEventsOf } = await import("./outbox")
+    await dispatchEventsOf(String(aggregateId))
+  } catch (error) {
+    console.error(`[outbox] couldn't handle events of ${aggregateId} now; the scheduled job will`, error)
+  }
+}
+
 /** Relays every outbox that still holds events. Run from the scheduled job. */
 export async function relayAllOutboxes(limit = 500) {
   let relayed = 0

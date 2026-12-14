@@ -5,7 +5,7 @@ import { assertTransition, TransitionError, type Actor, type GuardFacts } from "
 import { Notification, PaymentAttempt, Transaction, type PaymentAttemptDoc, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
 import { aggregateName, newEvent, paymentEventType } from "../domain/outbox"
-import { relaySoon } from "./outbox-relay"
+import { dispatchSoon, relaySoon } from "./outbox-relay"
 import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
 import { cardPayments, paymentProvider } from "../payments"
 
@@ -154,7 +154,11 @@ export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcom
   const release = attempt.type === "refund" && !result.ok ? { $unset: { openRefundFor: 1 } } : {}
   const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done, $push: { outbox: fact }, ...release }, { new: true }).lean<PaymentAttemptDoc>()
   await recordAttemptInLedger(stored ?? (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!)
-  if (stored) await relaySoon(PaymentAttempt, attempt._id)
+  if (stored) {
+    await relaySoon(PaymentAttempt, attempt._id)
+    // Its consumers run now (a referral reward, for one); the order's waits for checkout to finish.
+    await dispatchSoon(attempt._id)
+  }
 }
 
 /**
@@ -163,7 +167,7 @@ export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcom
  * it and then written to the `Transaction` ledger, whatever the outcome.
  */
 export async function charge(subject: Subject, amount: Money, source: PaymentSource = { type: "card" }, correlationId?: string) {
-  const { debitWallet, rewardReferral } = await import("./wallet")
+  const { debitWallet } = await import("./wallet")
   const card = source.type === "card" ? paymentProvider() : null
   const attempt = (
     await PaymentAttempt.create({
@@ -186,8 +190,9 @@ export async function charge(subject: Subject, amount: Money, source: PaymentSou
   const result: Outcome = card
     ? await card.charge({ amount, description: subject.description, reference: subject.reference, customerId: subject.customer.toString(), idempotencyKey: attempt.idempotencyKey })
     : await debitWallet((source as { walletId: string }).walletId, subject.customer, amount, { kind: subject.kind, id: subject.id, description: subject.description }, attempt.idempotencyKey)
+  // A referral reward this earns is paid by the outbox consumer of the payment's event, not here:
+  // it can't fail the checkout, and it's retried until it's paid.
   await completeAttempt(attempt, result)
-  if (result.ok) await rewardReferral(subject.customer)
   return result
 }
 

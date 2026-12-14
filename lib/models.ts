@@ -61,7 +61,14 @@ const userSchema = new Schema(
     /** Shareable invite code; both people get wallet credit after the new user's first payment. */
     referralCode: { type: String, unique: true, sparse: true },
     referredBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /** When the first successful payment earned the referral reward. Set once. */
     referralRewardedAt: Date,
+    /**
+     * owed: earned, both credits not yet surely posted · paid: both people credited and told.
+     * Set to owed in the same update that sets `referralRewardedAt`. Rewards earned before
+     * this was tracked have none, and are left as they are.
+     */
+    referralRewardStatus: { type: String, enum: ["owed", "paid"] },
   },
   { timestamps: true },
 )
@@ -625,6 +632,9 @@ const walletSchema = new Schema(
 )
 walletSchema.index({ "members.user": 1 })
 walletSchema.index({ owner: 1, kind: 1 })
+/** One personal wallet per user, however many requests create it at once. */
+export const ONE_PERSONAL_WALLET_INDEX = "one_personal_wallet_per_user"
+walletSchema.index({ owner: 1 }, { name: ONE_PERSONAL_WALLET_INDEX, unique: true, partialFilterExpression: { kind: "personal" } })
 export type WalletDoc = InferSchemaType<typeof walletSchema> & { _id: Types.ObjectId }
 export const Wallet = model("Wallet", walletSchema)
 

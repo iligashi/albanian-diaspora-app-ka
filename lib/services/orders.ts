@@ -26,6 +26,7 @@ import {
   type Editing,
   type PaymentSource,
 } from "./core"
+import { dispatchSoon } from "./outbox-relay"
 
 /**
  * Options shared by every order: how to pay, the recurring plan that created it (if
@@ -171,19 +172,6 @@ export async function announcePaidOrder(kind: "bill" | "gift" | "booking", id: s
 }
 
 /**
- * Handles an order's new events right away (best effort), so checkout's notices go
- * out now rather than at the scheduled job's next run, which still retries any that fail.
- */
-async function announceNow(id: Types.ObjectId) {
-  try {
-    const { dispatchEventsOf } = await import("./outbox")
-    await dispatchEventsOf(String(id))
-  } catch (error) {
-    console.error(`[orders] couldn't send the notices for ${id} now; the scheduled job will`, error)
-  }
-}
-
-/**
  * Moves a bill on from its payment's answer. Used by checkout right after the charge,
  * and by the outbox consumer of payment events (lib/services/outbox.ts) when checkout
  * didn't get that far: a crash, or an answer that only came later. Compare-and-set, so
@@ -195,7 +183,7 @@ export async function settleBillPayment(bill: BillDoc, outcome: PaymentOutcome, 
   const moved = await unlessMoved(
     transition({ model: Bill, machine: billMachine, doc: bill, to: outcome.ok ? "paid" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) await announceNow(bill._id)
+  if (moved && outcome.ok) await dispatchSoon(bill._id)
   return moved?.updated ?? null
 }
 
@@ -218,7 +206,7 @@ export async function settleGiftPayment(order: GiftOrderDoc, outcome: PaymentOut
       }),
     }),
   )
-  if (moved && outcome.ok) await announceNow(order._id)
+  if (moved && outcome.ok) await dispatchSoon(order._id)
   return moved?.updated ?? null
 }
 
@@ -231,7 +219,7 @@ export async function settleBookingPayment(booking: BookingDoc, outcome: Payment
   const moved = await unlessMoved(
     transition({ model: Booking, machine: bookingMachine, doc: booking, to: outcome.ok ? "requested" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) await announceNow(booking._id)
+  if (moved && outcome.ok) await dispatchSoon(booking._id)
   return moved?.updated ?? null
 }
 
