@@ -217,7 +217,7 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 - A service fee (2.5%, min €0.99, max €9.99) is added on top. The bounds are set per currency, so adding a currency without them is a type error. Each order stores the fee rule it was priced with (`feeRule`, with a version), so changing the fee later never changes how an old order's fee is explained. Vendors see their payout, customers see the breakdown.
 - Records written before the currency was stored are treated as EUR; `npm run backfill:currency -- --apply` writes it onto them (a dry run without `--apply`).
 - Every charge and refund is written to a `Transaction` ledger; wallet movements also go to a `WalletEntry` ledger with the balance after each entry.
-- Wallet debits are a single atomic update guarded by `balanceCents >= amount`, so siblings paying at the same moment can never overdraw it. Refunds of wallet payments return to the wallet.
+- Wallet balances come from a numbered, append-only ledger: only one writer can post each entry, so siblings paying at the same moment can never overdraw it, and a crash can't leave a balance its entries don't explain. Top-ups are recorded before the card is charged and credited once; the scheduled job finishes any that stopped part way and checks every balance against its ledger. Refunds of wallet payments return to the wallet.
 - Orders store a **snapshot** of what they were placed for, so editing a family member or product, or renaming a shop, never rewrites history:
   - the recipient, including their notes for vendors;
   - each item's name, category, description and unit price;
@@ -244,7 +244,7 @@ npm run check
 
 - **Unit tests** (`*.test.ts`, `node:test`) cover the order state machines, money maths, occasion dates (including 29 February and moving holidays), plan scheduling and the login redirect guard.
 - **Permission tests** call every server action as every kind of user (signed out, customer, shop, admin, disabled) with features on and off, and send every page through the middleware as every role; see the [permission policy](docs/architecture/permission-policy.md).
-- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, cross-account access, double-booking, concurrent status changes, concurrent wallet debits, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards and upload validation.
+- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, cross-account access, double-booking, concurrent status changes, concurrent wallet debits, interrupted and declined top-ups, ledger reconciliation, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards and upload validation.
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, typecheck, both test suites and a production build on every pull request and every push to `main`.
 
 ## Deployment
