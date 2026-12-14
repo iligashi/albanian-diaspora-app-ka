@@ -275,7 +275,7 @@ describe("the inbox", () => {
     assert.equal((await stored(idOf(other)))!.status, "ignored")
   })
 
-  it("an event that fails to apply is still acknowledged, then retried by the scheduled job", async () => {
+  it("an event that fails to apply is still acknowledged, then retried by the scheduled job once its backoff has passed", async () => {
     const a = await attempt()
     const body = event("charge.succeeded", { idempotencyKey: a.idempotencyKey, providerReference: "test_ch_retry", amountCents: 3599, currency: "EUR" })
     const findOne = M.PaymentAttempt.findOne.bind(M.PaymentAttempt)
@@ -291,9 +291,328 @@ describe("the inbox", () => {
     assert.equal(failed.status, "failed")
     assert.match(failed.lastError!, /database unavailable/)
 
-    const summary = await records.retryProviderEvents()
+    const summary = await records.retryProviderEvents(new Date(Date.now() + 5 * 60_000))
     assert.ok(summary.processed >= 1)
     assert.equal((await stored(idOf(body)))!.status, "processed")
     assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "succeeded")
+  })
+})
+
+/** Stores a signed event as the route does, without handling it. */
+async function inbox(body: string) {
+  const parsed = JSON.parse(body) as { id: string; type: string; data: { providerReference?: string } }
+  const { event: stored } = await records.recordProviderEvent({ provider: "test", eventId: parsed.id, type: parsed.type, providerReference: parsed.data.providerReference, payload: parsed, signatureVerified: true })
+  return stored
+}
+
+/** A gate the test opens: whatever awaits `passed` waits until then. */
+function gate() {
+  let open!: () => void
+  const passed = new Promise<void>((resolve) => (open = resolve))
+  return { open, passed }
+}
+
+/**
+ * Holds the first worker to look up a payment attempt inside handling: its lookup waits
+ * for `release` (then fails with `error`, if given), while later lookups go through.
+ * `entered` is opened once it's waiting. Returns the undo.
+ */
+function stallFirstLookup(entered: () => void, release: Promise<void>, error?: Error) {
+  const findOne = M.PaymentAttempt.findOne
+  let calls = 0
+  M.PaymentAttempt.findOne = function (this: unknown, ...args: unknown[]) {
+    const query = (findOne as (...a: unknown[]) => { exec: () => Promise<unknown> }).apply(this, args)
+    if (++calls === 1) {
+      const exec = query.exec.bind(query)
+      query.exec = async () => {
+        entered()
+        await release
+        if (error) throw error
+        return exec()
+      }
+    }
+    return query
+  } as unknown as typeof M.PaymentAttempt.findOne
+  return () => {
+    M.PaymentAttempt.findOne = findOne
+  }
+}
+
+/** Makes every payment attempt lookup fail, as if the database were down. Returns the undo. */
+function failLookups() {
+  const findOne = M.PaymentAttempt.findOne
+  M.PaymentAttempt.findOne = (() => {
+    throw new Error("database unavailable")
+  }) as unknown as typeof M.PaymentAttempt.findOne
+  return () => {
+    M.PaymentAttempt.findOne = findOne
+  }
+}
+
+const admins = () => M.User.countDocuments({ role: "admin", status: "active" })
+const charge = (a: { idempotencyKey: string }, reference: string) => event("charge.succeeded", { idempotencyKey: a.idempotencyKey, providerReference: reference, amountCents: 3599, currency: "EUR" })
+
+describe("the inbox worker: leases, backoff and dead letters (review finding DC-007)", () => {
+  it("while one worker handles an event, neither another worker nor the scheduled job can claim it", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_held"))
+    const inside = gate()
+    const release = gate()
+    const restore = stallFirstLookup(inside.open, release.passed)
+    try {
+      const first = records.processProviderEvent(e._id)
+      await inside.passed
+      assert.equal(await records.processProviderEvent(e._id), null)
+      await records.retryProviderEvents()
+      const held = (await stored(e.eventId))!
+      assert.equal(held.status, "processing")
+      assert.equal(held.attempts, 1, "claimed once")
+      release.open()
+      assert.equal(await first, "processed")
+    } finally {
+      restore()
+    }
+    const done = (await stored(e.eventId))!
+    assert.equal(done.status, "processed")
+    assert.equal(done.attempts, 1)
+    assert.equal(done.leaseUntil, undefined, "the lease is given up")
+    assert.equal(await M.Transaction.countDocuments({ attempt: a._id }), 1)
+  })
+
+  it("two scheduled runs at once share the due events out: each is handled once", async () => {
+    const payments = await Promise.all([1, 2, 3].map(() => attempt()))
+    const events = await Promise.all(payments.map((a, i) => inbox(charge(a, `test_ch_pair_${i}`))))
+    await Promise.all([records.retryProviderEvents(), records.retryProviderEvents()])
+    for (const [i, e] of events.entries()) {
+      const done = (await stored(e.eventId))!
+      assert.equal(done.status, "processed")
+      assert.equal(done.attempts, 1, "claimed by one run only")
+      assert.equal(await M.Transaction.countDocuments({ attempt: payments[i]._id }), 1)
+    }
+  })
+
+  it("an event whose worker stopped part way is taken over once its lease runs out, and not before", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_stopped"))
+    // As a worker that stopped mid-way leaves it: claimed, under a lease nobody renews.
+    const claimedAt = new Date()
+    await M.ProviderEvent.updateOne({ _id: e._id }, { $set: { status: "processing", leaseUntil: new Date(claimedAt.getTime() + records.EVENT_LEASE_MS) }, $inc: { attempts: 1 } })
+    assert.equal(await records.processProviderEvent(e._id), null)
+    await records.retryProviderEvents()
+    assert.equal((await stored(e.eventId))!.attempts, 1, "left alone while the lease holds")
+
+    await records.retryProviderEvents(new Date(claimedAt.getTime() + records.EVENT_LEASE_MS + 1000))
+    const done = (await stored(e.eventId))!
+    assert.equal(done.status, "processed")
+    assert.equal(done.attempts, 2)
+    assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "succeeded")
+    assert.equal(await M.Transaction.countDocuments({ attempt: a._id }), 1)
+  })
+
+  it("a worker whose lease ran out can't overwrite what the worker that took over recorded", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_overtaken"))
+    const inside = gate()
+    const release = gate()
+    // The first worker hangs, then fails: its outcome would undo the other's if it were written.
+    const restore = stallFirstLookup(inside.open, release.passed, new Error("connection reset"))
+    try {
+      const slow = records.processProviderEvent(e._id)
+      await inside.passed
+      const pastItsLease = new Date(Date.now() + records.EVENT_LEASE_MS + 60_000)
+      assert.equal(await records.processProviderEvent(e._id, { now: pastItsLease }), "processed")
+      release.open()
+      assert.equal(await slow, null, "its failure isn't recorded")
+    } finally {
+      restore()
+    }
+    const done = (await stored(e.eventId))!
+    assert.equal(done.status, "processed")
+    assert.equal(done.attempts, 2)
+    assert.equal(done.lastError, undefined)
+    assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "succeeded")
+  })
+
+  it("a worker renews its lease while handling runs long, so the event isn't taken from it", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_long"))
+    const inside = gate()
+    const release = gate()
+    const leaseMs = 600
+    const restore = stallFirstLookup(inside.open, release.passed)
+    try {
+      const slow = records.processProviderEvent(e._id, { leaseMs })
+      await inside.passed
+      await new Promise((resolve) => setTimeout(resolve, 3 * leaseMs))
+      assert.equal(await records.processProviderEvent(e._id, { leaseMs }), null, "still held, long after the first lease would have run out")
+      assert.ok((await stored(e.eventId))!.leaseUntil! > new Date())
+      release.open()
+      assert.equal(await slow, "processed")
+    } finally {
+      restore()
+    }
+    assert.equal((await stored(e.eventId))!.attempts, 1)
+  })
+
+  it("an event that fails is tried again only once its backoff has passed", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_backoff"))
+    const failedAt = new Date()
+    const restore = failLookups()
+    try {
+      assert.equal(await records.processProviderEvent(e._id, { now: failedAt }), "failed")
+    } finally {
+      restore()
+    }
+    const delay = (await stored(e.eventId))!.nextAttemptAt.getTime() - failedAt.getTime()
+    // One minute after the first failure, give or take 20% jitter (retryDelayMs).
+    assert.ok(delay >= 48_000 && delay <= 72_000, `tried again after ${delay} ms`)
+
+    await records.retryProviderEvents(new Date(failedAt.getTime() + 30_000))
+    assert.equal((await stored(e.eventId))!.attempts, 1, "not before its time")
+    await records.retryProviderEvents(new Date(failedAt.getTime() + 2 * 60_000))
+    const done = (await stored(e.eventId))!
+    assert.equal(done.status, "processed")
+    assert.equal(done.attempts, 2)
+  })
+
+  it("an event that keeps failing is dead-lettered after its last try: support is told once, and it's left alone", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_dead"))
+    let at = Date.now()
+    const restore = failLookups()
+    try {
+      assert.equal(await records.processProviderEvent(e._id, { now: new Date(at) }), "failed")
+      for (let tried = 1; tried < records.MAX_EVENT_ATTEMPTS; tried++) {
+        at += 2 * 60 * 60_000
+        await records.retryProviderEvents(new Date(at))
+      }
+    } finally {
+      restore()
+    }
+    const dead = (await stored(e.eventId))!
+    assert.equal(dead.status, "dead_letter")
+    assert.equal(dead.attempts, records.MAX_EVENT_ATTEMPTS)
+    assert.match(dead.lastError!, /database unavailable/)
+    const title = `Check test event ${e.eventId}`
+    assert.equal(await M.Notification.countDocuments({ title }), await admins())
+    assert.match((await M.Notification.findOne({ title }).lean())!.body, /Gave up after 5 tries: database unavailable/)
+
+    // Nothing tries it again, now that the database is back, and nobody is told twice.
+    await records.retryProviderEvents(new Date(at + 24 * 60 * 60_000))
+    assert.equal((await stored(e.eventId))!.attempts, records.MAX_EVENT_ATTEMPTS)
+    assert.equal(await M.Notification.countDocuments({ title }), await admins())
+    assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "unknown")
+  })
+
+  it("an event whose worker stopped on its last try is dead-lettered once the lease runs out, and support is told", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_poison"))
+    const claimedAt = new Date()
+    await M.ProviderEvent.updateOne({ _id: e._id }, { $set: { status: "processing", attempts: records.MAX_EVENT_ATTEMPTS, leaseUntil: new Date(claimedAt.getTime() + records.EVENT_LEASE_MS) } })
+    const summary = await records.retryProviderEvents(new Date(claimedAt.getTime() + records.EVENT_LEASE_MS + 1000))
+    assert.ok(summary.deadLettered >= 1)
+    const dead = (await stored(e.eventId))!
+    assert.equal(dead.status, "dead_letter")
+    assert.equal(dead.attempts, records.MAX_EVENT_ATTEMPTS, "not tried again")
+    assert.equal(dead.leaseUntil, undefined)
+    assert.equal((await M.PaymentAttempt.findById(a._id).lean())!.status, "unknown")
+    assert.equal(await M.Notification.countDocuments({ title: `Check test event ${e.eventId}` }), await admins())
+  })
+
+  it("support is alerted once even when a run stops between sending the alert and marking it sent", async () => {
+    const a = await attempt({ status: "succeeded", providerReference: "test_ch_alert_once" })
+    const e = await inbox(event("charge.failed", { idempotencyKey: a.idempotencyKey, amountCents: 3599, currency: "EUR" }))
+    const updateOne = M.ProviderEvent.updateOne
+    M.ProviderEvent.updateOne = function (this: unknown, ...args: unknown[]) {
+      if ((args[1] as { $set?: { alertedAt?: Date } } | undefined)?.$set?.alertedAt) throw new Error("process stopped")
+      return (updateOne as (...a: unknown[]) => unknown).apply(this, args)
+    } as unknown as typeof M.ProviderEvent.updateOne
+    try {
+      assert.equal(await records.processProviderEvent(e._id), "needs_review")
+    } finally {
+      M.ProviderEvent.updateOne = updateOne
+    }
+    const title = `Check test event ${e.eventId}`
+    assert.equal(await M.Notification.countDocuments({ title }), await admins(), "sent")
+    assert.equal((await stored(e.eventId))!.alertedAt, undefined, "but not marked sent")
+
+    await Promise.all([records.retryProviderEvents(), records.retryProviderEvents()])
+    assert.equal(await M.Notification.countDocuments({ title }), await admins(), "and not sent again")
+    assert.ok((await stored(e.eventId))!.alertedAt)
+  })
+
+  it("events stored before leases are brought in: retried while they have tries left, dead-lettered when not", async () => {
+    const payments = await Promise.all([1, 2, 3].map(() => attempt()))
+    const [retried, exhausted, stuck] = payments.map((a, i) => JSON.parse(charge(a, `test_ch_legacy_${i}`)) as { id: string; type: string })
+    // As the inbox stored them before this change: no nextAttemptAt, `failed` when out of tries, and
+    // still `received` when the worker on the last try stopped before recording anything.
+    const legacy = (payload: { id: string; type: string }, status: "received" | "failed", attempts: number) =>
+      M.ProviderEvent.collection.insertOne({ provider: "test", eventId: payload.id, type: payload.type, payload, signatureVerified: true, status, attempts, lastError: "database unavailable", createdAt: new Date(), updatedAt: new Date() })
+    await legacy(retried, "failed", 2)
+    await legacy(exhausted, "failed", records.MAX_EVENT_ATTEMPTS)
+    await legacy(stuck, "received", records.MAX_EVENT_ATTEMPTS)
+
+    await records.retryProviderEvents()
+    const done = (await stored(retried.id))!
+    assert.equal(done.status, "processed")
+    assert.equal(done.attempts, 3)
+    assert.equal((await M.PaymentAttempt.findById(payments[0]._id).lean())!.status, "succeeded")
+    for (const out of [exhausted, stuck]) {
+      const dead = (await stored(out.id))!
+      assert.equal(dead.status, "dead_letter", out.id)
+      assert.equal(dead.attempts, records.MAX_EVENT_ATTEMPTS)
+      assert.equal(await M.Notification.countDocuments({ title: `Check test event ${out.id}` }), await admins())
+    }
+    assert.equal((await M.PaymentAttempt.findById(payments[2]._id).lean())!.status, "unknown", "the stuck one isn't handled again")
+  })
+
+  it("a failed event backs off from when it failed, not from when it was claimed: handling can outlast the delay", async () => {
+    const a = await attempt()
+    const e = await inbox(charge(a, "test_ch_slow_failure"))
+    const inside = gate()
+    const release = gate()
+    const restore = stallFirstLookup(inside.open, release.passed, new Error("connection reset"))
+    const random = Math.random
+    // No jitter: the first retry waits exactly 48 seconds (retryDelayMs).
+    Math.random = () => 0
+    let failedFrom = 0
+    try {
+      const slow = records.processProviderEvent(e._id)
+      await inside.passed
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      failedFrom = Date.now()
+      release.open()
+      assert.equal(await slow, "failed")
+    } finally {
+      Math.random = random
+      restore()
+    }
+    const wait = (await stored(e.eventId))!.nextAttemptAt.getTime() - failedFrom
+    assert.ok(wait >= 48_000, `tried again ${wait} ms after it failed`)
+  })
+
+  it("a claim made late in a long scheduled run still gets a full lease", async () => {
+    const payments = await Promise.all([1, 2].map(() => attempt()))
+    for (const [i, a] of payments.entries()) await inbox(charge(a, `test_ch_late_claim_${i}`))
+    // Each claim: when it was made, and the lease it set.
+    const claims: { at: number; leaseUntil: number }[] = []
+    const findOneAndUpdate = M.ProviderEvent.findOneAndUpdate
+    M.ProviderEvent.findOneAndUpdate = function (this: unknown, ...args: unknown[]) {
+      const lease = (args[1] as { $set?: { leaseUntil?: Date } } | undefined)?.$set?.leaseUntil
+      if (lease) claims.push({ at: Date.now(), leaseUntil: lease.getTime() })
+      return (findOneAndUpdate as (...a: unknown[]) => unknown).apply(this, args)
+    } as unknown as typeof M.ProviderEvent.findOneAndUpdate
+    const release = gate()
+    // The run's first event takes half a second to handle, so the next claim comes later in the run.
+    const restore = stallFirstLookup(() => setTimeout(release.open, 500), release.passed)
+    try {
+      await records.retryProviderEvents()
+    } finally {
+      restore()
+      M.ProviderEvent.findOneAndUpdate = findOneAndUpdate
+    }
+    assert.ok(claims.length >= 2, `${claims.length} claims`)
+    for (const claim of claims) assert.ok(claim.leaseUntil >= claim.at + records.EVENT_LEASE_MS - 50, `a lease of ${claim.leaseUntil - claim.at} ms`)
   })
 })

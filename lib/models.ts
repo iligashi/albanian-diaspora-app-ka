@@ -505,11 +505,13 @@ export const PaymentAttempt = model("PaymentAttempt", paymentAttemptSchema)
  * be replayed.
  */
 /**
- * received: stored, not handled yet. processed: applied (or already true). ignored: an
- * event type nothing acts on, or about no payment of ours. failed: handling threw and
- * will be retried. needs_review: the provider and our records disagree; support decides.
+ * received: stored, not handled yet. processing: a worker holds it, until `leaseUntil`.
+ * processed: applied (or already true). ignored: an event type nothing acts on, or about
+ * no payment of ours. failed: handling threw; it's tried again from `nextAttemptAt`.
+ * needs_review: the provider and our records disagree; support decides. dead_letter: out
+ * of tries; kept for support and never tried again by itself.
  */
-export const PROVIDER_EVENT_STATUSES = ["received", "processed", "ignored", "failed", "needs_review"] as const
+export const PROVIDER_EVENT_STATUSES = ["received", "processing", "processed", "ignored", "failed", "needs_review", "dead_letter"] as const
 export type ProviderEventStatus = (typeof PROVIDER_EVENT_STATUSES)[number]
 
 /**
@@ -529,19 +531,30 @@ const providerEventSchema = new Schema(
     /** Whether the signature was checked against the raw body. Unverified events are never acted on. */
     signatureVerified: { type: Boolean, required: true },
     status: { type: String, enum: PROVIDER_EVENT_STATUSES, required: true, default: "received" },
-    /** Handling attempts so far, and the last error if one failed. */
+    /**
+     * Times a worker claimed it, and the last error if one failed. The count is also the
+     * claim's identity: only the latest claim may renew the lease or record the outcome.
+     */
     attempts: { type: Number, required: true, default: 0, min: 0 },
     lastError: String,
+    /** Not tried before this time: a failed event backs off before it's tried again. */
+    nextAttemptAt: { type: Date, required: true, default: () => new Date() },
+    /**
+     * While `processing`: until when the worker handling it may do so undisturbed. The
+     * worker renews it as it goes; once it has passed, that worker stopped, and the
+     * next one takes the event over.
+     */
+    leaseUntil: Date,
     processedAt: Date,
     /** The attempt the event was matched to, once handled. */
     attempt: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
-    /** When support was told about this event (needs review, or out of retries). */
+    /** When support was told about this event (needs review, or dead-lettered). */
     alertedAt: Date,
   },
   { timestamps: true },
 )
 providerEventSchema.index({ provider: 1, eventId: 1 }, { unique: true })
-providerEventSchema.index({ status: 1, createdAt: 1 })
+providerEventSchema.index({ status: 1, nextAttemptAt: 1 })
 providerEventSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
 export type ProviderEventDoc = InferSchemaType<typeof providerEventSchema> & { _id: Types.ObjectId }
 export const ProviderEvent = model("ProviderEvent", providerEventSchema)
