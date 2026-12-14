@@ -96,6 +96,8 @@ const newAttemptKey = () => `pa_${randomUUID().replace(/-/g, "")}`
  */
 export async function recordAttemptInLedger(attempt: PaymentAttemptDoc) {
   if (attempt.status !== "succeeded" && attempt.status !== "failed") return
+  // Already in the ledger: nothing to write. The unique index on `attempt` covers two writers at once.
+  if (await Transaction.exists({ attempt: attempt._id })) return
   try {
     await Transaction.create({
       customer: attempt.customer,

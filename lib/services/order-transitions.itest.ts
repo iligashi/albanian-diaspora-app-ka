@@ -43,6 +43,8 @@ before(async () => {
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("transition-tests"))
   await (await import("../seed")).seedDemoData()
+  // The indexes production has (unique keys the services rely on), built before any test runs.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.syncIndexes()))
   const arben = (await M.User.findOne({ email: "arben@demo.test" }).lean())!
   customer = { id: arben._id.toString(), role: "customer" }
   vendor = { id: (await M.User.findOne({ email: "flora@demo.test" }).lean())!._id.toString(), role: "vendor" }
