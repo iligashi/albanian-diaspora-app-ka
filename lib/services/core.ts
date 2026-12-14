@@ -150,7 +150,9 @@ export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcom
       reason: done.failureReason ?? null,
     },
   })
-  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done, $push: { outbox: fact } }, { new: true }).lean<PaymentAttemptDoc>()
+  // A failed refund gives back its reservation of the charge, so the refund can be tried again.
+  const release = attempt.type === "refund" && !result.ok ? { $unset: { openRefundFor: 1 } } : {}
+  const stored = await PaymentAttempt.findOneAndUpdate({ _id: attempt._id, status: { $in: ["pending", "unknown"] } }, { $set: done, $push: { outbox: fact }, ...release }, { new: true }).lean<PaymentAttemptDoc>()
   await recordAttemptInLedger(stored ?? (await PaymentAttempt.findById(attempt._id).lean<PaymentAttemptDoc>())!)
   if (stored) await relaySoon(PaymentAttempt, attempt._id)
 }
@@ -204,49 +206,82 @@ export async function postWalletAttempt(attempt: PaymentAttemptDoc): Promise<Out
 }
 
 /**
- * Refunds the successful charge for a subject back to where it came from (card
- * or wallet). Safe to call twice: it refuses to refund more than was charged.
- * Returns "refunded" once the whole charge is back with the customer, "none" when
- * nothing was charged; throws when the provider refuses. Recorded as a refund
- * attempt first, like a charge.
+ * Refunds the successful charge for a subject back to where it came from (card or
+ * wallet): whatever of it isn't refunded yet. Returns "refunded" once the whole charge
+ * is back with the customer, "none" when there was no successful charge.
+ *
+ * Safe to call twice, and from two places at once (review finding DC-001). The refund
+ * attempt reserves the charge in the same insert that creates it (unique
+ * `openRefundFor`), so only one refund per charge is ever in flight or done. A caller
+ * that loses the race resumes the refund already open, with its idempotency key: the
+ * provider (or the wallet ledger, DC-002) moves the money once however often it's asked.
  */
 export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationId?: string): Promise<"refunded" | "none"> {
-  const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
-  const original = charges.find((t) => t.type === "charge")
-  if (!original) return "none"
-  const currency = currencyOf(original)
-  const alreadyRefunded = sum(
-    charges.filter((t) => t.type === "refund").map((t) => money(t.amountCents, currencyOf(t))),
-    currency,
-  )
-  const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
-  if (!isPositive(amount)) return "refunded"
+  for (let round = 0; round < MAX_REFUND_ROUNDS; round++) {
+    const charges = await Transaction.find({ subjectKind: kind, subjectId: id, status: "succeeded" }).lean()
+    const original = charges.find((t) => t.type === "charge")
+    if (!original) return "none"
 
-  const toWallet = original.provider === "wallet" && Boolean(original.wallet)
-  const attempt = (
-    await PaymentAttempt.create({
-      type: "refund",
-      customer: original.customer,
-      subjectKind: kind,
-      subjectId: id,
-      subjectReference: original.subjectReference,
-      description: `Refund: ${original.description}`,
-      correlationId,
-      amountCents: amount.amount,
-      currency: amount.currency,
-      method: toWallet ? "wallet" : "card",
-      provider: original.provider,
-      wallet: original.wallet,
-      idempotencyKey: newAttemptKey(),
-      refundOf: original.attempt,
-    })
-  ).toObject() as PaymentAttemptDoc
+    const open = await PaymentAttempt.findOne({ openRefundFor: original._id }).lean<PaymentAttemptDoc>()
+    if (open) {
+      if (open.status === "succeeded") return "refunded"
+      if (open.status === "failed") continue // its reservation is being given back: look again
+      return finishRefund(open)
+    }
+    // Refunds from before reservations: one still open must finish (or be settled) first.
+    const unreserved = await PaymentAttempt.exists({ type: "refund", subjectKind: kind, subjectId: id, status: { $in: ["pending", "unknown"] }, openRefundFor: { $exists: false } })
+    if (unreserved) throw new AppError("A refund for this order is already being processed. Please contact support if it doesn't arrive.")
 
+    const currency = currencyOf(original)
+    const alreadyRefunded = sum(
+      charges.filter((t) => t.type === "refund").map((t) => money(t.amountCents, currencyOf(t))),
+      currency,
+    )
+    const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
+    if (!isPositive(amount)) return "refunded"
+
+    const toWallet = original.provider === "wallet" && Boolean(original.wallet)
+    let attempt: PaymentAttemptDoc
+    try {
+      attempt = (
+        await PaymentAttempt.create({
+          type: "refund",
+          customer: original.customer,
+          subjectKind: kind,
+          subjectId: id,
+          subjectReference: original.subjectReference,
+          description: `Refund: ${original.description}`,
+          correlationId,
+          amountCents: amount.amount,
+          currency: amount.currency,
+          method: toWallet ? "wallet" : "card",
+          provider: original.provider,
+          wallet: original.wallet,
+          idempotencyKey: newAttemptKey(),
+          refundOf: original.attempt,
+          openRefundFor: original._id,
+        })
+      ).toObject() as PaymentAttemptDoc
+    } catch (error) {
+      if ((error as { code?: number }).code === 11000) continue // another refund reserved this charge first: resume that one
+      throw error
+    }
+    return finishRefund(attempt, original.providerReference ?? undefined)
+  }
+  throw new ConflictError("This refund is being processed right now. Please try again in a moment.")
+}
+
+/** Rounds of "someone else reserved it, look again" before giving up. */
+const MAX_REFUND_ROUNDS = 4
+
+/** Sends a refund attempt to its wallet or the provider and stores the answer. Asking again with the same attempt moves no more money. */
+async function finishRefund(attempt: PaymentAttemptDoc, providerReference?: string): Promise<"refunded"> {
   let result: Outcome
-  if (toWallet) {
+  if (attempt.method === "wallet") {
     result = await postWalletAttempt(attempt)
   } else {
-    result = await paymentProvider().refund({ providerReference: original.providerReference!, amount, idempotencyKey: attempt.idempotencyKey })
+    const reference = providerReference ?? (await Transaction.findById(attempt.openRefundFor).select("providerReference").lean())?.providerReference
+    result = await paymentProvider().refund({ providerReference: reference!, amount: money(attempt.amountCents, currencyOf(attempt)), idempotencyKey: attempt.idempotencyKey })
   }
   await completeAttempt(attempt, result)
   if (!result.ok) throw new AppError("The refund could not be processed. Please contact support.")

@@ -461,6 +461,12 @@ const paymentAttemptSchema = new Schema(
     failureReason: String,
     /** For a refund: the charge attempt it reverses. */
     refundOf: { type: Schema.Types.ObjectId, ref: "PaymentAttempt" },
+    /**
+     * For a refund: the charge's ledger entry (`Transaction`) whose remaining amount it
+     * reserves. Unique, so at most one refund per charge is in flight or done; a failed
+     * refund gives the reservation back (unset in the same update that stores the failure).
+     */
+    openRefundFor: { type: Schema.Types.ObjectId, ref: "Transaction" },
     completedAt: Date,
     /** When support was told about an `unknown` attempt. Unset until the alert went out, so a failed one is retried. */
     alertedAt: Date,
@@ -479,6 +485,8 @@ const paymentAttemptSchema = new Schema(
 )
 paymentAttemptSchema.index({ subjectKind: 1, subjectId: 1, createdAt: 1 })
 paymentAttemptSchema.index({ status: 1, createdAt: 1 })
+export const ONE_REFUND_PER_CHARGE_INDEX = "one_refund_per_charge"
+paymentAttemptSchema.index({ openRefundFor: 1 }, { name: ONE_REFUND_PER_CHARGE_INDEX, unique: true, partialFilterExpression: { openRefundFor: { $type: "objectId" } } })
 paymentAttemptSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
 export type PaymentAttemptDoc = InferSchemaType<typeof paymentAttemptSchema> & { _id: Types.ObjectId }
 withOutbox(paymentAttemptSchema)

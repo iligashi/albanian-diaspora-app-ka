@@ -157,6 +157,11 @@ Bills, gifts and bookings all follow the same sequence:
 ### 6.3 Refunds
 
 - `refund()` finds the succeeded charge, subtracts any succeeded refunds, and refunds the rest to the card provider or credits the wallet. Like a charge, it is recorded as a `PaymentAttempt` (`type: refund`, `refundOf` the charge attempt) before the provider is called, then as a `Transaction`.
+- **One refund per charge, even under concurrency (review finding DC-001).** The refund attempt reserves the charge in the same insert that creates it: `openRefundFor` is the charge's `Transaction` id, unique (`one_refund_per_charge`). So at most one refund per charge is ever in flight or done.
+  - A caller that loses the race, or calls again after a crash, resumes the open refund with its own idempotency key. The provider, or the wallet ledger (DC-002), moves the money once however often it's asked.
+  - A failed refund gives the reservation back in the same update that stores the failure, so it can be tried again.
+  - A refund from before reservations that is still open blocks a new one until it's settled.
+  - Tested by `refund-reservation.itest.ts`, including a randomised check: over bursts of concurrent refunds with random provider failures, a charge is refunded at most once, and fully once a refund succeeds.
 - `settlePaymentAttempts` in the scheduled job writes the `Transaction` for any attempt that has an answer but lost its ledger write, and marks attempts still `pending` after 15 minutes as `unknown`, alerting support to check the provider for the key. The alert is tracked separately (`alertedAt`), so one that fails to send is retried. An answer that arrives after an attempt was marked `unknown` still settles it, and the ledger is always written from the stored answer. Wallet top-ups follow the same rules. It runs before bookings are released, so they're settled from a complete ledger.
 - Provider notifications have a home: `ProviderEvent`, unique on `{provider, eventId}`, stored by `recordProviderEvent` before anything acts on it (a redelivery comes back as a duplicate). Unverified events are kept as `ignored`.
 - Since task 22, `POST /api/webhooks/[provider]` is the inbox (`app/api/webhooks/[provider]/route.ts`, adapters in `lib/webhooks.ts`):
