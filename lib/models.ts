@@ -405,12 +405,14 @@ const walletSchema = new Schema(
       },
     ],
     /**
-     * A projection of the ledger, not the source of truth: the `balanceAfterCents` of
-     * entry number `seq`. Only `postToWallet` moves it, one entry at a time.
+     * Always the `balanceAfterCents` of entry number `seq`. Only `postToWallet` moves
+     * it, in the same write that commits that entry as `lastEntry`.
      */
     balanceCents: { type: Number, required: true, default: 0, min: 0 },
     /** Number of ledger entries applied to `balanceCents`. Wallets from before the ledger was numbered have none (0). */
     seq: { type: Number, default: 0, min: 0 },
+    /** The entry committed with the latest change, kept until its `WalletEntry` row is surely written. */
+    lastEntry: Schema.Types.Mixed,
     currency: currencyField,
   },
   { timestamps: true },

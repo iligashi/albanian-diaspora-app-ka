@@ -161,32 +161,67 @@ describe("wallet ledger", () => {
     assert.equal((await M.Wallet.findById(id).lean())!.seq, seqs.length)
   })
 
-  it("a balance left behind by a crash is caught up before the next payment is checked", async () => {
+  it("re-checks membership in the write that spends: someone who leaves mid-payment can't spend", async () => {
+    const shared = await wallet.createFamilyWallet(arben, "Leaving wallet")
+    const id = shared._id.toString()
+    await wallet.topUp(arben, id, money(2000))
+    await M.Wallet.updateOne({ _id: shared._id }, { $push: { members: { user: new Types.ObjectId(besa) } } })
+
+    // Besa leaves right after her payment read the wallet, before it commits.
+    const findOne = M.Wallet.findOne
+    let raced = false
+    M.Wallet.findOne = ((...args: Parameters<typeof findOne>) => {
+      const query = findOne.apply(M.Wallet, args)
+      if (raced) return query
+      raced = true
+      return {
+        lean: async () => {
+          const doc = await query.lean()
+          await M.Wallet.updateOne({ _id: shared._id }, { $pull: { members: { user: new Types.ObjectId(besa) } } })
+          return doc
+        },
+      }
+    }) as typeof findOne
+    try {
+      const result = await wallet.debitWallet(id, besa, money(500), { kind: "gift", id: new Types.ObjectId(), description: "After leaving" })
+      assert.deepEqual(result, { ok: false, reason: "Wallet not available" })
+    } finally {
+      M.Wallet.findOne = findOne
+    }
+    assert.ok(raced)
+    assert.equal(await balance(id), 2000)
+    assert.equal(await M.WalletEntry.countDocuments({ wallet: id, user: besa }), 0)
+  })
+
+  it("a change committed just before a crash gets its ledger row from the next writer", async () => {
     const own = await wallet.createFamilyWallet(arben, "Crash wallet")
     const id = own._id.toString()
     await wallet.topUp(arben, id, money(1000))
-    // A spend that wrote its entry, then stopped before moving the balance.
-    await M.WalletEntry.create({ wallet: own._id, user: arben, type: "payment", amountCents: -900, balanceAfterCents: 100, seq: 2, description: "Interrupted" })
-    assert.equal(await balance(id), 1000, "still showing the old balance")
+    // A spend that committed on the wallet, then stopped before writing its ledger row.
+    const lost = { _id: new Types.ObjectId(), wallet: own._id, user: new Types.ObjectId(arben), type: "payment", amountCents: -900, currency: "EUR", balanceAfterCents: 100, seq: 2, description: "Interrupted", createdAt: new Date(), updatedAt: new Date() }
+    await M.Wallet.updateOne({ _id: own._id }, { $set: { balanceCents: 100, seq: 2, lastEntry: lost } })
+    assert.notEqual(await balance(id), await ledgerTotal(id), "the row is missing")
 
     const result = await wallet.debitWallet(id, arben, money(500), { kind: "gift", id: new Types.ObjectId(), description: "Too much" })
     assert.deepEqual(result, { ok: false, reason: "Not enough money in the wallet" })
-    assert.equal(await balance(id), 100)
-    assert.equal((await M.Wallet.findById(id).lean())!.seq, 2)
+    assert.ok(await M.WalletEntry.exists({ _id: lost._id }))
+    assert.equal(await balance(id), await ledgerTotal(id))
   })
 
-  it("the scheduled check catches up a stalled balance and reports, but never fixes, an unexplained one", async () => {
+  it("the scheduled check writes a missing ledger row and reports, but never fixes, an unexplained balance", async () => {
     const stalled = await wallet.createFamilyWallet(besa, "Stalled")
-    await M.WalletEntry.create({ wallet: stalled._id, user: besa, type: "bonus", amountCents: 300, balanceAfterCents: 300, seq: 1, description: "Credit" })
+    const lost = { _id: new Types.ObjectId(), wallet: stalled._id, user: new Types.ObjectId(besa), type: "bonus", amountCents: 300, currency: "EUR", balanceAfterCents: 300, seq: 1, description: "Credit", createdAt: new Date(), updatedAt: new Date() }
+    await M.Wallet.updateOne({ _id: stalled._id }, { $set: { balanceCents: 300, seq: 1, lastEntry: lost } })
     const tampered = await wallet.createFamilyWallet(besa, "Tampered")
     await M.Wallet.updateOne({ _id: tampered._id }, { $inc: { balanceCents: 5000 } })
 
     const report = await wallet.reconcileWallets()
-    assert.ok(report.caughtUp >= 1)
-    assert.equal(await balance(stalled._id.toString()), 300)
+    assert.equal(report.caughtUp, 1)
+    assert.ok(await M.WalletEntry.exists({ _id: lost._id }))
     assert.deepEqual(report.mismatched, [tampered._id.toString()])
     assert.equal(await balance(tampered._id.toString()), 5000, "left for a person to investigate")
     assert.equal(await adminAlerts("Wallet balances don't match their ledger"), 1)
+    assert.equal((await wallet.reconcileWallets()).caughtUp, 0, "written once")
   })
 
   it("seeded wallets start consistent with their ledger", async () => {

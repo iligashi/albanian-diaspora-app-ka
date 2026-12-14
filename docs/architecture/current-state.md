@@ -169,8 +169,9 @@ Bills, gifts and bookings all follow the same sequence:
 - **Wallet types:**
   - Every user has a personal wallet, which holds referral credit.
   - A user can create up to 5 shared family wallets, each with up to 12 members, joined by email invite.
-- **Ledger first (task 19).** Every balance change is a `WalletEntry` with the wallet's next number (`seq`) and the balance it leaves. A partial unique index (`one_entry_per_ledger_position` on `{wallet, seq}`) lets only one writer claim each number, so two spends can't both be checked against the same balance. `Wallet.balanceCents` is a projection of the latest entry, moved by a compare-and-set on `Wallet.seq`.
-  - A crash after an entry is written but before the projection moves loses nothing: the next writer, or `reconcileWallets` in the scheduled job, applies entry `seq + 1` first.
+- **Ledger first (task 19).** Every balance change is a `WalletEntry` with the wallet's next number (`seq`) and the balance it leaves (unique on `{wallet, seq}`).
+  - The commit point is one compare-and-set on the wallet: it matches the `seq` that was read plus every guard (membership, currency), and in the same write moves `balanceCents`, advances `seq` and stores the entry as `lastEntry`. Authorization, the funds check and the balance change are therefore atomic: a member who leaves, or another spend landing first, makes it match nothing and the writer re-reads.
+  - The `WalletEntry` row is written from `lastEntry` right after. If a crash stops that, the next writer, or `reconcileWallets` in the scheduled job, writes it first.
   - `reconcileWallets` also checks each balance against the sum of its entries and alerts support about any difference, without changing the balance. Nothing changes a balance except an entry.
 - **Top-ups** (`topUp`) are a `WalletFunding` written as `pending` before the card is charged, with its reference (`WT-…`) sent to the provider. The outcome moves it to `charged` or `failed`; a charged one is posted once (unique index `one_entry_per_funding`) and marked `posted`.
   - `settleWalletFundings` in the scheduled job posts charged top-ups that stopped before posting. Pending ones older than 15 minutes never heard back from the card, so they become `unknown` and support is asked to check the provider. Nothing is credited or refunded on a guess.

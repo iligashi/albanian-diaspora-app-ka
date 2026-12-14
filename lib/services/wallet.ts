@@ -5,8 +5,6 @@ import { DEFAULT_CURRENCY, format, money, negate, type Currency, type Money } fr
 import {
   User,
   Wallet,
-  WALLET_FUNDING_INDEX,
-  WALLET_LEDGER_INDEX,
   WalletEntry,
   WalletFunding,
   WalletInvite,
@@ -22,7 +20,7 @@ import { AppError, assertCanPay, ConflictError, currencyOf, notify } from "./cor
 /**
  * Wallets let relatives abroad pool money for the family back home. A wallet is
  * a payment method like a card: orders paid from it are refunded back into it.
- * Balances only change by appending to the wallet's ledger (see `postToWallet`), so
+ * Balances only change through the wallet's ledger (see `postToWallet`), so
  * two siblings spending at once can never take the wallet below zero, and a crash
  * can't leave a balance its entries don't explain.
  */
@@ -121,15 +119,16 @@ export async function leaveWallet(userId: string, walletId: string) {
 
 /**
  * The ledger is the record of truth. Every balance change is a `WalletEntry` with the
- * next number in its wallet (`seq`) and the balance it leaves (`balanceAfterCents`);
- * a unique index lets only one writer claim each number. `Wallet.balanceCents` is a
- * projection: entry `seq`'s balance, moved forward one entry at a time by a
- * compare-and-set on `seq`.
+ * wallet's next number (`seq`) and the balance it leaves (`balanceAfterCents`).
  *
- * So a crash between writing an entry and moving the projection loses nothing: the
- * next writer (or `reconcileWallets`) finds entry `seq + 1` and applies it first.
- * Two people spending at once can't overdraw: only one can post on top of a balance,
- * the other re-reads and is checked against what's left.
+ * The commit point is one compare-and-set on the wallet document: it matches the
+ * position read (`seq`) together with every guard (membership, currency), and in the
+ * same write moves the balance, advances `seq` and stores the new entry as
+ * `lastEntry`. So authorization, the funds check and the balance change are atomic:
+ * a member who leaves, or another spend landing first, makes the write match nothing
+ * and the writer re-reads. The `WalletEntry` row is then written from `lastEntry`
+ * (unique on `{wallet, seq}`); if a crash stops that, the next writer or
+ * `reconcileWallets` writes it, so no committed change goes without its entry.
  */
 /** Writers that lose the race re-read and try again, backing off a little more each time. */
 const MAX_POST_ATTEMPTS = 25
@@ -137,62 +136,64 @@ const backOff = (attempt: number) => new Promise((resolve) => setTimeout(resolve
 
 type Draft = { user: Types.ObjectId; type: WalletEntryType; amount: Money; description: string; funding?: Types.ObjectId; extra?: Record<string, unknown> }
 type Posted = { ok: true; entry: WalletEntryDoc; wallet: WalletDoc } | { ok: false; reason: "not_found" | "insufficient_funds" }
+type CommittedWallet = WalletDoc & { lastEntry?: WalletEntryDoc | null }
 
 const atSeq = (seq: number) => (seq === 0 ? { $in: [0, null] } : seq)
 
-/** Moves the projection from entry `seq` to the entry after it. A no-op if someone already did. */
-async function applyEntry(walletId: Types.ObjectId, seq: number, next: Pick<WalletEntryDoc, "balanceAfterCents">) {
-  await Wallet.updateOne({ _id: walletId, seq: atSeq(seq) }, { $set: { balanceCents: next.balanceAfterCents, seq: seq + 1 } })
-}
-
-function duplicateOn(error: unknown, index: string) {
-  const e = error as { code?: number; message?: string } | null
-  return e?.code === 11000 && Boolean(e.message?.includes(index))
+/** Writes the ledger row for the wallet's last committed change, if a crash left it unwritten. Safe to repeat. */
+async function writeLastEntry(wallet: CommittedWallet): Promise<boolean> {
+  const last = wallet.lastEntry
+  if (!last || (await WalletEntry.exists({ _id: last._id }))) return false
+  try {
+    await WalletEntry.collection.insertOne(last)
+    return true
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) return false // written meanwhile
+    throw error
+  }
 }
 
 /**
- * Appends an entry to a wallet's ledger and moves its balance. `filter` narrows which
- * wallet qualifies (membership, currency). Spending refuses to go below zero.
+ * Appends a change to a wallet's ledger and moves its balance. `guard` narrows which
+ * wallet qualifies (membership, currency) and is re-checked in the committing write.
+ * Spending refuses to go below zero. A top-up (`draft.funding`) is posted only once.
  */
-async function postToWallet(filter: Record<string, unknown>, draft: Draft): Promise<Posted> {
+async function postToWallet(walletId: Types.ObjectId, guard: Record<string, unknown>, draft: Draft): Promise<Posted> {
+  const filter = { _id: walletId, ...guard }
   for (let attempt = 0; attempt < MAX_POST_ATTEMPTS; attempt++) {
     if (attempt > 0) await backOff(attempt)
-    const wallet = await Wallet.findOne(filter).lean<WalletDoc>()
+    const wallet = await Wallet.findOne(filter).lean<CommittedWallet>()
     if (!wallet) return { ok: false, reason: "not_found" }
-    const seq = wallet.seq ?? 0
+    await writeLastEntry(wallet)
 
-    const behind = await WalletEntry.findOne({ wallet: wallet._id, seq: seq + 1 }).lean<WalletEntryDoc>()
-    if (behind) {
-      await applyEntry(wallet._id, seq, behind) // a writer stopped before moving the balance
-      continue
+    if (draft.funding) {
+      const posted = await WalletEntry.findOne({ funding: draft.funding }).lean<WalletEntryDoc>()
+      if (posted) return { ok: true, entry: posted, wallet }
     }
 
+    const seq = wallet.seq ?? 0
     const balanceAfter = wallet.balanceCents + draft.amount.amount
     if (balanceAfter < 0) return { ok: false, reason: "insufficient_funds" }
-    let entry: WalletEntryDoc
-    try {
-      const created = await WalletEntry.create({
-        wallet: wallet._id,
-        user: draft.user,
-        type: draft.type,
-        amountCents: draft.amount.amount,
-        currency: draft.amount.currency,
-        balanceAfterCents: balanceAfter,
-        description: draft.description,
-        seq: seq + 1,
-        funding: draft.funding,
-        ...draft.extra,
-      })
-      entry = created.toObject() as WalletEntryDoc
-    } catch (error) {
-      if (duplicateOn(error, WALLET_LEDGER_INDEX)) continue // someone posted first; re-read the balance
-      if (duplicateOn(error, WALLET_FUNDING_INDEX)) {
-        const posted = await WalletEntry.findOne({ funding: draft.funding }).lean<WalletEntryDoc>()
-        return { ok: true, entry: posted!, wallet }
-      }
-      throw error
-    }
-    await applyEntry(wallet._id, seq, entry)
+    const now = new Date()
+    const entry = {
+      _id: new Types.ObjectId(),
+      wallet: wallet._id,
+      user: draft.user,
+      type: draft.type,
+      amountCents: draft.amount.amount,
+      currency: draft.amount.currency,
+      balanceAfterCents: balanceAfter,
+      description: draft.description,
+      seq: seq + 1,
+      ...(draft.funding ? { funding: draft.funding } : {}),
+      ...draft.extra,
+      createdAt: now,
+      updatedAt: now,
+    } as WalletEntryDoc
+
+    const committed = await Wallet.updateOne({ ...filter, seq: atSeq(seq) }, { $set: { balanceCents: balanceAfter, seq: seq + 1, lastEntry: entry } })
+    if (!committed.modifiedCount) continue // someone else committed first, or a guard stopped holding: re-read
+    await writeLastEntry({ ...wallet, lastEntry: entry })
     return { ok: true, entry, wallet }
   }
   throw new ConflictError("This wallet is busy right now. Please try again in a moment.")
@@ -261,7 +262,8 @@ async function postFunding(fundingId: Types.ObjectId) {
   if (!funding || funding.status === "posted") return
   const amount = money(funding.amountCents, currencyOf(funding))
   const posted = await postToWallet(
-    { _id: funding.wallet, currency: holding(amount.currency) },
+    funding.wallet,
+    { currency: holding(amount.currency) },
     { user: funding.user, type: "top_up", amount, description: "Top-up by card", funding: funding._id, extra: { providerReference: funding.providerReference } },
   )
   if (!posted.ok) throw new AppError(`Top-up ${funding.reference} was charged but its wallet is gone. Support has the record.`)
@@ -292,26 +294,21 @@ export async function settleWalletFundings(now = new Date()) {
 }
 
 /**
- * Checks every wallet's balance against its ledger. Projections left one entry behind
- * by a crash are moved forward; any other difference is reported to support and left
- * alone, since a balance must never be changed without an entry that explains it.
+ * Checks every wallet's balance against its ledger. A ledger row a crash left
+ * unwritten is written from the wallet's `lastEntry`; any other difference is
+ * reported to support and left alone, since a balance must never be changed without
+ * an entry that explains it.
  */
 export async function reconcileWallets() {
   const summary = { checked: 0, caughtUp: 0, mismatched: [] as string[] }
+  const wallets = await Wallet.find().select("_id balanceCents seq lastEntry").lean<CommittedWallet[]>()
+  for (const wallet of wallets) if (await writeLastEntry(wallet)) summary.caughtUp++
   const sums = new Map(
     (await WalletEntry.aggregate<{ _id: Types.ObjectId; total: number }>([{ $group: { _id: "$wallet", total: { $sum: "$amountCents" } } }])).map((s) => [s._id.toString(), s.total]),
   )
-  for (const wallet of await Wallet.find().select("_id balanceCents seq").lean<WalletDoc[]>()) {
+  for (const wallet of wallets) {
     summary.checked++
-    const seq = wallet.seq ?? 0
-    const behind = await WalletEntry.findOne({ wallet: wallet._id, seq: seq + 1 }).lean<WalletEntryDoc>()
-    let balance = wallet.balanceCents
-    if (behind) {
-      await applyEntry(wallet._id, seq, behind)
-      balance = behind.balanceAfterCents
-      summary.caughtUp++
-    }
-    if ((sums.get(wallet._id.toString()) ?? 0) !== balance) summary.mismatched.push(wallet._id.toString())
+    if ((sums.get(wallet._id.toString()) ?? 0) !== wallet.balanceCents) summary.mismatched.push(wallet._id.toString())
   }
   if (summary.mismatched.length) {
     await notifyAdmins("Wallet balances don't match their ledger", `${summary.mismatched.length} wallet(s) hold a balance their entries don't add up to: ${summary.mismatched.join(", ")}. Investigate before anyone spends from them.`)
@@ -332,7 +329,8 @@ type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
  */
 export async function debitWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, subject: Subject) {
   const posted = await postToWallet(
-    { _id: oid(walletId), "members.user": oid(userId), currency: holding(amount.currency) },
+    oid(walletId),
+    { "members.user": oid(userId), currency: holding(amount.currency) },
     { user: oid(userId), type: "payment", amount: negate(amount), description: subject.description, extra: { subjectKind: subject.kind, subjectId: subject.id } },
   )
   if (!posted.ok) {
@@ -347,7 +345,8 @@ export async function debitWallet(walletId: string | Types.ObjectId, userId: str
 
 export async function creditWallet(walletId: string | Types.ObjectId, userId: string | Types.ObjectId, amount: Money, type: "refund" | "bonus", description: string, subject?: Subject) {
   const posted = await postToWallet(
-    { _id: oid(walletId), currency: holding(amount.currency) },
+    oid(walletId),
+    { currency: holding(amount.currency) },
     { user: oid(userId), type, amount, description, extra: subject ? { subjectKind: subject.kind, subjectId: subject.id } : {} },
   )
   if (!posted.ok) return { ok: false as const, reason: "Wallet not found" }
