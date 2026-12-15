@@ -62,6 +62,7 @@ const ROLE_OF: Record<ActorName, Role | null> = {
 let server: MongoMemoryServer
 let M: typeof import("./models")
 let token: typeof import("./auth/token")
+let sessions: typeof import("./services/sessions")
 let resetEnvForTests: typeof import("./env").resetEnvForTests
 const userIds = {} as Record<Exclude<ActorName, "anonymous">, string>
 
@@ -71,7 +72,9 @@ async function signInAs(actor: ActorName | { id: string; role: Role }) {
     return
   }
   const { id, role } = typeof actor === "string" ? { id: userIds[actor], role: ROLE_OF[actor]! } : actor
-  sessionToken = await token.signSession({ sub: id, role, name: "Policy Test" })
+  const sid = await sessions.startSession(id, "policy-test")
+  sessionToken = await token.signSession({ sub: id, sid, role, name: "Policy Test" })
+  return sid
 }
 
 function setFeatures(value: string) {
@@ -145,6 +148,7 @@ async function loadActions(): Promise<Entry[]> {
     // admins
     { name: "setVendorStatusAction", gate: { roles: A }, call: () => adminActions.setVendorStatusAction(FAKE_ID, "suspended", "Policy test") },
     { name: "setUserStatusAction", gate: { roles: A }, call: () => adminActions.setUserStatusAction(FAKE_ID, "disabled") },
+    { name: "signOutEverywhereAction", gate: { roles: A }, call: () => adminActions.signOutEverywhereAction(FAKE_ID) },
     { name: "adminGiftAction", gate: { roles: A }, call: () => adminActions.adminGiftAction(FAKE_ID, "cancelled", "Policy test") },
     // Not behind the bookings switch on purpose: support must always be able to refund existing bookings.
     { name: "adminBookingAction", gate: { roles: A }, call: () => adminActions.adminBookingAction(FAKE_ID, "cancelled", "Policy test") },
@@ -157,6 +161,8 @@ async function loadActions(): Promise<Entry[]> {
     { name: "updateProfileAction", gate: { roles: "any" }, call: () => account.updateProfileAction({}, empty()) },
     { name: "changePasswordAction", gate: { roles: "any" }, call: () => account.changePasswordAction({}, empty()) },
     { name: "markAllNotificationsReadAction", gate: { roles: "any" }, call: () => account.markAllNotificationsReadAction() },
+    { name: "endSessionAction", gate: { roles: "any" }, call: () => account.endSessionAction(FAKE_ID) },
+    { name: "endOtherSessionsAction", gate: { roles: "any" }, call: () => account.endOtherSessionsAction() },
   ]
 }
 
@@ -183,6 +189,7 @@ before(async () => {
   process.env.MONGODB_URI = server.getUri("policy-tests")
   M = await import("./models")
   token = await import("./auth/token")
+  sessions = await import("./services/sessions")
   ;({ resetEnvForTests } = await import("./env"))
   await (await import("./db")).connectDB()
   await (await import("./seed")).seedDemoData()
@@ -308,6 +315,52 @@ describe("the session is re-checked against the database", () => {
   it("a token for a deleted account is treated like a disabled one", async () => {
     await signInAs({ id: FAKE_ID, role: "admin" })
     const adminActions = await import("../app/(app)/admin/actions")
+    assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "redirect:/signout")
+  })
+})
+
+// ------------------------------------------------------------------ sessions end at once (DC-013)
+
+describe("an ended session gets nothing", () => {
+  before(() => setFeatures(""))
+
+  it("signing out elsewhere, a password change or an admin ends a session on its next request", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    for (const end of [
+      (sid: string) => sessions.endSession(sid, "signed_out"),
+      () => sessions.endUserSessions(userIds.admin, "password_changed"),
+      () => sessions.endUserSessions(userIds.admin, "signed_out_by_admin"),
+    ]) {
+      const sid = (await signInAs("admin"))!
+      assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "reached")
+      await end(sid)
+      assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "redirect:/signout")
+    }
+  })
+
+  it("changing the password ends every other session and keeps this one", async () => {
+    const { hashPassword } = await import("./auth/password")
+    const u = await M.User.create({ firstName: "Pass", lastName: "Changer", email: "pass-changer@demo.test", passwordHash: await hashPassword("old-password-123"), role: "customer" })
+    const account = await import("../app/(app)/account-actions")
+    const other = (await signInAs({ id: u._id.toString(), role: "customer" }))!
+    const here = (await signInAs({ id: u._id.toString(), role: "customer" }))!
+    const form = new FormData()
+    form.set("currentPassword", "old-password-123")
+    form.set("newPassword", "new-password-456")
+    form.set("confirmPassword", "new-password-456")
+    const result = await account.changePasswordAction({}, form)
+    assert.equal(result.error, undefined)
+    assert.match(result.message ?? "", /signed out on your other devices/)
+    assert.equal(await sessions.isSessionOpen(here, u._id.toString()), true)
+    assert.equal(await sessions.isSessionOpen(other, u._id.toString()), false)
+  })
+
+  it("a validly signed token naming a session that doesn't exist, or someone else's, gets nothing", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    sessionToken = await token.signSession({ sub: userIds.admin, sid: FAKE_ID, role: "admin", name: "Policy Test" })
+    assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "redirect:/signout")
+    const customersSession = await sessions.startSession(userIds.customer, null)
+    sessionToken = await token.signSession({ sub: userIds.admin, sid: customersSession, role: "admin", name: "Policy Test" })
     assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "redirect:/signout")
   })
 })

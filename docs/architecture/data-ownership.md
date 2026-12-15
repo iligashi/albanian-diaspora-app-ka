@@ -50,6 +50,7 @@ that module's application contract or react to its events.
 | Class | Examples | Handling today |
 |---|---|---|
 | Credentials | `users.passwordHash`, `SESSION_SECRET`, `CRON_SECRET` | bcrypt hashes; secrets come from env |
+| Sessions | `sessions`: user, user agent (200 characters), sign-in and last-activity times, how it ended | Shown to the user in Settings; deleted when they expire (7 days). No IP addresses are stored |
 | Financial identifiers | `bills.accountNumber`, provider references | Stored in plain text and shown to the customer and admins |
 | Personal data, family in Kosovo | recipient name, phone, address, birthday, delivery photos, voice notes | Scoped to the owner, and to the vendor and admins of the order |
 | Personal data, customer | name, email, phone, country | Scoped to self and admins |

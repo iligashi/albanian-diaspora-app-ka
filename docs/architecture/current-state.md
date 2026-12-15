@@ -89,15 +89,15 @@ are enforced.
   - Unknown emails are checked against a dummy hash, so timing doesn't reveal which emails exist.
   - `next` is validated by `safeRedirectPath`.
 - **Session:**
-  - A signed JWT holding `sub`, `role` and `name`.
-  - `getCurrentUser` re-reads the user from the DB on every request, so a disabled account loses access at once.
+  - A signed JWT holding `sub`, `sid`, `role` and `name`. `sid` names a server-side record in `sessions` (`lib/services/sessions.ts`, DC-013) with the browser's user agent (no IP), last activity and expiry (deleted by a TTL index).
+  - `getCurrentUser` re-reads the user from the DB on every request and checks the session is still open, so a disabled account or an ended session loses access at once.
+  - Sessions end on sign-out, on "Sign out" or "Sign out everywhere else" in Settings, for every other browser when the password changes, for every browser when an admin disables the account or uses "Sign out everywhere" (admin → Users). Tokens without `sid` (issued before DC-013) sign nobody in.
   - `requireUser(...roles)` uses the role from the DB, not the role in the token.
 - **Middleware** gates URL prefixes by the role in the token. This is only a first line of defence; every page and action calls `requireUser` again.
 - **Not present yet:**
   - email verification
   - password reset
   - MFA, including for admins
-  - session revocation: changing the password doesn't end other sessions, and a stolen token stays valid for up to 7 days unless the account is disabled
   - suspicious-login monitoring
 - **CSRF:** Server Actions rely on Next's built-in Origin check. Cron uses a bearer secret with a constant-time compare.
 

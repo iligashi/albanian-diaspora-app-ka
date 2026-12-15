@@ -277,7 +277,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 
 ## Security
 
-- Sessions are signed JWTs in an **httpOnly, SameSite=Lax** cookie (secure in production); nothing sensitive is kept in browser storage.
+- Sessions are signed JWTs in an **httpOnly, SameSite=Lax** cookie (secure in production) that name a server-side session, checked on every request: signing out, changing your password ("everywhere else") or an admin ends it at once. Nothing sensitive is kept in browser storage.
 - `middleware.ts` keeps each role in its own area, and every page and action also calls `requireUser()`, which re-reads the user so disabled accounts lose access immediately.
 - All input is validated with zod on the server. Every query is scoped to its owner, vendor or admin; other people's ids return "not found".
 - Passwords use bcrypt (cost 12). Login is rate limited and responds the same way for unknown emails.
@@ -286,7 +286,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
 
-Known gaps (no admin MFA, no session revocation, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
+Known gaps (no admin MFA, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
 
 Found a vulnerability? Please email the maintainer rather than opening a public issue.
 

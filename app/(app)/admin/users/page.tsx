@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { User } from "@/lib/models"
 import { formatDate, humanize, singleParam } from "@/lib/utils"
-import { UserStatusButton } from "./user-status-button"
+import { SignOutEverywhereButton, UserStatusButton } from "./user-status-button"
 
 export const metadata: Metadata = { title: "Users" }
 
@@ -28,7 +28,7 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
 
   return (
     <>
-      <PageHeader title="Users" description="Disable an account to sign the person out and block access immediately." />
+      <PageHeader title="Users" description="Disable an account to block access immediately. Sign someone out everywhere if a device is lost or someone else may have their password." />
       <SubNav current={`/admin/users?role=${role}`} items={ROLES.map((r) => ({ href: `/admin/users?role=${r}`, label: `${humanize(r)}s` }))} />
       <form className="mb-4">
         <input type="hidden" name="role" value={role} />
@@ -70,6 +70,7 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
                   </span>
                 </td>
                 <td className="px-5 py-3 text-right">
+                  {u.status === "active" && <SignOutEverywhereButton userId={u._id.toString()} />}
                   {u._id.toString() !== admin.id && <UserStatusButton userId={u._id.toString()} status={u.status} />}
                 </td>
               </tr>

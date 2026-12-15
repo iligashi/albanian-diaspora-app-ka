@@ -10,6 +10,8 @@ export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7
 
 export type SessionPayload = {
   sub: string
+  /** The server-side session record (lib/services/sessions.ts). Pages and actions check it is still open. */
+  sid: string
   role: Role
   name: string
 }
@@ -21,7 +23,7 @@ function secretKey() {
 }
 
 export async function signSession(payload: SessionPayload) {
-  return new SignJWT({ role: payload.role, name: payload.name })
+  return new SignJWT({ sid: payload.sid, role: payload.role, name: payload.name })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
     .setIssuedAt()
@@ -33,8 +35,9 @@ export async function verifySession(token: string | undefined): Promise<SessionP
   if (!token) return null
   try {
     const { payload } = await jwtVerify(token, secretKey(), { algorithms: ["HS256"] })
-    if (!payload.sub || typeof payload.role !== "string") return null
-    return { sub: payload.sub, role: payload.role as Role, name: String(payload.name ?? "") }
+    // Tokens from before sessions were recorded have no sid: they no longer sign anyone in.
+    if (!payload.sub || typeof payload.role !== "string" || typeof payload.sid !== "string") return null
+    return { sub: payload.sub, sid: payload.sid, role: payload.role as Role, name: String(payload.name ?? "") }
   } catch {
     return null
   }

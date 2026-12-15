@@ -7,7 +7,7 @@ import { requireUser } from "@/lib/auth/session"
 import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
-import { refundBill, setUserStatus, setVendorStatus, settleBill } from "@/lib/services/admin"
+import { refundBill, setUserStatus, setVendorStatus, settleBill, signOutEverywhere } from "@/lib/services/admin"
 import { BOOKING_STATUSES, FULFILMENT_STATUSES, type RefundStatus } from "@/lib/domain/workflow"
 import { SUBJECT_KINDS } from "@/lib/models"
 import { retryRefund } from "@/lib/services/refunds"
@@ -95,6 +95,15 @@ export async function setUserStatusAction(userId: string, status: "active" | "di
     await setUserStatus(admin.id, idSchema.parse(userId), z.enum(["active", "disabled"]).parse(status))
     revalidatePath("/admin/users")
     return { ok: true, message: status === "active" ? "Account re-enabled." : "Account disabled. They've been signed out." }
+  })
+}
+
+export async function signOutEverywhereAction(userId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    const ended = await signOutEverywhere(admin, idSchema.parse(userId))
+    revalidatePath("/admin/users")
+    return { ok: true, message: ended ? `Signed out of ${ended} ${ended === 1 ? "session" : "sessions"}.` : "They had no open sessions." }
   })
 }
 

@@ -5,6 +5,7 @@ import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
 import { AppError, ConflictError, notify, notifyAdmins, transition } from "./core"
 import { refundNow } from "./refunds"
+import { endUserSessions } from "./sessions"
 
 export async function settleBill(billId: string, settlementReference: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
@@ -79,10 +80,18 @@ export async function setVendorStatus(adminId: string, vendorId: string, status:
   return open.length
 }
 
+/** Signs a person out on every browser (e.g. a lost phone or a suspected break-in). An admin keeps their own current session. */
+export async function signOutEverywhere(admin: { id: string; sessionId: string }, userId: string) {
+  if (!(await User.exists({ _id: userId }))) throw new AppError("User not found.")
+  return endUserSessions(userId, "signed_out_by_admin", { keep: admin.id === userId ? admin.sessionId : undefined })
+}
+
 export async function setUserStatus(adminId: string, userId: string, status: "active" | "disabled") {
   if (adminId === userId) throw new AppError("You can't disable your own account.")
   // Conditional on actually changing it, so the record of who changed it and when isn't overwritten by a repeat.
   const res = await User.updateOne({ _id: userId, status: { $ne: status } }, { $set: { status, statusChangedBy: adminId, statusChangedAt: new Date() } })
+  // Ending the sessions too means re-enabling the account later doesn't revive old cookies.
+  if (status === "disabled") await endUserSessions(userId, "account_disabled")
   if (res.matchedCount > 0) return
   if (!(await User.exists({ _id: userId }))) throw new AppError("User not found.")
   throw new ConflictError(`This account is already ${status}. Refresh to see its current status.`)

@@ -3,7 +3,7 @@
 import { useTransition } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
-import { setUserStatusAction } from "../actions"
+import { setUserStatusAction, signOutEverywhereAction } from "../actions"
 
 export function UserStatusButton({ userId, status }: { userId: string; status: "active" | "disabled" }) {
   const [pending, startTransition] = useTransition()
@@ -23,6 +23,27 @@ export function UserStatusButton({ userId, status }: { userId: string; status: "
       }
     >
       {status === "active" ? "Disable" : "Enable"}
+    </Button>
+  )
+}
+
+export function SignOutEverywhereButton({ userId }: { userId: string }) {
+  const [pending, startTransition] = useTransition()
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      disabled={pending}
+      className="text-muted-foreground"
+      onClick={() =>
+        startTransition(async () => {
+          const res = await signOutEverywhereAction(userId)
+          if (res.error) toast.error(res.error)
+          else toast.success(res.message)
+        })
+      }
+    >
+      Sign out everywhere
     </Button>
   )
 }
