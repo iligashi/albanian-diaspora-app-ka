@@ -1,10 +1,11 @@
 import "server-only"
 import type { Types } from "mongoose"
 import { format, money } from "../domain/money"
+import { clockFrom, holdLease, type Clock } from "../domain/leases"
 import { retryDelayMs } from "../domain/outbox"
-import { PaymentAttempt, ProviderEvent, User, WalletEntry, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
+import { PaymentAttempt, ProviderEvent, WalletEntry, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
 import { webhookAdapter, type ProviderAnswer } from "../webhooks"
-import { completeAttempt, currencyOf, notify, postWalletAttempt, recordAttemptInLedger } from "./core"
+import { completeAttempt, currencyOf, notifyAdmins, postWalletAttempt, recordAttemptInLedger } from "./core"
 
 /**
  * How long an attempt may wait for its provider's answer before support is asked to
@@ -16,15 +17,6 @@ const LEDGER_REPAIR_WINDOW_MS = 30 * 24 * 60 * 60_000
 
 function describe(attempt: PaymentAttemptDoc) {
   return `${attempt.type === "refund" ? "Refund" : "Charge"} of ${format(money(attempt.amountCents, currencyOf(attempt)))} for ${attempt.subjectReference}`
-}
-
-/**
- * Tells every active admin. Keyed: each admin gets one notice per key, however often
- * it's sent, so concurrent runs and retries after a stop can't repeat an alert.
- */
-async function notifyAdmins(title: string, body: string, key: string) {
-  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-  await Promise.all(admins.map((a) => notify(a._id, title, body, "/admin", `${key}:${a._id}`)))
 }
 
 /**
@@ -183,15 +175,6 @@ type Handled = { status: "processed" | "ignored" | "needs_review"; note?: string
 /** What became of a claimed event. */
 type EventOutcome = Handled["status"] | "failed" | "dead_letter"
 
-/** The time now. A worker reads it at each step: handling, or a whole run, takes a while. */
-type Clock = () => Date
-
-/** A clock that reads `now` at first and then moves on in real time (tests start it ahead). */
-function clockFrom(now: Date): Clock {
-  const startedAt = Date.now()
-  return () => new Date(now.getTime() + Date.now() - startedAt)
-}
-
 /** The payment attempt an answer is about: by the key we sent, else by the provider's reference. Always the provider's own. */
 async function attemptFor(provider: string, answer: ProviderAnswer) {
   if (answer.idempotencyKey) {
@@ -251,22 +234,9 @@ function claimEvent(now: Date, leaseMs: number, eventId?: Types.ObjectId) {
   ).lean<ProviderEventDoc>()
 }
 
-/**
- * Runs `work` for a claim, renewing its lease every third of its length, so handling
- * that runs long isn't taken for a stopped worker. A renewal never shortens the lease,
- * and changes nothing once the claim has been overtaken.
- */
-async function holdLease<T>(held: ProviderEventDoc, clock: Clock, leaseMs: number, work: () => Promise<T>): Promise<T> {
-  const renewal = setInterval(() => {
-    ProviderEvent.updateOne({ _id: held._id, status: "processing", attempts: held.attempts }, { $max: { leaseUntil: new Date(clock().getTime() + leaseMs) } }).catch((error: unknown) =>
-      console.error(`[webhooks] couldn't renew the lease on ${held.provider} event ${held.eventId}`, error),
-    )
-  }, leaseMs / 3)
-  try {
-    return await work()
-  } finally {
-    clearInterval(renewal)
-  }
+/** Extends a claim's lease from now, if the claim is still the latest; never shortens it. */
+function renewLease(held: ProviderEventDoc, clock: Clock, leaseMs: number) {
+  return ProviderEvent.updateOne({ _id: held._id, status: "processing", attempts: held.attempts }, { $max: { leaseUntil: new Date(clock().getTime() + leaseMs) } })
 }
 
 /**
@@ -295,7 +265,7 @@ async function recordOutcome(held: ProviderEventDoc, set: Record<string, unknown
 async function handleClaimed(held: ProviderEventDoc, clock: Clock, leaseMs: number): Promise<EventOutcome | null> {
   let handled: Handled
   try {
-    handled = await holdLease(held, clock, leaseMs, () => handle(held))
+    handled = await holdLease({ ms: leaseMs, of: `${held.provider} event ${held.eventId}`, renew: () => renewLease(held, clock, leaseMs) }, () => handle(held))
   } catch (error) {
     const message = (error instanceof Error ? error.message : String(error)).slice(0, 500)
     const outOfTries = held.attempts >= MAX_EVENT_ATTEMPTS

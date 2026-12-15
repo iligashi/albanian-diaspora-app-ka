@@ -131,11 +131,12 @@ describe("referral rewards", () => {
 
   it("a reward whose immediate run never happened is paid from the payment's event by the scheduled job", async () => {
     const newbie = await invited()
-    const find = M.OutboxEvent.find.bind(M.OutboxEvent)
-    M.OutboxEvent.find = (() => {
+    // The process stops before checkout's own dispatch can claim the payment's event.
+    const claim = M.OutboxEvent.findOneAndUpdate.bind(M.OutboxEvent)
+    M.OutboxEvent.findOneAndUpdate = (() => {
       throw new Error("process stopped")
-    }) as unknown as typeof M.OutboxEvent.find
-    restore.push(() => (M.OutboxEvent.find = find))
+    }) as unknown as typeof M.OutboxEvent.findOneAndUpdate
+    restore.push(() => (M.OutboxEvent.findOneAndUpdate = claim))
     await pay(newbie)
     restore.pop()!()
     assert.equal(await personalBalance(newbie), 0)
