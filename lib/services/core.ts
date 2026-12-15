@@ -340,6 +340,8 @@ export async function transition<S extends string, D extends { _id: Types.Object
   correlationId?: string
   set?: Record<string, unknown>
   alsoRecord?: AlsoRecord[]
+  /** More about this change, for the consumers of its outbox fact (e.g. why a booking failed). */
+  factData?: Record<string, unknown>
 }) {
   const { model, machine, doc, to, actor, by, set } = opts
   const field = opts.field ?? "status"
@@ -360,7 +362,7 @@ export async function transition<S extends string, D extends { _id: Types.Object
   const reference = ((doc as Record<string, unknown>).reference as string | undefined) ?? null
   const fact = (type: string, data: Record<string, unknown>) =>
     newEvent({ type: `${aggregate}.${type}`, producer: "orders", aggregate: { type: aggregate, id: String(doc._id) }, correlationId, occurredAt: at, data: { reference, ...data } })
-  const facts = [fact(to, { machine: machine.key, from, to, actor })]
+  const facts = [fact(to, { ...opts.factData, machine: machine.key, from, to, actor })]
   if (rule.refunds) facts.push(fact(refundMachine.initial, { machine: refundMachine.key, to: refundMachine.initial, actor }))
   const opened = rule.refunds ? { refundStatus: refundMachine.initial, refundTries: 0 } : {}
   const updated = await model
