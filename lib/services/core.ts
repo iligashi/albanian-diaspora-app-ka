@@ -49,13 +49,16 @@ export const CHANGED_ELSEWHERE = (what: string, reopen: string) =>
 
 /**
  * Sends an in-app notification. With a `dedupeKey`, sending it again (a retried
- * outbox consumer) is a no-op, so a retry can't notify anyone twice.
+ * outbox consumer, a scheduled run overlapping another) is a no-op, so nobody is
+ * notified twice. Returns whether this call sent it.
  */
 export async function notify(userId: Types.ObjectId | string, title: string, body: string, href?: string, dedupeKey?: string) {
   try {
     await Notification.create({ user: userId, title, body, href, dedupeKey })
+    return true
   } catch (error) {
     if (!(dedupeKey && (error as { code?: number }).code === 11000)) throw error
+    return false
   }
 }
 

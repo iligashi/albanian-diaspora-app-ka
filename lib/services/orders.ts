@@ -7,7 +7,7 @@ import { DEFAULT_CURRENCY, format, money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
 import { kosovoDay } from "../domain/deadlines"
 import { requestHash } from "../domain/idempotency"
-import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, User, Vendor, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
+import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, Vendor, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
 import {
@@ -21,6 +21,7 @@ import {
   newCorrelationId,
   nextVersion,
   notify,
+  notifyAdmins,
   transition,
   type Editing,
   type PaymentSource,
@@ -81,11 +82,6 @@ async function ownedRecipient(customerId: string, recipientId: string) {
   const recipient = await Recipient.findOne({ _id: recipientId, owner: customerId }).lean<RecipientDoc>()
   if (!recipient) throw new AppError("Choose one of your saved family members.")
   return recipient
-}
-
-async function notifyAdmins(title: string, body: string, href: string) {
-  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-  await Promise.all(admins.map((a) => notify(a._id, title, body, href)))
 }
 
 // ------------------------------------------------------------------ recipients
@@ -149,8 +145,7 @@ export async function announcePaidOrder(kind: "bill" | "gift" | "booking", id: s
       const bill = await Bill.findById(id).lean<BillDoc>()
       if (!bill) return
       const name = bill.providerName ?? getBillProvider(bill.provider)?.name ?? bill.provider
-      const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-      await Promise.all(admins.map((a) => notify(a._id, "Bill to settle", `${bill.reference}: ${format(money(bill.amountCents, currencyOf(bill)))} to ${name}.`, "/admin/bills", `${dedupeKey}:${a._id}`)))
+      await notifyAdmins("Bill to settle", `${bill.reference}: ${format(money(bill.amountCents, currencyOf(bill)))} to ${name}.`, dedupeKey, "/admin/bills")
       return
     }
     case "gift": {
@@ -388,7 +383,13 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
   })
   const updated = step.refunds ? await refundNow<GiftOrderDoc>(GiftOrder, order._id) : step.updated
   if (to === "exception") {
-    await notifyAdmins(`Problem with ${order.reference}`, withReason("A delivery needs support.", step.updated, giftFulfilmentMachine), `/admin/orders/${order._id}`)
+    // Keyed by this move, so an order that goes into exception again alerts again.
+    await notifyAdmins(
+      `Problem with ${order.reference}`,
+      withReason("A delivery needs support.", step.updated, giftFulfilmentMachine),
+      `order-exception:${order._id}:${step.correlationId}`,
+      `/admin/orders/${order._id}`,
+    )
   }
 
   const message = GIFT_MESSAGES[to]

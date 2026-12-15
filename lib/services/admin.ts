@@ -3,7 +3,7 @@ import { billProviderName } from "../order-names"
 import { billMachine } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
-import { AppError, ConflictError, notify, transition } from "./core"
+import { AppError, ConflictError, notify, notifyAdmins, transition } from "./core"
 import { refundNow } from "./refunds"
 
 export async function settleBill(billId: string, settlementReference: string, by?: string) {
@@ -69,11 +69,11 @@ export async function setVendorStatus(adminId: string, vendorId: string, status:
   ])
   const open = [...gifts, ...bookings].map((o) => o.reference)
   if (open.length > 0) {
-    const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-    await Promise.all(
-      admins.map((a) =>
-        notify(a._id, `${open.length} open order(s) need a decision`, `${vendor.businessName} was suspended with open orders: ${open.join(", ")}. Reassign or cancel them.`, "/admin/vendors?view=suspended"),
-      ),
+    await notifyAdmins(
+      `${open.length} open order(s) need a decision`,
+      `${vendor.businessName} was suspended with open orders: ${open.join(", ")}. Reassign or cancel them.`,
+      `vendor-suspended:${vendor._id}:${now.getTime()}`,
+      "/admin/vendors?view=suspended",
     )
   }
   return open.length

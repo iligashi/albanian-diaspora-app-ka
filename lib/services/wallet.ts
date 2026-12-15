@@ -1,5 +1,5 @@
 import "server-only"
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { Types } from "mongoose"
 import { DEFAULT_CURRENCY, format, money, negate, type Currency, type Money } from "../domain/money"
 import {
@@ -15,7 +15,7 @@ import {
   type WalletFundingDoc,
 } from "../models"
 import { paymentProvider, type ChargeResult } from "../payments"
-import { AppError, assertCanPay, ConflictError, currencyOf, notify } from "./core"
+import { AppError, assertCanPay, ConflictError, currencyOf, notify, notifyAdmins } from "./core"
 
 /**
  * Wallets let relatives abroad pool money for the family back home. A wallet is
@@ -318,9 +318,12 @@ export async function settleWalletFundings(now = new Date()) {
   const flagged = await WalletFunding.updateMany({ status: "pending", createdAt: { $lte: new Date(now.getTime() - STUCK_FUNDING_AFTER_MS) } }, { $set: { status: "unknown" } })
   summary.unknown = flagged.modifiedCount
   // Alerts are tracked apart from the status, so one that failed to send goes out on the next run.
+  // Keyed by funding, so a run that overlaps this one, or follows one that stopped before
+  // `alertedAt` was written, can't tell anyone twice.
   for (const funding of await WalletFunding.find({ status: "unknown", alertedAt: { $exists: false } }).lean<WalletFundingDoc[]>()) {
-    await notify(funding.user, `Top-up ${funding.reference} needs checking`, "We couldn't confirm your card payment. If you were charged, the money will be added or refunded.", `/wallet/${funding.wallet}`)
-    await notifyAdmins(`Check top-up ${funding.reference}`, `A wallet top-up of ${format(money(funding.amountCents, currencyOf(funding)))} never recorded its card outcome. Check the payment provider for this reference, then credit or refund it.`)
+    const key = `wallet-funding:${funding._id}`
+    await notify(funding.user, `Top-up ${funding.reference} needs checking`, "We couldn't confirm your card payment. If you were charged, the money will be added or refunded.", `/wallet/${funding.wallet}`, `${key}:customer`)
+    await notifyAdmins(`Check top-up ${funding.reference}`, `A wallet top-up of ${format(money(funding.amountCents, currencyOf(funding)))} never recorded its card outcome. Check the payment provider for this reference, then credit or refund it.`, key)
     await WalletFunding.updateOne({ _id: funding._id, alertedAt: { $exists: false } }, { $set: { alertedAt: new Date() } })
   }
   return summary
@@ -331,8 +334,12 @@ export async function settleWalletFundings(now = new Date()) {
  * unwritten is written from the wallet's `lastEntry`; any other difference is
  * reported to support and left alone, since a balance must never be changed without
  * an entry that explains it.
+ *
+ * The report is a reminder, on purpose: while the same wallets stay mismatched, support
+ * hears about them once per day (UTC), however often or concurrently the job runs. A
+ * different set of mismatched wallets is reported again at once.
  */
-export async function reconcileWallets() {
+export async function reconcileWallets(now = new Date()) {
   const summary = { checked: 0, caughtUp: 0, mismatched: [] as string[] }
   const wallets = await Wallet.find().select("_id balanceCents seq lastEntry").lean<CommittedWallet[]>()
   for (const wallet of wallets) if (await writeLastEntry(wallet)) summary.caughtUp++
@@ -344,14 +351,19 @@ export async function reconcileWallets() {
     if ((sums.get(wallet._id.toString()) ?? 0) !== wallet.balanceCents) summary.mismatched.push(wallet._id.toString())
   }
   if (summary.mismatched.length) {
-    await notifyAdmins("Wallet balances don't match their ledger", `${summary.mismatched.length} wallet(s) hold a balance their entries don't add up to: ${summary.mismatched.join(", ")}. Investigate before anyone spends from them.`)
+    await notifyAdmins(
+      "Wallet balances don't match their ledger",
+      `${summary.mismatched.length} wallet(s) hold a balance their entries don't add up to: ${summary.mismatched.join(", ")}. Investigate before anyone spends from them.`,
+      mismatchKey(summary.mismatched, now),
+    )
   }
   return summary
 }
 
-async function notifyAdmins(title: string, body: string) {
-  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-  await Promise.all(admins.map((a) => notify(a._id, title, body, "/admin")))
+/** One reminder per set of mismatched wallets per UTC day. */
+function mismatchKey(walletIds: string[], now: Date) {
+  const set = createHash("sha256").update([...walletIds].sort().join(",")).digest("hex").slice(0, 16)
+  return `wallet-mismatch:${now.toISOString().slice(0, 10)}:${set}`
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; description: string }
