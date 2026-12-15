@@ -10,8 +10,9 @@ import {
   lastDeliveryDayPastCutoff,
   missedDeadline,
 } from "../domain/deadlines"
+import type { PhotoConcern } from "../domain/photo-checks"
 import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus } from "../domain/workflow"
-import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
+import { GiftOrder, Media, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
 import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
 
@@ -164,11 +165,15 @@ export async function giftOrderDetail(id: string, now = new Date()) {
   if (!order) return null
 
   const actorIds = order.events.flatMap((e) => (e.by ? [e.by] : []))
-  const [customer, vendor, transactions, actors] = await Promise.all([
+  const [customer, vendor, transactions, actors, flaggedPhotos] = await Promise.all([
     User.findById(order.customer).select("firstName lastName email phone").lean(),
     Vendor.findById(order.vendor).select("businessName status phone user").lean(),
     Transaction.find({ subjectKind: "gift", subjectId: order._id }).sort({ createdAt: 1 }).lean(),
     User.find({ _id: { $in: actorIds } }).select("firstName lastName").lean(),
+    // Task 26: proof photos the upload checks flagged for support.
+    Media.find({ _id: { $in: order.proofPhotos ?? [] }, "concerns.0": { $exists: true } })
+      .select("concerns takenAt similarTo")
+      .lean<Array<{ _id: Types.ObjectId; concerns: PhotoConcern[]; takenAt?: Date; similarTo?: { subjectKind: "gift" | "booking"; subjectId: Types.ObjectId } }>>(),
   ])
   const actorNames = new Map(actors.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]))
   const inactiveVendors = new Set(vendor && vendor.status !== "approved" ? [vendor._id.toString()] : [])
@@ -178,6 +183,7 @@ export async function giftOrderDetail(id: string, now = new Date()) {
     customer,
     vendor,
     transactions,
+    flaggedPhotos,
     attention: attentionReason(order, inactiveVendors, now),
     events: order.events.map((e) => ({ ...e, by: undefined, actor: e.by ? `${e.actor} · ${actorNames.get(e.by.toString()) ?? "deleted user"}` : e.actor })),
   }

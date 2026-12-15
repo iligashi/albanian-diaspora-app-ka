@@ -45,7 +45,7 @@ sequenceDiagram
 | 7 | Shop notified | System | Notification goes out after the commit, retried if it fails | Inline notification, no retry (R9) |
 | 8 | Shop accepts | Shop | Compare-and-set transition, recorded with the shop user's id | Done (#8) |
 | 9 | Out for delivery | Shop | Same as above | Done |
-| 10 | Delivered with photo | Shop | At least one private photo is required before *delivered* | Photo required (#9). Still stored in GridFS; **Gap:** private object storage, EXIF stripping |
+| 10 | Delivered with photo | Shop | At least one private photo is required before *delivered* | Photo required (#9). GPS and other metadata removed, suspicious photos flagged to support (task 26). Still stored in GridFS; **Gap:** private object storage |
 | 11 | Customer sees the result | Customer | Timeline and photo visible only to the customer, the shop and support | Done |
 
 ## Exception paths

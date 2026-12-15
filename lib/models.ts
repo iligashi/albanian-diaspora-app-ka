@@ -9,6 +9,7 @@ import {
   VENDOR_KINDS,
 } from "./domain/catalog"
 import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
+import { PHOTO_CONCERNS } from "./domain/photo-checks"
 import { PLAN_INTERVALS } from "./domain/plans"
 import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, REFUND_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
 
@@ -789,9 +790,22 @@ const mediaSchema = new Schema(
     file: { type: Schema.Types.ObjectId, required: true },
     subjectKind: { type: String, enum: ["gift", "booking"], required: true },
     subjectId: { type: Schema.Types.ObjectId, required: true },
+    /** Photos only, from task 26 (lib/domain/photo-checks.ts): the EXIF capture date, read before it is stripped. */
+    takenAt: Date,
+    /** Photos only: difference hash of the re-encoded picture, to spot one used on another order. */
+    hash: String,
+    /** What support should look at; empty when nothing looked wrong. */
+    concerns: { type: [{ type: String, enum: PHOTO_CONCERNS }], default: undefined },
+    /** For a `reused` concern: the earlier photo it matches. */
+    similarTo: {
+      type: new Schema({ media: Schema.Types.ObjectId, subjectKind: { type: String, enum: ["gift", "booking"] }, subjectId: Schema.Types.ObjectId }, { _id: false }),
+      default: undefined,
+    },
   },
   { timestamps: true },
 )
+// The reuse check reads an uploader's recent photo hashes.
+mediaSchema.index({ owner: 1, kind: 1, createdAt: -1 })
 export type MediaDoc = InferSchemaType<typeof mediaSchema> & { _id: Types.ObjectId }
 export const Media = model("Media", mediaSchema)
 
