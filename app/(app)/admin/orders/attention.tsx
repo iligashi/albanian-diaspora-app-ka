@@ -5,6 +5,7 @@ const LABELS: Record<AttentionReason, string> = {
   shop_suspended: "Shop suspended",
   exception: "Problem reported",
   refund_failed: "Refund not completed",
+  refund_pending: "Refund pending",
   not_delivered: "Not delivered in time",
   not_dispatched: "Not out for delivery in time",
   not_accepted: "Not accepted in time",

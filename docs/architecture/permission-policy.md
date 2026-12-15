@@ -38,6 +38,7 @@ Key:
 | `saveOfferingAction`, `vendorBookingAction` | – | ✓ (approved only) | – | bookings |
 | `setVendorStatusAction`, `setUserStatusAction`, `adminGiftAction`, `runPlansAction` | – | – | ✓ | |
 | `adminBookingAction` | – | – | ✓ | none: support can always refund existing bookings |
+| `retryRefundAction` | – | – | ✓ | none: support can always retry a refund owed, whatever it was for |
 | `settleBillAction`, `refundBillAction` | – | – | ✓ | bills |
 | `updateProfileAction`, `changePasswordAction`, `markAllNotificationsReadAction` | ✓ | ✓ | ✓ | |
 
@@ -58,7 +59,7 @@ Each area of the app belongs to one role. The middleware sends everyone else to 
 
 | Test | What it proves |
 |---|---|
-| `lib/policy.itest.ts` | Calls **every exported server action** as six kinds of visitor: signed out, customer, shop, admin, disabled customer and disabled admin. It does this twice: with every feature on, and as the gift-only pilot. That is 360 calls. It also checks that: <ul><li>a pending shop can't list anything;</li><li>a suspended shop can't move orders or add proof, and nothing changes;</li><li>a stale "admin" token for a customer gets nothing;</li><li>a token for a deleted account is refused.</li></ul> A further test fails when someone adds a server action without adding it to the policy. |
+| `lib/policy.itest.ts` | Calls **every exported server action** as six kinds of visitor: signed out, customer, shop, admin, disabled customer and disabled admin. It does this twice: with every feature on, and as the gift-only pilot. That is 372 calls. It also checks that: <ul><li>a pending shop can't list anything;</li><li>a suspended shop can't move orders or add proof, and nothing changes;</li><li>a stale "admin" token for a customer gets nothing;</li><li>a token for a deleted account is refused.</li></ul> A further test fails when someone adds a server action without adding it to the policy. |
 | `lib/route-policy.test.ts` | Sends every page in `app/(app)` through the real middleware as each role and as a signed-out visitor. It also checks that the page asks `requireUser` for the same role, so neither layer depends on the other being right. |
 | `lib/services/authorization.itest.ts` | Cross-account access (task 10). |
 

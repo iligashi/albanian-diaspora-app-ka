@@ -50,6 +50,7 @@
 | `uploadProofAction` | same | vendor | Upload a delivery or visit photo | `addProof` → Media, GiftOrder/Booking, Notification | `assertOrderAccess`; status gate | fulfilment, storage |
 | `settleBillAction` | `app/(app)/admin/actions.ts` | `requireUser("admin")` | Record a utility receipt | `settleBill` → Bill, Notification | none (admin) | *bills (deferred)*, settlements |
 | `refundBillAction` | same | admin | Refund a bill, with a reason | `refundBill` → Bill, Transaction, Wallet\* | none (admin); no step-up (R10) | refunds |
+| `retryRefundAction` | same | admin | Retry a failed refund, with a reason | `retryRefund` → Bill/GiftOrder/Booking, PaymentAttempt, Transaction, Wallet\*, Notification | none (admin); no step-up (R10) | refunds |
 | `setVendorStatusAction` | same | admin | Approve or suspend a vendor | `setVendorStatus` → Vendor, Notification | none (admin) | vendors |
 | `setUserStatusAction` | same | admin | Enable or disable a user | `setUserStatus` → User | not self | identity |
 | `runPlansAction` | same | admin | Run due plans now | `runDuePlans`, `sendBirthdayReminders` | none (admin) | scheduling |
@@ -95,6 +96,7 @@
 | `/admin/orders` | Gift order search, late/stuck flags, support cancel with refund | all | gift orders |
 | `/admin/orders/[id]` | One gift order: people, money movements, proof, timeline with user names | all | gift orders |
 | `/admin/bills` | Bills to settle, and history | all | *bills (deferred)* |
+| `/admin/refunds` | Refunds still being tried, and failed ones to retry (every order kind) | all | refunds |
 | `/admin/vendors` | Vendor approvals | all | vendors |
 | `/admin/users` | User enable and disable | all | identity |
 

@@ -63,7 +63,7 @@ sequenceDiagram
 | **Customer wants to cancel after acceptance** | Only support can cancel, with a reason code and following the refund policy. | Shop, customer | Reason required (#8); support cancels from /admin/orders. **Gap:** free text, not a reason code |
 | **Recipient unreachable or wrong address** | The shop raises an exception with a note. Support contacts the customer and agrees on a new date or a refund. | Support, customer | **Gap:** no exception state |
 | **Gift damaged or wrong** | The customer opens a support case from the order, with photos. Support decides on a refund or replacement. | Support | **Gap:** no support cases |
-| **Refund fails at the provider** | The order stays `cancelled_refund_pending`, a support case is created, and the refund retries with the same idempotency key. The customer isn't told "refunded" until it succeeds. | Support | **Gap (R6)** |
+| **Refund fails at the provider** | The order stays `cancelled_refund_pending`, a support case is created, and the refund retries with the same idempotency key. The customer isn't told "refunded" until it succeeds. | Support | Done (task 25): the refund stays `refund_pending` and is retried; a try with no answer is asked again with the same key. After 3 failed tries it's `refund_failed`: support is alerted and it's listed in /admin/refunds (the support case), and the customer is told it's delayed. Support retries it with a reason. |
 | **Shop suspended with open orders** | Open orders go to support for reassignment or refund. The suspended shop can't act on them. | Support, customers | Done (#7). Listed under suspended vendors in /admin/vendors and flagged in /admin/orders. |
 | **Product price changes after the order** | No effect. The order keeps its snapshot. | none | Done |
 | **Recipient deleted after the order** | No effect. The order keeps its snapshot. | none | Done |
@@ -80,7 +80,7 @@ sequenceDiagram
 | `out_for_delivery` | `dispatched` |
 | `delivered` | `delivered` |
 | `vendor_rejected` | `rejected` |
-| `cancellation_requested` → `cancelled_refund_pending` → `cancelled_refunded` | fulfilment `cancelled`; payment stays `paid` until the refund succeeds, then `refunded`. Support sees "Refund not completed" in between. There is no "cancellation requested" step: only support cancels after acceptance. |
+| `cancellation_requested` → `cancelled_refund_pending` → `cancelled_refunded` | fulfilment `cancelled`, and a refund (`refundStatus`: `refund_pending` → `refund_completed`, or `refund_failed` for support). The payment stays `paid` until the refund completes, then `refunded`. Support sees "Refund pending" or "Refund not completed" in between. There is no "cancellation requested" step: only support cancels after acceptance. |
 | `exception` (fulfilment) | `exception`, raised by the shop or support with a reason and resolved by support |
 
 ## Engineering tasks this journey creates
@@ -93,6 +93,6 @@ These feed the roadmap's task list. Each one is a small PR with tests.
 4. Block suspended shops from their orders, and route those orders to support (R8; task 10).
 5. Admin gift order view with timeline, search by reference, and cancel/refund with a reason code.
 6. Idempotent order creation, payment attempts and provider webhook inbox (tasks 20–22).
-7. Refund state machine with a pending state, retries and support cases (task 25).
+7. ~~Refund state machine with a pending state, retries and support cases (task 25).~~ Done.
 8. Jobs for the acceptance deadline and late delivery (task 24).
 9. Feature flags that switch off bills, bookings, plans, wallets and voice notes for the pilot.

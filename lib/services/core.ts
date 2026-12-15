@@ -1,12 +1,13 @@
 import "server-only"
 import { randomUUID } from "node:crypto"
 import type { Model, Types } from "mongoose"
-import { assertTransition, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
+import { assertTransition, refundMachine, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
 import { Notification, PaymentAttempt, Transaction, User, type PaymentAttemptDoc, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
 import { aggregateName, newEvent, paymentEventType } from "../domain/outbox"
+import { refundOwed } from "../domain/refunds"
 import { dispatchSoon, relaySoon } from "./outbox-relay"
-import { DEFAULT_CURRENCY, isPositive, money, subtract, sum, type Currency, type Money } from "../domain/money"
+import { DEFAULT_CURRENCY, isPositive, money, type Currency, type Money } from "../domain/money"
 import { cardPayments, paymentProvider } from "../payments"
 
 /** An error whose message is safe to show to the user. */
@@ -256,12 +257,7 @@ export async function refund(kind: SubjectKind, id: Types.ObjectId, correlationI
     const unreserved = await PaymentAttempt.exists({ type: "refund", subjectKind: kind, subjectId: id, status: { $in: ["pending", "unknown"] }, openRefundFor: { $exists: false } })
     if (unreserved) throw new AppError("A refund for this order is already being processed. Please contact support if it doesn't arrive.")
 
-    const currency = currencyOf(original)
-    const alreadyRefunded = sum(
-      charges.filter((t) => t.type === "refund").map((t) => money(t.amountCents, currencyOf(t))),
-      currency,
-    )
-    const amount = subtract(money(original.amountCents, currency), alreadyRefunded)
+    const amount = refundOwed(charges)!
     if (!isPositive(amount)) return "refunded"
 
     const toWallet = original.provider === "wallet" && Boolean(original.wallet)
@@ -352,24 +348,25 @@ export async function transition<S extends string, D extends { _id: Types.Object
   const correlationId = opts.correlationId ?? newCorrelationId()
   const rule = assertTransition(machine, from, to, actor, note, opts.facts)
   const at = new Date()
+  // A change that refunds opens the refund in this same update (lib/services/refunds.ts):
+  // a refund is owed exactly when the order ended, whatever stops after this write.
+  const alsoRecord = [...(opts.alsoRecord ?? []), ...(rule.refunds ? [{ machine: refundMachine, status: refundMachine.initial }] : [])]
   const events = [
     { status: to, from, machine: machine.key, actor, by, note, correlationId, at },
-    ...(opts.alsoRecord ?? []).map((e) => ({ status: e.status, machine: e.machine.key, actor, by, correlationId, at })),
+    ...alsoRecord.map((e) => ({ status: e.status, machine: e.machine.key, actor, by, correlationId, at })),
   ]
-  // The fact, for the outbox: written in this same update, so it exists exactly when the change does.
+  // The facts, for the outbox: written in this same update, so they exist exactly when the change does.
   const aggregate = aggregateName(model.modelName)
-  const fact = newEvent({
-    type: `${aggregate}.${to}`,
-    producer: "orders",
-    aggregate: { type: aggregate, id: String(doc._id) },
-    correlationId,
-    occurredAt: at,
-    data: { reference: ((doc as Record<string, unknown>).reference as string | undefined) ?? null, machine: machine.key, from, to, actor },
-  })
+  const reference = ((doc as Record<string, unknown>).reference as string | undefined) ?? null
+  const fact = (type: string, data: Record<string, unknown>) =>
+    newEvent({ type: `${aggregate}.${type}`, producer: "orders", aggregate: { type: aggregate, id: String(doc._id) }, correlationId, occurredAt: at, data: { reference, ...data } })
+  const facts = [fact(to, { machine: machine.key, from, to, actor })]
+  if (rule.refunds) facts.push(fact(refundMachine.initial, { machine: refundMachine.key, to: refundMachine.initial, actor }))
+  const opened = rule.refunds ? { refundStatus: refundMachine.initial, refundTries: 0 } : {}
   const updated = await model
     .findOneAndUpdate(
       { ...opts.where, _id: doc._id, [field]: from } as never,
-      { $set: { [field]: to, ...set }, $push: { events: { $each: events }, outbox: fact } } as never,
+      { $set: { [field]: to, ...opened, ...set }, $push: { events: { $each: events }, outbox: { $each: facts } } } as never,
       { returnDocument: "after" },
     )
     .lean<D>()

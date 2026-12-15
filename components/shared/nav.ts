@@ -42,6 +42,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { href: "/admin", label: "Overview", icon: "home", exact: true },
     { href: "/admin/orders", label: "Gift orders", icon: "package" },
     { href: "/admin/bills", label: "Bill queue", icon: "receipt" },
+    { href: "/admin/refunds", label: "Refunds", icon: "card" },
     { href: "/admin/vendors", label: "Vendors", icon: "store" },
     { href: "/admin/users", label: "Users", icon: "shield" },
   ],

@@ -104,12 +104,16 @@ describe("every change is recorded with where it came from", () => {
     const updated = await orders.updateGiftOrder(customer, order._id.toString(), "cancelled")
     assert.equal(updated.fulfilmentStatus, "cancelled")
     assert.equal(updated.paymentStatus, "refunded")
-    const [cancelled, refunded] = updated.events.slice(-2)
+    assert.equal(updated.refundStatus, "refund_completed")
+    // The cancellation opens the refund in its own update; completing it moves the payment in another.
+    const [cancelled, opened, completed, refunded] = updated.events.slice(-4)
     assert.deepEqual([cancelled.machine, cancelled.from, cancelled.status], ["gift_fulfilment", "pending_acceptance", "cancelled"])
-    assert.deepEqual([refunded.machine, refunded.from, refunded.status, refunded.actor], ["gift_payment", "paid", "refunded", "system"])
+    assert.deepEqual([opened.machine, opened.status, opened.actor], ["refund", "refund_pending", "customer"])
+    assert.deepEqual([completed.machine, completed.from, completed.status, completed.actor], ["refund", "refund_pending", "refund_completed", "system"])
+    assert.deepEqual([refunded.machine, refunded.status, refunded.actor], ["gift_payment", "refunded", "system"])
     const refund = (await M.Transaction.findOne({ subjectId: order._id, type: "refund" }).lean())!
-    assert.equal(refund.correlationId, cancelled.correlationId)
-    assert.equal(refunded.correlationId, cancelled.correlationId)
+    // One operation: the cancellation, its refund in the ledger, and every step of the refund.
+    for (const e of [opened, completed, refunded, refund]) assert.equal(e.correlationId, cancelled.correlationId)
   })
 })
 
@@ -280,8 +284,8 @@ describe("two people acting at once can't both win", () => {
       }
       const final = await reload(order._id)
       const cancelled = final.fulfilmentStatus === "cancelled"
-      // Three events from paying, then one change (plus the refund when cancelled).
-      assert.equal(final.events.length, cancelled ? 5 : 4, `round ${round}: one change recorded`)
+      // Three events from paying, then one change (plus, when cancelled, the refund opened, completed and the payment refunded).
+      assert.equal(final.events.length, cancelled ? 7 : 4, `round ${round}: one change recorded`)
       assert.equal(final.paymentStatus, cancelled ? "refunded" : "paid", `round ${round}: payment matches the outcome`)
       const refunds = await M.Transaction.countDocuments({ subjectId: order._id, type: "refund" })
       assert.equal(refunds, cancelled ? 1 : 0, `round ${round}: refund matches the outcome`)

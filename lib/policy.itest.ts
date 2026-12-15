@@ -148,6 +148,8 @@ async function loadActions(): Promise<Entry[]> {
     { name: "adminGiftAction", gate: { roles: A }, call: () => adminActions.adminGiftAction(FAKE_ID, "cancelled", "Policy test") },
     // Not behind the bookings switch on purpose: support must always be able to refund existing bookings.
     { name: "adminBookingAction", gate: { roles: A }, call: () => adminActions.adminBookingAction(FAKE_ID, "cancelled", "Policy test") },
+    // Not behind any switch either: a refund owed for a bill or booking must stay retryable after its feature is turned off.
+    { name: "retryRefundAction", gate: { roles: A }, call: () => adminActions.retryRefundAction("gift", FAKE_ID, "refund_pending", "Policy test") },
     { name: "runPlansAction", gate: { roles: A }, call: () => adminActions.runPlansAction() },
     { name: "settleBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.settleBillAction({}, empty()) },
     { name: "refundBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.refundBillAction(FAKE_ID, "refunded", "Policy test") },

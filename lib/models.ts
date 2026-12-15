@@ -10,7 +10,7 @@ import {
 } from "./domain/catalog"
 import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { PLAN_INTERVALS } from "./domain/plans"
-import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
+import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, REFUND_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
 
 /**
  * Money fields (`…Cents`) are integer minor units, and every record that holds money
@@ -231,6 +231,24 @@ function oneOrderPerCheckout(schema: Schema) {
 }
 const orderCurrency = { ...currencyField, ...fixed }
 
+/**
+ * The refund an order owes after a cancellation, rejection or decline (task 25,
+ * refundMachine in lib/domain/workflow.ts, run by lib/services/refunds.ts). Absent on
+ * orders that never owed one, and on orders from before refunds were tracked.
+ */
+const refundFields = {
+  refundStatus: { type: String, enum: REFUND_STATUSES },
+  /** Failed tries since the refund was opened or support last retried it. */
+  refundTries: Number,
+  /** Why the last try failed, for support. Never shown to the customer. */
+  refundError: String,
+}
+
+/** Finds refunds that aren't completed; sparse, so orders that never owed one aren't indexed. */
+function withRefund(schema: Schema) {
+  schema.index({ refundStatus: 1 }, { sparse: true })
+}
+
 /** A product as it was when ordered. */
 const giftItemSnapshot = new Schema(
   {
@@ -262,6 +280,7 @@ const billSchema = new Schema(
     status: { type: String, enum: BILL_STATUSES, required: true, index: true },
     settlementReference: String,
     settledAt: Date,
+    ...refundFields,
     plan: { type: Schema.Types.ObjectId, ref: "Plan" },
     /** The checkout's idempotency key (task 21): a resubmission of the same checkout returns this order. Absent on orders from before then and on plan orders. */
     idempotencyKey: { type: String, ...fixed },
@@ -279,6 +298,7 @@ const billSchema = new Schema(
 )
 oneOrderPerCheckout(billSchema)
 withOutbox(billSchema)
+withRefund(billSchema)
 export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Types.ObjectId }
 export const Bill = model("Bill", billSchema)
 
@@ -305,6 +325,7 @@ const giftOrderSchema = new Schema(
     paymentStatus: { type: String, enum: GIFT_PAYMENT_STATUSES, required: true, index: true },
     /** What the shop is doing (giftFulfilmentMachine). Absent until the order is paid. */
     fulfilmentStatus: { type: String, enum: FULFILMENT_STATUSES, index: true },
+    ...refundFields,
     /** Deadlines support has been alerted about, at most once each (lib/services/escalations.ts). */
     escalations: [
       new Schema(
@@ -336,6 +357,7 @@ const giftOrderSchema = new Schema(
 )
 oneOrderPerCheckout(giftOrderSchema)
 withOutbox(giftOrderSchema)
+withRefund(giftOrderSchema)
 export type GiftOrderDoc = InferSchemaType<typeof giftOrderSchema> & { _id: Types.ObjectId }
 export const GiftOrder = model("GiftOrder", giftOrderSchema)
 
@@ -360,6 +382,7 @@ const bookingSchema = new Schema(
     feeRule: { type: feeRuleSchema, ...fixed },
     totalCents: { type: Number, required: true, ...fixed },
     status: { type: String, enum: BOOKING_STATUSES, required: true, index: true },
+    ...refundFields,
     proofPhotos: [{ type: Schema.Types.ObjectId, ref: "Media" }],
     /** Short visit report from the provider, e.g. after a wellbeing check-in. */
     reportNote: { type: String, trim: true, maxlength: 1000 },
@@ -396,6 +419,7 @@ bookingSchema.index(
 )
 oneOrderPerCheckout(bookingSchema)
 withOutbox(bookingSchema)
+withRefund(bookingSchema)
 export type BookingDoc = InferSchemaType<typeof bookingSchema> & { _id: Types.ObjectId }
 export const Booking = model("Booking", bookingSchema)
 

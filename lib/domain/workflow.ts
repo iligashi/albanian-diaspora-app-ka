@@ -293,6 +293,40 @@ export const bookingMachine = defineMachine<BookingStatus>({
 })
 
 /**
+ * The refund an order owes once it was cancelled, rejected or declined (task 25). It
+ * runs beside the order's own machine, in `refundStatus`, on bills, gift orders and
+ * bookings alike:
+ *
+ * - The order change that refunds (a transition flagged `refunds`) opens it at
+ *   `refund_pending`, in the same update, so a refund is owed exactly when the order
+ *   ended. Nothing else opens one.
+ * - Only the system completes or fails it: completed once the money is back with the
+ *   customer, failed once its tries ran out (lib/services/refunds.ts). Until then a
+ *   failed try is retried.
+ * - Only support reopens a failed refund, saying why. Support may have refunded the
+ *   customer another way meanwhile, so a failed refund is never retried by itself.
+ */
+export const REFUND_STATUSES = ["refund_pending", "refund_completed", "refund_failed"] as const
+/** Tries a refund gets before it fails and support decides: the one right after the order ended, then retries. */
+export const MAX_REFUND_TRIES = 3
+export type RefundStatus = (typeof REFUND_STATUSES)[number]
+
+export const refundMachine = defineMachine<RefundStatus>({
+  key: "refund",
+  name: "refund",
+  initial: "refund_pending",
+  terminal: ["refund_completed"],
+  transitions: {
+    refund_pending: [
+      { to: "refund_completed", actors: ["system"] },
+      { to: "refund_failed", actors: ["system"] },
+    ],
+    refund_failed: [{ to: "refund_pending", actors: ["admin"], label: "Retry refund", requiresReason: true }],
+    refund_completed: [],
+  },
+})
+
+/**
  * Bookings that hold their provider's date and time slot: from the moment the booking
  * is created (while it's being paid) until it ends. A failed payment, a decline or a
  * cancellation frees the slot. Enforced by a partial unique index (lib/models.ts).
@@ -375,6 +409,12 @@ export function unmetGuards<S extends string>(machine: Machine<S>, from: S, acto
   return [...new Set(guards)].filter((guard) => facts[guard] !== true)
 }
 
+/** States a refunding transition leads to (cancelled, rejected, …): an order in one owes a refund. */
+export function refundingStates<S extends string>(machine: Machine<S>): S[] {
+  const states = Object.values<readonly Transition<S>[]>(machine.transitions).flatMap((out) => out.filter((t) => t.refunds).map((t) => t.to))
+  return [...new Set(states)]
+}
+
 export function isTerminal<S extends string>(machine: Machine<S>, status: S) {
   return machine.terminal.includes(status)
 }
@@ -400,6 +440,9 @@ const TONES: Record<string, StatusTone> = {
   delivered: "success",
   completed: "success",
   refunded: "neutral",
+  refund_pending: "warning",
+  refund_completed: "success",
+  refund_failed: "danger",
   rejected: "danger",
   declined: "danger",
   cancelled: "neutral",

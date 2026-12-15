@@ -10,7 +10,7 @@ import {
   lastDeliveryDayPastCutoff,
   missedDeadline,
 } from "../domain/deadlines"
-import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus } from "../domain/workflow"
+import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus } from "../domain/workflow"
 import { GiftOrder, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
 import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
@@ -20,11 +20,12 @@ export type GiftOrderView = (typeof GIFT_ORDER_VIEWS)[number]
 
 const PAGE_SIZE = 100
 
-export type AttentionReason = "shop_suspended" | "exception" | "refund_failed" | "not_delivered" | "not_dispatched" | "not_accepted"
+export type AttentionReason = "shop_suspended" | "exception" | "refund_failed" | "refund_pending" | "not_delivered" | "not_dispatched" | "not_accepted"
 
 type AttentionInput = {
   paymentStatus: GiftPaymentStatus
   fulfilmentStatus?: FulfilmentStatus | null
+  refundStatus?: RefundStatus | null
   deliveryDate: Date
   createdAt: Date
   vendor: Types.ObjectId
@@ -37,7 +38,11 @@ const MISSED: Record<NonNullable<ReturnType<typeof missedDeadline>>, AttentionRe
   delivery: "not_delivered",
 }
 
-/** Cancelled or rejected, so the refund should have gone through, yet the money still counts as paid. */
+/**
+ * Cancelled or rejected, yet the money still counts as paid: the refund is still being
+ * tried, or it failed (lib/services/refunds.ts). Also catches refunds from before they
+ * were tracked, which have no refund status.
+ */
 const REFUND_PENDING = { fulfilmentStatus: { $in: ["rejected", "cancelled"] }, paymentStatus: "paid" }
 
 /**
@@ -47,7 +52,9 @@ const REFUND_PENDING = { fulfilmentStatus: { $in: ["rejected", "cancelled"] }, p
  */
 export function attentionReason(order: AttentionInput, inactiveVendors: Set<string>, now: Date): AttentionReason | null {
   const step = order.fulfilmentStatus
-  if (step && (step === "rejected" || step === "cancelled") && order.paymentStatus === "paid") return "refund_failed"
+  if (step && (step === "rejected" || step === "cancelled") && order.paymentStatus === "paid") {
+    return order.refundStatus === "refund_pending" ? "refund_pending" : "refund_failed"
+  }
   if (!step || !(OPEN_FULFILMENT as readonly string[]).includes(step)) return null
   if (inactiveVendors.has(order.vendor.toString())) return "shop_suspended"
   if (step === "exception") return "exception"
@@ -119,7 +126,7 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   // paged; the other views page in the database.
   const query = GiftOrder.find(filter)
     .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
-    .select("reference paymentStatus fulfilmentStatus customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
+    .select("reference paymentStatus fulfilmentStatus refundStatus customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
   const orders = await (opts.view === "attention" ? query : query.limit(PAGE_SIZE)).lean()
   const matching = orders
     .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))

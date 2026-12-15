@@ -22,12 +22,12 @@ import {
   nextVersion,
   notify,
   notifyAdmins,
-  refund,
   transition,
   type Editing,
   type PaymentSource,
 } from "./core"
 import { dispatchSoon } from "./outbox-relay"
+import { refundNow } from "./refunds"
 
 /**
  * Options shared by every order: how to pay, the recurring plan that created it (if
@@ -332,9 +332,12 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
   return settled ?? (await GiftOrder.findById(order._id).lean<GiftOrderDoc>())!
 }
 
-/** Appends the reason recorded on the latest event, so the customer hears why, not just what. */
-function withReason(message: string, order: { events: Array<{ note?: string | null }> }) {
-  const reason = order.events.at(-1)?.note
+/**
+ * Appends the reason recorded on the machine's latest event, so the customer hears why,
+ * not just what. That machine's: a change may record others after it, such as the refund.
+ */
+function withReason(message: string, order: { events: Array<{ note?: string | null; machine?: string | null }> }, machine: { key: string }) {
+  const reason = [...order.events].reverse().find((e) => e.machine === machine.key)?.note
   return reason ? `${message} Reason: ${reason}` : message
 }
 
@@ -343,15 +346,17 @@ const GIFT_MESSAGES: Partial<Record<FulfilmentStatus, string>> = {
   accepted: "The shop accepted your order and is preparing it.",
   dispatched: "Your gift is on its way.",
   delivered: "Your gift was delivered.",
-  rejected: "The shop couldn't fulfil your order. You've been refunded in full.",
-  cancelled: "The order was cancelled and refunded in full.",
+  // The refund has its own notice once it has gone through (lib/services/refunds.ts).
+  rejected: "The shop couldn't fulfil your order. You'll be refunded in full.",
+  cancelled: "The order was cancelled. You'll be refunded in full.",
   exception: "There's a problem with your delivery. Our support team is on it and will keep you posted.",
 }
 
 /**
  * Moves a gift order to its next fulfilment step. `actor` decides which steps are
- * allowed; ownership is checked here. A step that refunds then runs the refund and,
- * once the money is back with the customer, marks the payment refunded.
+ * allowed; ownership is checked here. A step that refunds opens the refund in the same
+ * update and tries it right away (lib/services/refunds.ts); once the money is back with
+ * the customer, the payment becomes refunded.
  */
 export async function updateGiftOrder(user: { id: string; role: Actor }, orderId: string, to: FulfilmentStatus, note?: string) {
   const order = await GiftOrder.findById(orderId).lean<GiftOrderDoc>()
@@ -376,20 +381,19 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
     note,
     facts,
   })
-  const { correlationId } = step
-  let updated = step.updated
-  if (step.refunds && (await refund("gift", order._id, correlationId)) === "refunded") {
-    const refunded = await transition({ model: GiftOrder, machine: giftPaymentMachine, field: "paymentStatus", doc: updated, to: "refunded", actor: "system", correlationId })
-    updated = refunded.updated
-  }
+  const updated = step.refunds ? await refundNow<GiftOrderDoc>(GiftOrder, order._id) : step.updated
   if (to === "exception") {
     // Keyed by this move, so an order that goes into exception again alerts again.
-    await notifyAdmins(`Problem with ${order.reference}`, withReason("A delivery needs support.", step.updated), `order-exception:${order._id}:${correlationId}`, `/admin/orders/${order._id}`)
+    await notifyAdmins(
+      `Problem with ${order.reference}`,
+      withReason("A delivery needs support.", step.updated, giftFulfilmentMachine),
+      `order-exception:${order._id}:${step.correlationId}`,
+      `/admin/orders/${order._id}`,
+    )
   }
 
   const message = GIFT_MESSAGES[to]
-  // The reason is on the fulfilment step's event, which a refund may have followed.
-  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, step.updated), `/gifts/orders/${order._id}`)
+  if (message && user.role !== "customer") await notify(order.customer, `Gift ${order.reference}: ${humanize(to)}`, withReason(message, step.updated, giftFulfilmentMachine), `/gifts/orders/${order._id}`)
   if (user.role === "customer") {
     const vendor = await Vendor.findById(order.vendor).lean()
     if (vendor) await notify(vendor.user, `Order ${order.reference} cancelled`, "The customer cancelled this order before you accepted it.", `/vendor/orders/${order._id}`)
@@ -495,8 +499,8 @@ const BOOKING_MESSAGES: Partial<Record<BookingStatus, string>> = {
   confirmed: "The provider confirmed your booking.",
   in_progress: "The provider has started the job.",
   completed: "The job is done. Leave a review to help other families.",
-  declined: "The provider can't take this booking. You've been refunded in full.",
-  cancelled: "The booking was cancelled and refunded in full.",
+  declined: "The provider can't take this booking. You'll be refunded in full.",
+  cancelled: "The booking was cancelled. You'll be refunded in full.",
 }
 
 export async function updateBooking(user: { id: string; role: Actor }, bookingId: string, to: BookingStatus, note?: string) {
@@ -504,11 +508,11 @@ export async function updateBooking(user: { id: string; role: Actor }, bookingId
   if (!booking) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, booking)
 
-  const { updated, refunds, correlationId } = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
-  if (refunds) await refund("booking", booking._id, correlationId)
+  const step = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
+  const updated = step.refunds ? await refundNow<BookingDoc>(Booking, booking._id) : step.updated
 
   const message = BOOKING_MESSAGES[to]
-  if (message && user.role !== "customer") await notify(booking.customer, `Booking ${booking.reference}: ${humanize(to)}`, withReason(message, updated), `/services/bookings/${booking._id}`)
+  if (message && user.role !== "customer") await notify(booking.customer, `Booking ${booking.reference}: ${humanize(to)}`, withReason(message, step.updated, bookingMachine), `/services/bookings/${booking._id}`)
   if (user.role === "customer") {
     const vendor = await Vendor.findById(booking.vendor).lean()
     if (vendor) await notify(vendor.user, `Booking ${booking.reference} cancelled`, "The customer cancelled this booking.", `/vendor/bookings/${booking._id}`)

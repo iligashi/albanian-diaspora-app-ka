@@ -20,7 +20,7 @@ A gift order has two statuses, each with its own machine: `paymentStatus` (what 
 
 - **Fulfilment starts with payment.** The update that marks the payment `paid` also sets fulfilment to `pending_acceptance`. An unpaid order has no fulfilment status, so shops never see it.
 - **Fulfilment only moves while paid.** Every fulfilment change is conditional on `paymentStatus: "paid"`.
-- **Refunds are their own step.** A cancellation or rejection ends fulfilment and runs the refund. Only once the money is back does the system move the payment to `refunded`, with the same `correlationId`. If the refund fails, the payment stays `paid` and support sees "Refund not completed".
+- **Refunds are their own step.** A cancellation or rejection ends fulfilment and opens the refund (below). Only once the money is back does the system move the payment to `refunded`, in the same update that completes the refund. Until then the payment stays `paid` and support sees the refund in "Needs attention".
 - **Exceptions go to support.** The shop or support can report a problem at any step from acceptance to delivery. Only support moves the order on from there: back on track, cancelled and refunded, or confirmed delivered without a photo. That last one is the authorised exception to the proof rule, and it needs a reason.
 
 ### Deadlines
@@ -35,6 +35,15 @@ All times are Kosovo time ([lib/domain/deadlines.ts](../../lib/domain/deadlines.
 | `delivered` | The family can report a problem for 48h |
 
 A missed deadline never cancels or refunds the order by itself. `escalateMissedDeadlines` (run by `/api/cron/daily`) records the missed deadline on the order once and alerts support. For a missed acceptance deadline it also reminds the shop. The order then appears in the support queue under "Needs attention", where support decides what to do.
+
+## Refunds
+
+A refund has its own machine, in `refundStatus` on bills, gift orders and bookings ([lib/services/refunds.ts](../../lib/services/refunds.ts)).
+
+- **Opened by the order change, in the same update.** A transition marked *refund* (a cancellation, rejection, decline or bill refund) sets `refund_pending` and writes a `<order>.refund_pending` event to the outbox. So a refund is owed exactly when the order ended, even if everything after that update stops.
+- **Tried right away, then retried.** The change tries the refund at once. A failed try is retried by the outbox worker with backoff, up to 3 tries in all. A try that got no answer is asked again with the same idempotency key, so the money moves once.
+- **Completed only when the money is back.** The customer is told then, once. A gift's payment becomes `refunded` in the same update.
+- **Failed when the tries run out.** Support is alerted once and the customer is told it's delayed. Nothing retries a failed refund by itself, since support may have refunded the customer another way. Support retries it from /admin/refunds, saying why, which gives it 3 more tries.
 
 ## Gift payment
 
@@ -172,3 +181,22 @@ stateDiagram-v2
 | payment_failed | paid | system | — |  |  |  |
 | paid | settled | admin | Mark settled |  |  |  |
 | paid | refunded | admin | Refund | yes | yes |  |
+
+## Refund
+
+Terminal: `refund_completed`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> refund_pending
+  refund_pending --> refund_completed: system
+  refund_pending --> refund_failed: system
+  refund_failed --> refund_pending: admin (reason)
+  refund_completed --> [*]
+```
+
+| From | To | Who | Button | Reason | Refund | Requires |
+| --- | --- | --- | --- | --- | --- | --- |
+| refund_pending | refund_completed | system | — |  |  |  |
+| refund_pending | refund_failed | system | — |  |  |  |
+| refund_failed | refund_pending | admin | Retry refund | yes |  |  |

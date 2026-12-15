@@ -3,7 +3,7 @@ import { notFound } from "next/navigation"
 import { isValidObjectId } from "mongoose"
 import { CheckCircle2, Star } from "lucide-react"
 import { ProofGallery } from "@/components/shared/proof"
-import { DetailList, PageHeader, PriceBreakdown, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
+import { DetailList, PageHeader, PriceBreakdown, RefundBadge, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
 import { ProgressSteps } from "@/components/shared/progress-steps"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
@@ -35,7 +35,12 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
         title={booking.offeringTitle}
         description={`${booking.reference} · ${formatDate(booking.date)}, ${booking.timeSlot}`}
         back={{ href: "/services/bookings", label: "My bookings" }}
-        actions={<StatusBadge status={booking.status} className="text-sm" />}
+        actions={
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={booking.status} className="text-sm" />
+            <RefundBadge status={booking.refundStatus} completed className="text-sm" />
+          </span>
+        }
       />
 
       {isNew && booking.status === "requested" && (
