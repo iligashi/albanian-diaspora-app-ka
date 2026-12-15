@@ -2,7 +2,7 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 import type { Model, Types } from "mongoose"
 import { assertTransition, TransitionError, type Actor, type GuardFacts } from "../domain/workflow"
-import { Notification, PaymentAttempt, Transaction, type PaymentAttemptDoc, type SubjectKind } from "../models"
+import { Notification, PaymentAttempt, Transaction, User, type PaymentAttemptDoc, type SubjectKind } from "../models"
 import { CARD_PAYMENTS_UNAVAILABLE } from "../domain/card-payments"
 import { aggregateName, newEvent, paymentEventType } from "../domain/outbox"
 import { dispatchSoon, relaySoon } from "./outbox-relay"
@@ -56,6 +56,15 @@ export async function notify(userId: Types.ObjectId | string, title: string, bod
   } catch (error) {
     if (!(dedupeKey && (error as { code?: number }).code === 11000)) throw error
   }
+}
+
+/**
+ * Tells every active admin. Keyed: each admin gets one notice per key, however often
+ * it's sent, so concurrent runs and retries after a stop can't repeat an alert.
+ */
+export async function notifyAdmins(title: string, body: string, key: string, href = "/admin") {
+  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
+  await Promise.all(admins.map((a) => notify(a._id, title, body, href, `${key}:${a._id}`)))
 }
 
 type Subject = { kind: SubjectKind; id: Types.ObjectId; reference: string; description: string; customer: Types.ObjectId }
@@ -159,7 +168,7 @@ export async function completeAttempt(attempt: PaymentAttemptDoc, result: Outcom
   if (stored) {
     await relaySoon(PaymentAttempt, attempt._id)
     // Its consumers run now (a referral reward, for one); the order's waits for checkout to finish.
-    await dispatchSoon(attempt._id)
+    await dispatchSoon(PaymentAttempt, attempt._id)
   }
 }
 

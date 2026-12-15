@@ -1,6 +1,6 @@
 import "server-only"
 import type { Model, Types } from "mongoose"
-import type { EventEnvelope } from "../domain/outbox"
+import { aggregateName, type EventEnvelope } from "../domain/outbox"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt } from "../models"
 
 /** The models that write events into an embedded outbox. */
@@ -41,15 +41,16 @@ export async function relaySoon(model: Model<any>, id: Types.ObjectId | string) 
 }
 
 /**
- * Handles one aggregate's pending events now, best effort, so their effects don't wait
+ * Handles one document's pending events now, best effort, so their effects don't wait
  * for the scheduled job, which retries anything that fails here.
  */
-export async function dispatchSoon(aggregateId: Types.ObjectId | string) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function dispatchSoon(model: Model<any>, id: Types.ObjectId | string) {
   try {
     const { dispatchEventsOf } = await import("./outbox")
-    await dispatchEventsOf(String(aggregateId))
+    await dispatchEventsOf({ type: aggregateName(model.modelName), id: String(id) })
   } catch (error) {
-    console.error(`[outbox] couldn't handle events of ${aggregateId} now; the scheduled job will`, error)
+    console.error(`[outbox] couldn't handle events of ${model.modelName} ${id} now; the scheduled job will`, error)
   }
 }
 

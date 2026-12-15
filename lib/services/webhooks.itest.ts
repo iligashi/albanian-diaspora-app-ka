@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { randomBytes, randomUUID } from "node:crypto"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
+import { gate, stallFirstQuery } from "./test-gates"
 
 // Made per run: a literal would look like a leaked key to the secret scan.
 const SECRET = randomBytes(32).toString("hex")
@@ -305,39 +306,6 @@ async function inbox(body: string) {
   return stored
 }
 
-/** A gate the test opens: whatever awaits `passed` waits until then. */
-function gate() {
-  let open!: () => void
-  const passed = new Promise<void>((resolve) => (open = resolve))
-  return { open, passed }
-}
-
-/**
- * Holds the first worker to look up a payment attempt inside handling: its lookup waits
- * for `release` (then fails with `error`, if given), while later lookups go through.
- * `entered` is opened once it's waiting. Returns the undo.
- */
-function stallFirstLookup(entered: () => void, release: Promise<void>, error?: Error) {
-  const findOne = M.PaymentAttempt.findOne
-  let calls = 0
-  M.PaymentAttempt.findOne = function (this: unknown, ...args: unknown[]) {
-    const query = (findOne as (...a: unknown[]) => { exec: () => Promise<unknown> }).apply(this, args)
-    if (++calls === 1) {
-      const exec = query.exec.bind(query)
-      query.exec = async () => {
-        entered()
-        await release
-        if (error) throw error
-        return exec()
-      }
-    }
-    return query
-  } as unknown as typeof M.PaymentAttempt.findOne
-  return () => {
-    M.PaymentAttempt.findOne = findOne
-  }
-}
-
 /** Makes every payment attempt lookup fail, as if the database were down. Returns the undo. */
 function failLookups() {
   const findOne = M.PaymentAttempt.findOne
@@ -358,7 +326,7 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
     const e = await inbox(charge(a, "test_ch_held"))
     const inside = gate()
     const release = gate()
-    const restore = stallFirstLookup(inside.open, release.passed)
+    const restore = stallFirstQuery(M.PaymentAttempt, "findOne", inside.open, release.passed)
     try {
       const first = records.processProviderEvent(e._id)
       await inside.passed
@@ -415,7 +383,7 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
     const inside = gate()
     const release = gate()
     // The first worker hangs, then fails: its outcome would undo the other's if it were written.
-    const restore = stallFirstLookup(inside.open, release.passed, new Error("connection reset"))
+    const restore = stallFirstQuery(M.PaymentAttempt, "findOne", inside.open, release.passed, new Error("connection reset"))
     try {
       const slow = records.processProviderEvent(e._id)
       await inside.passed
@@ -439,7 +407,7 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
     const inside = gate()
     const release = gate()
     const leaseMs = 600
-    const restore = stallFirstLookup(inside.open, release.passed)
+    const restore = stallFirstQuery(M.PaymentAttempt, "findOne", inside.open, release.passed)
     try {
       const slow = records.processProviderEvent(e._id, { leaseMs })
       await inside.passed
@@ -572,7 +540,7 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
     const e = await inbox(charge(a, "test_ch_slow_failure"))
     const inside = gate()
     const release = gate()
-    const restore = stallFirstLookup(inside.open, release.passed, new Error("connection reset"))
+    const restore = stallFirstQuery(M.PaymentAttempt, "findOne", inside.open, release.passed, new Error("connection reset"))
     const random = Math.random
     // No jitter: the first retry waits exactly 48 seconds (retryDelayMs).
     Math.random = () => 0
@@ -605,7 +573,7 @@ describe("the inbox worker: leases, backoff and dead letters (review finding DC-
     } as unknown as typeof M.ProviderEvent.findOneAndUpdate
     const release = gate()
     // The run's first event takes half a second to handle, so the next claim comes later in the run.
-    const restore = stallFirstLookup(() => setTimeout(release.open, 500), release.passed)
+    const restore = stallFirstQuery(M.PaymentAttempt, "findOne", () => setTimeout(release.open, 500), release.passed)
     try {
       await records.retryProviderEvents()
     } finally {

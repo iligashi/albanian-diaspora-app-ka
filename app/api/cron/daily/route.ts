@@ -14,11 +14,11 @@ import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
  * Runs recurring plans and birthday reminders, alerts support about gift orders
  * that missed a fulfilment deadline, and releases booking slots held by bookings
  * whose placement was interrupted (settled from the payment ledger). It also finishes wallet top-ups that
- * stopped part way and checks every wallet balance against its ledger. Provider events are worked through under leases: ones left unhandled are taken over, failed ones retried with backoff, and ones out of tries dead-lettered with one alert to support. Outbox events are relayed and handled (orders move on from payments their checkout didn't finish). Payment attempts with an answer but no
+ * stopped part way and checks every wallet balance against its ledger. Provider events are worked through under leases: ones left unhandled are taken over, failed ones retried with backoff, and ones out of tries dead-lettered with one alert to support. Outbox events are relayed and handled under leases too (orders move on from payments their checkout didn't finish), and the tries of workers that stopped part way are counted. Payment attempts with an answer but no
  * ledger entry get one, and attempts that never got an answer are flagged for support. Deadlines fall at any hour, so schedule it at
  * least hourly in production; a daily run alerts up to a day late. Call it from a scheduler (Vercel
  * Cron, GitHub Actions, crontab) with `Authorization: Bearer $CRON_SECRET`.
- * Running it more often, or twice at once, is safe: plans and provider events are claimed atomically, and reminders and alerts are sent once.
+ * Running it more often, or twice at once, is safe: plans, provider events and outbox events are claimed atomically, and reminders and alerts are sent once.
  */
 export async function GET(request: Request) {
   const secret = env().CRON_SECRET

@@ -578,13 +578,20 @@ notificationSchema.index({ dedupeKey: 1 }, { unique: true, partialFilterExpressi
 export type NotificationDoc = InferSchemaType<typeof notificationSchema> & { _id: Types.ObjectId }
 export const Notification = model("Notification", notificationSchema)
 
-export const OUTBOX_EVENT_STATUSES = ["pending", "done", "failed"] as const
+/**
+ * - pending: waiting to be handled, from `nextAttemptAt` (a new event, a retry, or a consumer waiting for its time);
+ * - processing: a worker holds it under a lease (lib/services/outbox.ts);
+ * - done: every consumer has handled it;
+ * - failed: out of tries (MAX_OUTBOX_ATTEMPTS), left to support, who are alerted once.
+ */
+export const OUTBOX_EVENT_STATUSES = ["pending", "processing", "done", "failed"] as const
 
 /**
  * Events relayed from the outboxes on orders and payment attempts (task 23), the
- * envelope of roadmap §6.2. Each consumer that handled one is recorded on it, so a
- * retry only runs the ones still owed: consumers deduplicate here, and must also be
- * safe to run twice. Kept 90 days after they're done.
+ * envelope of roadmap §6.2. A worker handles one under a lease (task 24), and each
+ * consumer that handled it is recorded on it, so a retry only runs the ones still
+ * owed: consumers deduplicate here, and must also be safe to run twice. Kept 90 days
+ * after they're done.
  */
 const outboxEventSchema = new Schema(
   {
@@ -600,15 +607,21 @@ const outboxEventSchema = new Schema(
     status: { type: String, enum: OUTBOX_EVENT_STATUSES, required: true, default: "pending" },
     /** Consumers that have handled it. */
     consumed: { type: [String], default: [] },
+    /** Tries that failed, or stopped part way (the worker's lease ran out). A consumer that only waits uses none. */
     attempts: { type: Number, required: true, default: 0, min: 0 },
     /** Not handled before this time: retries back off, and a consumer may ask to wait. */
     nextAttemptAt: { type: Date, required: true, default: () => new Date() },
+    /** While processing: the lease, renewed by the worker holding it. Once it has run out, that try counts as stopped. */
+    leaseUntil: Date,
+    /** While processing: names the claim, so only that worker can renew the lease or record the outcome. */
+    leaseToken: String,
     lastError: String,
     completedAt: Date,
     alertedAt: Date,
   },
   { timestamps: true, _id: false },
 )
+// Due events (pending, by nextAttemptAt), and stopped tries (processing).
 outboxEventSchema.index({ status: 1, nextAttemptAt: 1 })
 outboxEventSchema.index({ "aggregate.type": 1, "aggregate.id": 1, occurredAt: 1 })
 outboxEventSchema.index({ completedAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60, partialFilterExpression: { status: "done" } })

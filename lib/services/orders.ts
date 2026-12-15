@@ -183,7 +183,7 @@ export async function settleBillPayment(bill: BillDoc, outcome: PaymentOutcome, 
   const moved = await unlessMoved(
     transition({ model: Bill, machine: billMachine, doc: bill, to: outcome.ok ? "paid" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) await dispatchSoon(bill._id)
+  if (moved && outcome.ok) await dispatchSoon(Bill, bill._id)
   return moved?.updated ?? null
 }
 
@@ -206,7 +206,7 @@ export async function settleGiftPayment(order: GiftOrderDoc, outcome: PaymentOut
       }),
     }),
   )
-  if (moved && outcome.ok) await dispatchSoon(order._id)
+  if (moved && outcome.ok) await dispatchSoon(GiftOrder, order._id)
   return moved?.updated ?? null
 }
 
@@ -219,7 +219,7 @@ export async function settleBookingPayment(booking: BookingDoc, outcome: Payment
   const moved = await unlessMoved(
     transition({ model: Booking, machine: bookingMachine, doc: booking, to: outcome.ok ? "requested" : "payment_failed", actor: "system", note: outcome.ok ? undefined : outcome.reason, correlationId }),
   )
-  if (moved && outcome.ok) await dispatchSoon(booking._id)
+  if (moved && outcome.ok) await dispatchSoon(Booking, booking._id)
   return moved?.updated ?? null
 }
 
