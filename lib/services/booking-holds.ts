@@ -24,6 +24,10 @@ export const ABANDONED_HOLD_AFTER_MS = 15 * 60_000
  *
  * Moves are compare-and-set, so a placement finishing at the same moment wins and the
  * booking is left alone. Run from the scheduled job.
+ *
+ * Nobody is told from here (DC-009). Each move writes its outbox fact in the same
+ * update, and that fact's consumer sends the notices: a crash right after the move
+ * can't lose them, and a failed send is retried with the event.
  */
 export async function releaseAbandonedBookingHolds(now = new Date()) {
   const stuck = await Booking.find({ status: "awaiting_payment", createdAt: { $lte: new Date(now.getTime() - ABANDONED_HOLD_AFTER_MS) } }).lean<BookingDoc[]>()
@@ -42,29 +46,36 @@ export async function releaseAbandonedBookingHolds(now = new Date()) {
         actor: "system",
         note: paid ? undefined : declined ? (declined.failureReason ?? "Payment failed") : "The payment didn't complete.",
         correlationId: (paid ?? declined)?.correlationId ?? undefined,
+        // Read by announceReleasedHold, through this move's `booking.payment_failed` fact.
+        factData: paid ? undefined : { releasedHold: true, paymentUnknown: outcome === "unknown" },
       })
     } catch {
       continue // it moved on by itself meanwhile
     }
     summary[outcome]++
-
-    // A booking that goes ahead wrote `booking.requested` with its status. That event's
-    // consumer tells the provider (announcePaidOrder), keyed by event, so it's handled
-    // now rather than sending a second, unkeyed notice from here.
-    if (paid) {
-      await dispatchSoon(Booking, booking._id)
-      continue
-    }
-    // Only the run whose move above won gets here, so these go out once.
-    const key = `booking-hold:${booking._id}`
-    await notify(booking.customer, `Booking ${booking.reference} not placed`, "We couldn't confirm the payment, so the time slot was released. Please book again.", `/services/bookings/${booking._id}`, `${key}:customer`)
-    if (outcome === "unknown") {
-      await notifyAdmins(
-        `Check payment for ${booking.reference}`,
-        "Placing this booking was interrupted before its payment was recorded, so it was released. Check the payment provider for this reference and refund any charge.",
-        key,
-      )
-    }
+    // The move's fact tells the provider (`booking.requested`, announcePaidOrder) or the
+    // customer and support (`booking.payment_failed`, below). Handled now, best effort;
+    // the scheduled job retries what fails.
+    await dispatchSoon(Booking, booking._id)
   }
   return summary
+}
+
+/**
+ * Tells the customer their booking wasn't placed, and support to check the provider when
+ * no payment was recorded. The outbox consumer of a released hold's `booking.payment_failed`
+ * fact runs it, maybe more than once: every notice is keyed, so each goes out once.
+ */
+export async function announceReleasedHold(bookingId: string, paymentUnknown: boolean) {
+  const booking = await Booking.findById(bookingId).select("customer reference").lean<Pick<BookingDoc, "_id" | "customer" | "reference">>()
+  if (!booking) return
+  const key = `booking-hold:${booking._id}`
+  await notify(booking.customer, `Booking ${booking.reference} not placed`, "We couldn't confirm the payment, so the time slot was released. Please book again.", `/services/bookings/${booking._id}`, `${key}:customer`)
+  if (paymentUnknown) {
+    await notifyAdmins(
+      `Check payment for ${booking.reference}`,
+      "Placing this booking was interrupted before its payment was recorded, so it was released. Check the payment provider for this reference and refund any charge.",
+      key,
+    )
+  }
 }

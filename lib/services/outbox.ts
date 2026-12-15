@@ -4,6 +4,7 @@ import { clockFrom, holdLease, type Clock } from "../domain/leases"
 import { retryDelayMs } from "../domain/outbox"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, type BillDoc, type BookingDoc, type GiftOrderDoc, type OutboxEventDoc } from "../models"
 import { ConflictError, notifyAdmins } from "./core"
+import { announceReleasedHold } from "./booking-holds"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
 import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
 import { rewardReferral } from "./wallet"
@@ -113,7 +114,22 @@ const settleRefunds: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds]
+/**
+ * Tells the customer, and support if the payment is unknown, about a booking whose slot
+ * the scheduled job released (lib/services/booking-holds.ts, DC-009). Other payment
+ * failures happen in checkout, where the customer sees the answer, so they're skipped.
+ */
+const announceReleasedHolds: Consumer = {
+  name: "bookings.announce-released-hold",
+  types: ["booking.payment_failed"],
+  async handle(event) {
+    const data = event.data as { releasedHold?: boolean; paymentUnknown?: boolean }
+    if (data.releasedHold) await announceReleasedHold(event.aggregate!.id, data.paymentUnknown === true)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))

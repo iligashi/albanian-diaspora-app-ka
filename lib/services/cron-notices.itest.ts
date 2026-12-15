@@ -177,6 +177,49 @@ describe("a booking released by the scheduled job", () => {
     assert.equal(await M.Notification.countDocuments({ user: arben, title: `Booking ${booking.reference} not placed` }), 1)
     assert.deepEqual(await noticesFor(admins, `Check payment for ${booking.reference}`), eachAdminOnce)
   })
+
+  it("still tells the customer and support, once, when sending failed right after the move (DC-009)", async () => {
+    const booking = await bookingInterruptedAfterCharge(42)
+    await M.Transaction.deleteMany({ subjectId: booking._id })
+    await M.PaymentAttempt.deleteMany({ subjectId: booking._id })
+    const now = minutesFrom(new Date(), holds.ABANDONED_HOLD_AFTER_MS / 60_000 + 1)
+
+    // Every notice fails while the job runs: as if it stopped just after the move.
+    const create = M.Notification.create.bind(M.Notification)
+    M.Notification.create = (() => Promise.reject(new Error("process stopped"))) as unknown as typeof M.Notification.create
+    try {
+      assert.equal((await holds.releaseAbandonedBookingHolds(now)).unknown, 1)
+    } finally {
+      M.Notification.create = create
+    }
+    assert.equal((await M.Booking.findById(booking._id).lean())!.status, "payment_failed")
+    assert.equal(await M.Notification.countDocuments({ user: arben, title: `Booking ${booking.reference} not placed` }), 0, "nothing was sent")
+
+    // The move's event is still owed, so the next runs send the notices, once.
+    await outbox.runOutbox(minutesFrom(now, 24 * 60))
+    await outbox.runOutbox(minutesFrom(now, 48 * 60))
+    assert.equal(await M.Notification.countDocuments({ user: arben, title: `Booking ${booking.reference} not placed` }), 1)
+    assert.deepEqual(await noticesFor(admins, `Check payment for ${booking.reference}`), eachAdminOnce)
+  })
+
+  it("whose charge was declined tells the customer but not support", async () => {
+    const booking = await bookingInterruptedAfterCharge(43)
+    await M.Transaction.updateOne({ subjectId: booking._id, type: "charge" }, { $set: { status: "failed", failureReason: "Card declined" } })
+    const now = minutesFrom(new Date(), holds.ABANDONED_HOLD_AFTER_MS / 60_000 + 1)
+
+    assert.equal((await holds.releaseAbandonedBookingHolds(now)).failed, 1)
+    assert.equal(await M.Notification.countDocuments({ user: arben, title: `Booking ${booking.reference} not placed` }), 1)
+    assert.equal(await M.Notification.countDocuments({ title: `Check payment for ${booking.reference}` }), 0)
+  })
+
+  it("but a payment that fails any other way sends no released-slot notice", async () => {
+    const booking = await bookingInterruptedAfterCharge(44)
+    const { transition } = await import("./core")
+    const { bookingMachine } = await import("../domain/workflow")
+    await transition({ model: M.Booking, machine: bookingMachine, doc: booking, to: "payment_failed", actor: "system", note: "Card declined" })
+    await outbox.runOutbox(minutesFrom(new Date(), 24 * 60))
+    assert.equal(await M.Notification.countDocuments({ title: { $in: [`Booking ${booking.reference} not placed`, `Check payment for ${booking.reference}`] } }), 0)
+  })
 })
 
 describe("a missed deadline", () => {
