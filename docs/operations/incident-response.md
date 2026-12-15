@@ -60,6 +60,10 @@ Don't change balances or statuses by hand in the database. The scheduled job set
 
 Stop writes that make it worse (roll back the deploy that caused it). Then follow [backups and recovery](backups-and-recovery.md): restore into a new database, check it, switch to it. Keep the damaged database for investigation.
 
+### An account may be in someone else's hands
+
+Admin → Users → **Sign out everywhere** ends every session of that person at once; ask them to change their password (which also signs out every other device). Disable the account instead if it is being misused right now. For your own admin account, change your password and use **Sign out everywhere else** in Settings.
+
 ### A secret leaked
 
 Rotate it immediately, then look for misuse in the logs.

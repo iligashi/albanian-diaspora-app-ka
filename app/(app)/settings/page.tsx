@@ -1,18 +1,22 @@
 import type { Metadata } from "next"
 import { PageHeader, Section } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { describeUserAgent } from "@/lib/domain/user-agent"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { formatMoney } from "@/lib/money"
+import { openSessions } from "@/lib/services/sessions"
 import { ensureReferralCode, REFERRAL_BONUS } from "@/lib/services/wallet"
+import { formatDateTime } from "@/lib/utils"
 import { InviteLink } from "./invite-link"
+import { EndOtherSessionsButton, EndSessionButton } from "./session-buttons"
 import { PasswordForm, ProfileForm } from "./settings-forms"
 
 export const metadata: Metadata = { title: "Settings" }
 
 export default async function SettingsPage() {
   const current = await requireUser()
-  const user = await User.findById(current.id).lean()
+  const [user, sessions] = await Promise.all([User.findById(current.id).lean(), openSessions(current.id)])
   if (!user) return null
   // Referral credit is paid into wallets, so the invite link only shows while wallets are on.
   const code = user.role === "customer" && isEnabled("wallets") ? await ensureReferralCode(current.id) : null
@@ -42,6 +46,25 @@ export default async function SettingsPage() {
         )}
         <Section title="Password">
           <PasswordForm />
+        </Section>
+        <Section title="Where you're signed in" action={sessions.length > 1 ? <EndOtherSessionsButton /> : undefined}>
+          <ul className="divide-y">
+            {sessions.map((s) => (
+              <li key={s.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
+                <div className="min-w-0">
+                  <p className="font-medium">
+                    {describeUserAgent(s.userAgent)}
+                    {s.id === current.sessionId && <span className="ml-2 text-xs font-normal text-primary">This browser</span>}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Signed in {formatDateTime(s.startedAt)} · last active {formatDateTime(s.lastSeenAt)}
+                  </p>
+                </div>
+                {s.id !== current.sessionId && <EndSessionButton sessionId={s.id} />}
+              </li>
+            ))}
+          </ul>
+          <p className="border-t px-5 py-3 text-xs text-muted-foreground">Changing your password signs you out everywhere else too.</p>
         </Section>
       </div>
     </>

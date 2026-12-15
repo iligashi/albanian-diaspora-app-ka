@@ -6,6 +6,8 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password"
 import { requireUser } from "@/lib/auth/session"
 import { Notification, User } from "@/lib/models"
 import { AppError } from "@/lib/services/core"
+import { endOwnSession, endUserSessions } from "@/lib/services/sessions"
+import { idSchema } from "@/lib/validation"
 import { changePasswordSchema, profileSchema } from "@/lib/validation"
 
 export async function updateProfileAction(_: ActionState, formData: FormData): Promise<ActionState> {
@@ -28,7 +30,31 @@ export async function changePasswordAction(_: ActionState, formData: FormData): 
     }
     record.passwordHash = await hashPassword(input.newPassword)
     await record.save()
-    return { ok: true, message: "Password changed" }
+    // Whoever knew the old password is signed out; this browser stays signed in.
+    const ended = await endUserSessions(user.id, "password_changed", { keep: user.sessionId })
+    revalidatePath("/settings")
+    return { ok: true, message: ended ? "Password changed. You've been signed out on your other devices." : "Password changed" }
+  })
+}
+
+/** Signs out one of your other browsers from Settings. */
+export async function endSessionAction(sessionId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const user = await requireUser()
+    const id = idSchema.parse(sessionId)
+    if (id === user.sessionId) throw new AppError("That's this browser. Use Sign out instead.")
+    await endOwnSession(user.id, id)
+    revalidatePath("/settings")
+    return { ok: true, message: "Signed out on that device." }
+  })
+}
+
+export async function endOtherSessionsAction(): Promise<ActionState> {
+  return runAction(async () => {
+    const user = await requireUser()
+    const ended = await endUserSessions(user.id, "signed_out_elsewhere", { keep: user.sessionId })
+    revalidatePath("/settings")
+    return { ok: true, message: ended ? `Signed out on ${ended} other ${ended === 1 ? "device" : "devices"}.` : "You weren't signed in anywhere else." }
   })
 }
 

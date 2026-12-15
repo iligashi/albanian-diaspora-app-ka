@@ -77,6 +77,35 @@ const userSchema = new Schema(
 export type UserDoc = InferSchemaType<typeof userSchema> & { _id: Types.ObjectId }
 export const User = model("User", userSchema)
 
+// ---------------------------------------------------------------- sessions
+
+/** Why a session ended before it expired. */
+export const SESSION_END_REASONS = ["signed_out", "signed_out_elsewhere", "password_changed", "account_disabled", "signed_out_by_admin"] as const
+export type SessionEndReason = (typeof SESSION_END_REASONS)[number]
+
+/**
+ * One signed-in browser (DC-013). The session cookie names it (`sid`), and every page and
+ * server action checks it is still open, so signing out, changing a password or an admin
+ * signing someone out ends it at once, not when the cookie expires. Deleted when it expires.
+ */
+const sessionSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User", required: true, immutable: true },
+    expiresAt: { type: Date, required: true, immutable: true },
+    /** Updated at most every few minutes, so busy pages don't write on every request. */
+    lastSeenAt: { type: Date, required: true },
+    /** The browser's own description, shortened; to tell sessions apart. No IP address is kept. */
+    userAgent: { type: String, maxlength: 200 },
+    revokedAt: Date,
+    revokedReason: { type: String, enum: SESSION_END_REASONS },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } },
+)
+sessionSchema.index({ user: 1, revokedAt: 1 })
+sessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 })
+export type SessionDoc = InferSchemaType<typeof sessionSchema> & { _id: Types.ObjectId }
+export const Session = model("Session", sessionSchema)
+
 // ---------------------------------------------------------------- recipients (family in Kosovo)
 
 /**

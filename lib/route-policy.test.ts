@@ -42,7 +42,7 @@ function rolesInPage(file: string): Role[] | null {
 
 async function visit(path: string, role?: Role) {
   const request = new NextRequest(new URL(path, "http://localhost"))
-  if (role) request.cookies.set(SESSION_COOKIE, await signSession({ sub: "0123456789abcdef01234567", role, name: "Policy Test" }))
+  if (role) request.cookies.set(SESSION_COOKIE, await signSession({ sub: "0123456789abcdef01234567", sid: "0123456789abcdef01234568", role, name: "Policy Test" }))
   const response = await middleware(request)
   const location = response.headers.get("location")
   return location ? new URL(location).pathname + new URL(location).search : "allowed"
