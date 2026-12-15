@@ -1,0 +1,44 @@
+name: Deploy check
+
+# After Vercel reports a production deployment ready, checks the production domain serves
+# that commit and answers like a healthy deployment (scripts/smoke.ts). A failure means
+# roll back in Vercel (Deployments → the previous one → Instant Rollback); see
+# docs/operations/incident-response.md. Needs the repository variable PRODUCTION_URL.
+
+on:
+  deployment_status:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Smoke-check production
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.deployment.sha || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - name: Check the deployment
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          EXPECTED_COMMIT: ${{ github.event.deployment.sha || github.sha }}
+        run: |
+          if [ -z "$PRODUCTION_URL" ]; then
+            echo "::warning::Set the PRODUCTION_URL repository variable to check production deploys."
+            exit 0
+          fi
+          npm run smoke -- "$PRODUCTION_URL" --commit "$EXPECTED_COMMIT"

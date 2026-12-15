@@ -1,0 +1,39 @@
+name: Scheduled jobs
+
+# Calls the app's scheduled job (/api/cron/daily) every hour: plans, reminders, deadline
+# alerts and payment/outbox recovery. Vercel Cron on the Hobby plan runs at most daily.
+# Needs the repository variable PRODUCTION_URL and the secret CRON_SECRET (the same value
+# as on Vercel). A failed run shows red here and GitHub emails the workflow's owner.
+# See docs/operations/incident-response.md.
+
+on:
+  schedule:
+    # Minute 17, away from the top of the hour when GitHub's schedulers are busiest.
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled-jobs
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  daily:
+    name: Run the scheduled job
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call /api/cron/daily
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$PRODUCTION_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "::warning::Set the PRODUCTION_URL variable and CRON_SECRET secret to run the scheduled job."
+            exit 0
+          fi
+          curl --fail-with-body --silent --show-error --max-time 300 \
+            --retry 2 --retry-connrefused \
+            -H "Authorization: Bearer $CRON_SECRET" \
+            "${PRODUCTION_URL%/}/api/cron/daily"

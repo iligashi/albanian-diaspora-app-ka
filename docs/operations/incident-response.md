@@ -1,0 +1,91 @@
+# Incident response
+
+What to do when production misbehaves. Written for a small team where one person is often both on call and the incident lead. No secret values belong in this file.
+
+Last reviewed: 2026-12-15 (DC-012).
+
+## How you find out
+
+| Signal | Where |
+| --- | --- |
+| Site or database down | Uptime monitor on `GET /api/health` (`503` = database not answering) |
+| Scheduled job late or failing | Uptime monitor on `GET /api/health/jobs` (`503`); the "Scheduled jobs" panel on the admin home page; an admin notice "Scheduled job step failed: …" (once a day per step); a red run of the **Scheduled jobs** workflow on GitHub (GitHub emails its owner) |
+| Bad deploy | A red run of the **Deploy check** workflow after a production deploy |
+| Payments, refunds, outbox | Admin notices for dead-lettered provider or outbox events, unknown payments, failed refunds |
+| Errors | Vercel → Project → Logs (runtime logs; the free plan keeps them only briefly, so copy what you need) |
+
+Uptime monitoring is not set up yet: point any external monitor (UptimeRobot, Better Stack, Checkly) at both health URLs every 5 minutes, alerting by email and phone.
+
+## Severity
+
+| | Meaning | Examples | Respond |
+| --- | --- | --- | --- |
+| SEV1 | Customers can't order, or money or data is at risk | Site down; database down; payments taken without orders; data lost; a secret leaked | Now, until resolved |
+| SEV2 | A part is broken, with a workaround | Scheduled job failing (deadline alerts and recovery stop); photos won't upload; one shop can't work | Same day |
+| SEV3 | Cosmetic or one customer | A wrong label; one stuck order support can fix by hand | Next working day |
+
+## First 15 minutes
+
+1. **Say it's happening.** Note the time, what you saw and the severity in a new incident note (template below).
+2. **Was there a deploy in the last hour?** If yes, and the problem started with it, roll back first and investigate after: Vercel → Deployments → the last good production deployment → **Instant Rollback**. Then run the Deploy check workflow by hand (Actions → Deploy check → Run workflow).
+3. **Is the database answering?** `GET /api/health`. If not, check the Atlas status page and the cluster's metrics (connections, storage). The free tier has a storage cap; a full cluster refuses writes.
+4. **Stop the bleeding** before fixing the cause: roll back, disable a broken feature by removing it from `FEATURES` and redeploying, or disable an abused account (admin → Users).
+5. **Tell people** when customers are affected: what's broken and when you'll update next.
+
+## Playbooks
+
+### Site down or `/api/health` returns 503
+
+- `db: down`: check Atlas (cluster paused? the free tier pauses idle clusters; network access list; the database user's password unchanged). Vercel's runtime logs name the connection error.
+- `500` on every page with `Invalid environment configuration` in the logs: a variable is missing or invalid on Vercel. Fix it and redeploy.
+- Everything else: roll back to the last good deployment.
+
+### Deploy check failed
+
+The workflow log says which check failed. `health ... serving <old commit>`: the domain didn't move to the new build; check Vercel's deployment and domain. `scheduled job locked ... 500`: the environment is incomplete. Anything else: roll back, then reproduce locally with `npm run smoke -- http://localhost:3000`.
+
+### Scheduled job late
+
+The scheduler stopped calling it. Check the **Scheduled jobs** workflow on GitHub: runs missing means the schedule is disabled (GitHub turns scheduled workflows off after 60 days without commits to a public repository; re-enable it on the workflow's page), runs red with `401` means `CRON_SECRET` differs between GitHub and Vercel. Run it by hand (Run workflow) once fixed. Everything the job does is safe to run late or twice.
+
+### Scheduled job step failing
+
+The admin home page shows the failed step and its error; skipped steps depend on it and will run once it succeeds. Find the full error in Vercel's runtime logs (`[jobs] daily: step <name> failed`). Fix the cause, then run the workflow by hand and check the panel shows "Running on schedule".
+
+### Payment taken, no order (or the reverse)
+
+Don't change balances or statuses by hand in the database. The scheduled job settles payment attempts and outbox events; if it's failing, fix that first. Unknown payments and dead-lettered events have admin notices with the reference to check against the provider.
+
+### Data lost or corrupted
+
+Stop writes that make it worse (roll back the deploy that caused it). Then follow [backups and recovery](backups-and-recovery.md): restore into a new database, check it, switch to it. Keep the damaged database for investigation.
+
+### A secret leaked
+
+Rotate it immediately, then look for misuse in the logs.
+
+| Secret | Rotate in | Effect |
+| --- | --- | --- |
+| `SESSION_SECRET` | Vercel, then redeploy | Everyone is signed out |
+| `CRON_SECRET` | Vercel (redeploy) and the GitHub `CRON_SECRET` secret | None, once both match |
+| Database password | Atlas → Database Access, then `MONGODB_URI` on Vercel (redeploy) | Brief downtime between the two |
+| `TEST_WEBHOOK_SECRET` | Vercel, then redeploy | Test webhooks signed with the old one are refused |
+
+A secret committed to git stays in its history: rotate it even after removing the commit. The CI secret scan (gitleaks) flags new ones.
+
+## After the incident
+
+Within a week, for every SEV1 and SEV2, write a short note in the incident log below and fix the cause, not only the symptom. Blame-free: what happened, not who.
+
+```
+## <date> <one-line title> (SEV<n>)
+Detected: <time, how>        Resolved: <time>        Customers affected: <who, how many>
+What happened:
+What we did:
+Why it happened:
+What we'll change (with owner and date):
+```
+
+## Incident log
+
+None yet.

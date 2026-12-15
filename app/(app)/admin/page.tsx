@@ -5,17 +5,28 @@ import { CalendarDays, Gift, Receipt, Store, Users, Wallet } from "lucide-react"
 import { RunPlansButton } from "./run-plans-button"
 import { PageHeader, Section, StatCard } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import type { JobState } from "@/lib/domain/job-health"
+import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { formatMoney } from "@/lib/money"
 import { Bill, Booking, GiftOrder, Transaction, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
+import { jobHealth } from "@/lib/services/job-runs"
+import { formatDateTime } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Operations" }
+
+const JOB_STATE_TEXT: Record<JobState, string> = {
+  ok: "Running on schedule",
+  late: "Late: no recent run. Check the scheduler (docs/operations/incident-response.md)",
+  failing: "Last run had failures",
+  never: "Never run here: no scheduler calls it yet",
+}
 
 export default async function AdminHome() {
   await requireUser("admin")
   const monthStart = startOfMonth(new Date())
-  const [billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups] = await Promise.all([
+  const [billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups, jobs] = await Promise.all([
     Bill.countDocuments({ status: "paid" }),
     Vendor.countDocuments({ status: "pending" }),
     User.countDocuments({ role: "customer" }),
@@ -38,6 +49,7 @@ export default async function AdminHome() {
       ]),
     ]).then((parts) => parts.reduce((sum, p) => sum + (p[0]?.t ?? 0), 0)),
     User.countDocuments({ role: "customer", createdAt: { $gte: monthStart } }),
+    jobHealth("daily", env().CRON_INTERVAL_MINUTES),
   ])
   const charged = volume.find((v) => v._id === "charge")?.total ?? 0
   const refunded = volume.find((v) => v._id === "refund")?.total ?? 0
@@ -68,6 +80,25 @@ export default async function AdminHome() {
           <Store className="size-8 text-primary" />
         </Link>
       </div>
+
+      <Section title="Scheduled jobs" className="mt-6">
+        <div className="space-y-2 p-5 text-sm">
+          <p>
+            <span className="font-medium">{JOB_STATE_TEXT[jobs.state]}</span>
+            {jobs.lastStartedAt && <span className="text-muted-foreground"> · last run started {formatDateTime(jobs.lastStartedAt)}</span>}
+          </p>
+          {jobs.problems.length > 0 && (
+            <ul className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              {jobs.problems.map((p) => (
+                <li key={p.name}>
+                  <span className="font-medium">{p.name}</span> {p.outcome}
+                  {p.error && <span>: {p.error}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </Section>
 
       <Section title="This month" className="mt-6">
         <div className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">

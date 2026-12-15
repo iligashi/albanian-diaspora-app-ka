@@ -23,3 +23,6 @@ Thumbs.db
 
 # local tooling
 .claude/
+
+# database backups (personal data: never commit)
+backups/
