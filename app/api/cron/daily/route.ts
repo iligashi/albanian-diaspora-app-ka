@@ -18,7 +18,9 @@ import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
  * ledger entry get one, and attempts that never got an answer are flagged for support. Deadlines fall at any hour, so schedule it at
  * least hourly in production; a daily run alerts up to a day late. Call it from a scheduler (Vercel
  * Cron, GitHub Actions, crontab) with `Authorization: Bearer $CRON_SECRET`.
- * Running it more often, or twice at once, is safe: plans, provider events and outbox events are claimed atomically, and reminders and alerts are sent once.
+ * Running it more often, or twice at once, is safe: plans, provider events and outbox events are claimed atomically, and every
+ * reminder and alert is keyed (`dedupeKey`), so it's sent once even when runs overlap or one stops after sending. The one
+ * repeat is on purpose: wallets whose balance doesn't match their ledger are reported to support once a day until fixed.
  */
 export async function GET(request: Request) {
   const secret = env().CRON_SECRET

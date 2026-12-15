@@ -1,8 +1,8 @@
 import "server-only"
 import { missedDeadline, type Deadline } from "../domain/deadlines"
-import { GiftOrder, User, Vendor } from "../models"
+import { GiftOrder, Vendor } from "../models"
 import { lateCandidates } from "./admin-orders"
-import { notify } from "./core"
+import { notify, notifyAdmins } from "./core"
 
 const WHAT_WAS_MISSED: Record<Deadline, string> = {
   acceptance: "hasn't been accepted by the shop in time",
@@ -18,7 +18,9 @@ export const ALERT_RETRY_AFTER_MS = 10 * 60_000
  * (lib/domain/deadlines.ts). Each (order, deadline) pair is recorded on the order,
  * and its alerts are claimed before sending and marked sent afterwards. So the job
  * is safe to run as often as you like and from several places at once, and an alert
- * that failed is sent by a later run instead of being lost.
+ * that failed is sent by a later run instead of being lost. Each notice is also keyed
+ * by (order, deadline), so a run that takes the claim over from one that stopped or
+ * stalled after sending can't send it twice.
  *
  * It changes nothing else: missing a deadline never cancels or refunds an order on
  * its own (roadmap §4.3). Support picks it up from the "Needs attention" queue and
@@ -28,7 +30,6 @@ export async function escalateMissedDeadlines(now = new Date()) {
   const candidates = await GiftOrder.find(lateCandidates(now))
     .select("reference vendor fulfilmentStatus deliveryDate createdAt events.status events.at escalations")
     .lean()
-  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
 
   let escalated = 0
   let failed = 0
@@ -55,7 +56,7 @@ export async function escalateMissedDeadlines(now = new Date()) {
     if (claimed.modifiedCount === 0) continue
 
     try {
-      await sendAlerts(order, deadline, admins)
+      await sendAlerts(order, deadline)
       await GiftOrder.updateOne({ _id: order._id, "escalations.deadline": deadline }, { $set: { "escalations.$.notifiedAt": new Date() } })
       escalated++
     } catch (error) {
@@ -67,11 +68,11 @@ export async function escalateMissedDeadlines(now = new Date()) {
   return { checked: candidates.length, escalated, failed }
 }
 
-async function sendAlerts(order: { _id: unknown; reference: string; vendor: unknown }, deadline: Deadline, admins: Array<{ _id: Parameters<typeof notify>[0] }>) {
-  const href = `/admin/orders/${order._id}`
-  await Promise.all(admins.map((a) => notify(a._id, `Late: ${order.reference}`, `This order ${WHAT_WAS_MISSED[deadline]}.`, href)))
+async function sendAlerts(order: { _id: unknown; reference: string; vendor: unknown }, deadline: Deadline) {
+  const key = `escalation:${order._id}:${deadline}`
+  await notifyAdmins(`Late: ${order.reference}`, `This order ${WHAT_WAS_MISSED[deadline]}.`, key, `/admin/orders/${order._id}`)
   if (deadline === "acceptance") {
     const vendor = await Vendor.findById(order.vendor).select("user").lean()
-    if (vendor) await notify(vendor.user, `Please answer ${order.reference}`, "The acceptance deadline has passed. Accept or reject the order so the family knows.", `/vendor/orders/${order._id}`)
+    if (vendor) await notify(vendor.user, `Please answer ${order.reference}`, "The acceptance deadline has passed. Accept or reject the order so the family knows.", `/vendor/orders/${order._id}`, `${key}:vendor`)
   }
 }
