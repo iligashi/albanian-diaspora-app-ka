@@ -206,7 +206,13 @@ Booking:     awaiting_payment → requested → confirmed → in_progress → co
 
 Bill:        awaiting_payment → paid → settled  (admin records provider receipt)
                                   └→ refunded (admin, refund)
+
+Refund:      (opened by any "refund" step, in the same update)
+             refund_pending → refund_completed  (system, once the money is back)
+                    └→ refund_failed (system, after 3 tries) → refund_pending (admin retry, reason)
 ```
+
+A refund is retried until the money is back with the customer, and only then are they told it's done. One that keeps failing goes to support at `/admin/refunds`; nothing retries it again by itself.
 
 Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the expected current status), so two people acting at once can't both succeed and a refund can never happen twice. Records edited through forms (products, services, business profile, family members) carry a `version`: a save from a copy that changed since it was opened is refused instead of silently undoing the other change. Every concurrent-write guard is listed in [current-state.md §6.7](docs/architecture/current-state.md).
 

@@ -5,6 +5,7 @@ import { retryDelayMs } from "../domain/outbox"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, type BillDoc, type BookingDoc, type GiftOrderDoc, type OutboxEventDoc } from "../models"
 import { ConflictError, notifyAdmins } from "./core"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
+import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
 import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
 
@@ -97,7 +98,22 @@ const rewardReferrals: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals]
+/**
+ * Tries an order's open refund (lib/services/refunds.ts, task 25). A failed try is
+ * thrown, so the worker retries it with backoff; the refund itself decides when its
+ * tries have run out, and then fails rather than throwing.
+ */
+const settleRefunds: Consumer = {
+  name: "payments.settle-refund",
+  types: REFUND_REQUESTED,
+  async handle(event) {
+    const tried = await tryRefund(refundKindOf(event.aggregate!.type), event.aggregate!.id)
+    if (tried.status === "refund_pending") throw new Error(`The refund didn't go through: ${tried.error ?? "no answer yet"}`)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))

@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { CheckCircle2 } from "lucide-react"
-import { DetailList, PageHeader, PriceBreakdown, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
+import { DetailList, PageHeader, PriceBreakdown, RefundBadge, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { getBillProvider } from "@/lib/domain/catalog"
 import { billProviderName } from "@/lib/order-names"
@@ -30,7 +30,12 @@ export default async function BillPage({ params, searchParams }: { params: Promi
 
   return (
     <>
-      <PageHeader title={`${providerName} bill`} description={bill.reference} back={{ href: "/bills", label: "Bills" }} actions={<StatusBadge status={bill.status} className="text-sm" />} />
+      <PageHeader title={`${providerName} bill`} description={bill.reference} back={{ href: "/bills", label: "Bills" }} actions={
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <StatusBadge status={bill.status} className="text-sm" />
+            <RefundBadge status={bill.refundStatus} className="text-sm" />
+          </span>
+        } />
 
       {isNew && bill.status === "paid" && (
         <div className="mb-6 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">

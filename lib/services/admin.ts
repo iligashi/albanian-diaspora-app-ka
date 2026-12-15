@@ -3,7 +3,8 @@ import { billProviderName } from "../order-names"
 import { billMachine } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
-import { AppError, ConflictError, notify, refund, transition } from "./core"
+import { AppError, ConflictError, notify, transition } from "./core"
+import { refundNow } from "./refunds"
 
 export async function settleBill(billId: string, settlementReference: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
@@ -22,12 +23,18 @@ export async function settleBill(billId: string, settlementReference: string, by
   await notify(bill.customer, `Bill ${bill.reference} paid`, `${provider} confirmed the payment. Receipt: ${settlementReference}.`, `/bills/${bill._id}`)
 }
 
+/**
+ * Support gives up on paying a bill and refunds it. The refund is opened with the
+ * change and tried at once (lib/services/refunds.ts), and it has its own notice once
+ * the money is back. Returns the bill after that first try.
+ */
 export async function refundBill(billId: string, reason: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()
   if (!bill) throw new AppError("Bill not found.")
-  const { correlationId } = await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", by, note: reason })
-  await refund("bill", bill._id, correlationId)
-  await notify(bill.customer, `Bill ${bill.reference} refunded`, `We couldn't pay this bill: ${reason}. You've been refunded in full.`, `/bills/${bill._id}`)
+  await transition({ model: Bill, machine: billMachine, doc: bill, to: "refunded", actor: "admin", by, note: reason })
+  const updated = await refundNow<BillDoc>(Bill, bill._id)
+  await notify(bill.customer, `Bill ${bill.reference} refunded`, `We couldn't pay this bill: ${reason}. You'll be refunded in full.`, `/bills/${bill._id}`)
+  return updated
 }
 
 /**

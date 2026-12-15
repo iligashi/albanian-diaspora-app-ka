@@ -8,7 +8,9 @@ import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { refundBill, setUserStatus, setVendorStatus, settleBill } from "@/lib/services/admin"
-import { BOOKING_STATUSES, FULFILMENT_STATUSES } from "@/lib/domain/workflow"
+import { BOOKING_STATUSES, FULFILMENT_STATUSES, type RefundStatus } from "@/lib/domain/workflow"
+import { SUBJECT_KINDS } from "@/lib/models"
+import { retryRefund } from "@/lib/services/refunds"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
@@ -29,9 +31,9 @@ export async function refundBillAction(billId: string, _to: string, note?: strin
   return runAction(async () => {
     assertFeature("bills")
     const admin = await requireUser("admin")
-    await refundBill(idSchema.parse(billId), reason.parse(note ?? ""), admin.id)
+    const bill = await refundBill(idSchema.parse(billId), reason.parse(note ?? ""), admin.id)
     revalidatePath("/admin", "layout")
-    return { ok: true, message: "Bill refunded." }
+    return { ok: true, message: `Bill refunded.${refundOutcome(bill)}` }
   })
 }
 
@@ -49,9 +51,9 @@ export async function setVendorStatusAction(vendorId: string, status: "approved"
 export async function adminGiftAction(orderId: string, to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
-    await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
+    const order = await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
-    return { ok: true, message: "Order updated. The customer has been notified." }
+    return { ok: true, message: `Order updated. The customer has been notified.${refundOutcome(order)}` }
   })
 }
 
@@ -62,10 +64,29 @@ export async function adminGiftAction(orderId: string, to: string, note?: string
 export async function adminBookingAction(bookingId: string, to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
-    await updateBooking({ id: admin.id, role: "admin" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
+    const booking = await updateBooking({ id: admin.id, role: "admin" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
-    return { ok: true, message: "Booking updated. The customer has been notified." }
+    return { ok: true, message: `Booking updated. The customer has been notified.${refundOutcome(booking)}` }
   })
+}
+
+/** Support retries a failed refund (task 25), saying why. Not behind any feature flag: support must always be able to refund. */
+export async function retryRefundAction(kind: string, orderId: string, _to: string, note?: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    const tried = await retryRefund(admin.id, z.enum(SUBJECT_KINDS).parse(kind), idSchema.parse(orderId), reason.parse(note ?? ""))
+    revalidatePath("/admin", "layout")
+    return tried.status === "refund_completed"
+      ? { ok: true, message: "The refund has gone through. The customer has been notified." }
+      : { error: `The refund didn't go through: ${tried.error ?? "no answer yet"}. It will be tried again.` }
+  })
+}
+
+/** What became of the refund a change opened, for support's confirmation message. */
+function refundOutcome(order: { refundStatus?: RefundStatus | null; refundError?: string | null }) {
+  if (order.refundStatus === "refund_completed") return " The refund has gone through."
+  if (order.refundStatus === "refund_pending") return ` The refund didn't go through yet (${order.refundError ?? "no answer yet"}). It will be retried; follow it in Refunds.`
+  return ""
 }
 
 export async function setUserStatusAction(userId: string, status: "active" | "disabled"): Promise<ActionState> {

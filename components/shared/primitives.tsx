@@ -2,7 +2,7 @@ import Link from "next/link"
 import type { LucideIcon } from "lucide-react"
 import { CircleAlert, FlaskConical } from "lucide-react"
 import type { CardPayments } from "@/lib/domain/card-payments"
-import { giftOrderStatus, statusTone, type FulfilmentStatus, type GiftPaymentStatus, type StatusTone } from "@/lib/domain/workflow"
+import { giftOrderStatus, statusTone, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus, type StatusTone } from "@/lib/domain/workflow"
 import { cn, formatDateTime, humanize } from "@/lib/utils"
 
 export function Logo({ className, inverted = false }: { className?: string; inverted?: boolean }) {
@@ -74,15 +74,25 @@ export function GiftStatusBadges({
   order,
   className,
 }: {
-  order: { paymentStatus: GiftPaymentStatus; fulfilmentStatus?: FulfilmentStatus | null }
+  order: { paymentStatus: GiftPaymentStatus; fulfilmentStatus?: FulfilmentStatus | null; refundStatus?: RefundStatus | null }
   className?: string
 }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
       <StatusBadge status={giftOrderStatus(order)} className={className} />
       {order.fulfilmentStatus && order.paymentStatus === "refunded" && <StatusBadge status="refunded" className={className} />}
+      <RefundBadge status={order.refundStatus} className={className} />
     </span>
   )
+}
+
+/**
+ * A refund that hasn't gone through yet (pending, or failed and with support), or with
+ * `completed`, one that has. Shows nothing for orders that never owed a refund.
+ */
+export function RefundBadge({ status, completed = false, className }: { status?: RefundStatus | null; completed?: boolean; className?: string }) {
+  if (!status || (status === "refund_completed" && !completed)) return null
+  return <StatusBadge status={status} className={className} />
 }
 
 export function EmptyState({

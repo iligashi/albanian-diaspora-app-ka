@@ -5,11 +5,11 @@ import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/c
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
 import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
-import { availableActions, giftFulfilmentMachine } from "@/lib/domain/workflow"
+import { availableActions, giftFulfilmentMachine, MAX_REFUND_TRIES, refundMachine, type RefundStatus } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { giftOrderDetail } from "@/lib/services/admin-orders"
 import { formatDate, formatDateTime, humanize } from "@/lib/utils"
-import { adminGiftAction } from "../../actions"
+import { adminGiftAction, retryRefundAction } from "../../actions"
 import { AttentionBadge } from "../attention"
 
 export const metadata: Metadata = { title: "Gift order" }
@@ -21,6 +21,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   if (!detail) notFound()
   const { order, customer, vendor, transactions, attention, events } = detail
   const actions = order.fulfilmentStatus ? availableActions(giftFulfilmentMachine, order.fulfilmentStatus, "admin") : []
+  const refundActions = order.refundStatus ? availableActions(refundMachine, order.refundStatus, "admin") : []
   const deadline = currentDeadline(order)
 
   return (
@@ -50,11 +51,23 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               </div>
             </Section>
           )}
+          {refundActions.length > 0 && (
+            <Section title="Refund failed">
+              <div className="space-y-3 p-5">
+                <p className="text-sm text-muted-foreground">
+                  The refund failed {order.refundTries ?? MAX_REFUND_TRIES} times: {order.refundError ?? "no reason recorded"}. Check the payment provider first. If you
+                  refunded the customer another way, don&apos;t retry.
+                </p>
+                <TransitionButtons actions={refundActions} run={retryRefundAction.bind(null, "gift", order._id.toString())} withNote />
+              </div>
+            </Section>
+          )}
           <Section title="Status">
             <DetailList
               items={[
                 ["Payment", humanize(order.paymentStatus)],
                 ["Delivery step", order.fulfilmentStatus ? humanize(order.fulfilmentStatus) : "Not started (not paid)"],
+                ["Refund", refundSummary(order)],
                 ["Next deadline", deadline ? `${DEADLINE_LABELS[deadline.deadline]} ${formatKosovoTime(deadline.by)}` : "None"],
                 [
                   "Support alerted",
@@ -138,6 +151,13 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
       </div>
     </>
   )
+}
+
+/** Where the refund stands, with the last failure while it's still being tried. */
+function refundSummary(order: { refundStatus?: RefundStatus | null; refundTries?: number | null; refundError?: string | null }) {
+  if (!order.refundStatus) return "None owed"
+  const failed = order.refundTries ? ` (${order.refundTries} of ${MAX_REFUND_TRIES} tries failed: ${order.refundError ?? "no reason recorded"})` : ""
+  return `${humanize(order.refundStatus)}${order.refundStatus === "refund_pending" ? failed : ""}`
 }
 
 /** The shop name the order was placed with, its current status, and its current name if it has been renamed since. */

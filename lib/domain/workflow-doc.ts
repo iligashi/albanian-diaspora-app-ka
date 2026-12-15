@@ -1,5 +1,5 @@
 import { ACCEPT_BY_LOCAL_HOUR, ACCEPT_WITHIN_HOURS, CONFIRMATION_WINDOW_HOURS, DELIVER_BY_LOCAL_HOUR, DISPATCH_BY_LOCAL_HOUR } from "./deadlines"
-import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, type Machine } from "./workflow"
+import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, MAX_REFUND_TRIES, refundMachine, type Machine } from "./workflow"
 
 /**
  * Renders docs/architecture/state-machines.md from the machines themselves, so the
@@ -7,7 +7,7 @@ import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine,
  * the file; a unit test fails when it is out of date.
  */
 export function stateMachinesDoc() {
-  const sections = [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine].map((m) => section(m as Machine<string>))
+  const sections = [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine, refundMachine].map((m) => section(m as Machine<string>))
   return `<!-- Generated from lib/domain/workflow.ts by \`npm run docs:state-machines\`. Do not edit by hand. -->
 
 # Order state machines
@@ -30,7 +30,7 @@ A gift order has two statuses, each with its own machine: \`paymentStatus\` (wha
 
 - **Fulfilment starts with payment.** The update that marks the payment \`paid\` also sets fulfilment to \`pending_acceptance\`. An unpaid order has no fulfilment status, so shops never see it.
 - **Fulfilment only moves while paid.** Every fulfilment change is conditional on \`paymentStatus: "paid"\`.
-- **Refunds are their own step.** A cancellation or rejection ends fulfilment and runs the refund. Only once the money is back does the system move the payment to \`refunded\`, with the same \`correlationId\`. If the refund fails, the payment stays \`paid\` and support sees "Refund not completed".
+- **Refunds are their own step.** A cancellation or rejection ends fulfilment and opens the refund (below). Only once the money is back does the system move the payment to \`refunded\`, in the same update that completes the refund. Until then the payment stays \`paid\` and support sees the refund in "Needs attention".
 - **Exceptions go to support.** The shop or support can report a problem at any step from acceptance to delivery. Only support moves the order on from there: back on track, cancelled and refunded, or confirmed delivered without a photo. That last one is the authorised exception to the proof rule, and it needs a reason.
 
 ### Deadlines
@@ -45,6 +45,15 @@ All times are Kosovo time ([lib/domain/deadlines.ts](../../lib/domain/deadlines.
 | \`delivered\` | The family can report a problem for ${CONFIRMATION_WINDOW_HOURS}h |
 
 A missed deadline never cancels or refunds the order by itself. \`escalateMissedDeadlines\` (run by \`/api/cron/daily\`) records the missed deadline on the order once and alerts support. For a missed acceptance deadline it also reminds the shop. The order then appears in the support queue under "Needs attention", where support decides what to do.
+
+## Refunds
+
+A refund has its own machine, in \`refundStatus\` on bills, gift orders and bookings ([lib/services/refunds.ts](../../lib/services/refunds.ts)).
+
+- **Opened by the order change, in the same update.** A transition marked *refund* (a cancellation, rejection, decline or bill refund) sets \`refund_pending\` and writes a \`<order>.refund_pending\` event to the outbox. So a refund is owed exactly when the order ended, even if everything after that update stops.
+- **Tried right away, then retried.** The change tries the refund at once. A failed try is retried by the outbox worker with backoff, up to ${MAX_REFUND_TRIES} tries in all. A try that got no answer is asked again with the same idempotency key, so the money moves once.
+- **Completed only when the money is back.** The customer is told then, once. A gift's payment becomes \`refunded\` in the same update.
+- **Failed when the tries run out.** Support is alerted once and the customer is told it's delayed. Nothing retries a failed refund by itself, since support may have refunded the customer another way. Support retries it from /admin/refunds, saying why, which gives it ${MAX_REFUND_TRIES} more tries.
 
 ${sections.join("\n\n")}
 `

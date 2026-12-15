@@ -18,6 +18,8 @@ import {
   giftFulfilmentMachine,
   GIFT_PAYMENT_STATUSES,
   giftPaymentMachine,
+  refundMachine,
+  REFUND_STATUSES,
   TransitionError,
   validateMachine,
   type Actor,
@@ -79,6 +81,12 @@ paid → settled: admin
 paid → refunded: admin !reason !refund
 `
 
+const REFUND_SPEC = `
+refund_pending → refund_completed: system
+refund_pending → refund_failed: system
+refund_failed → refund_pending: admin !reason
+`
+
 type Rule = { reason: boolean; refund: boolean; proof: boolean }
 
 function parseSpec(spec: string) {
@@ -126,10 +134,11 @@ describe("every (from, to, actor) matches the written spec", () => {
   it("gift fulfilment", () => checkAgainstSpec(giftFulfilmentMachine, FULFILMENT_STATUSES, GIFT_FULFILMENT_SPEC))
   it("bookings", () => checkAgainstSpec(bookingMachine, BOOKING_STATUSES, BOOKING_SPEC))
   it("bills", () => checkAgainstSpec(billMachine, BILL_STATUSES, BILL_SPEC))
+  it("refunds", () => checkAgainstSpec(refundMachine, REFUND_STATUSES, REFUND_SPEC))
 })
 
 describe("the machines are structurally sound", () => {
-  for (const machine of [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine] as Machine<string>[]) {
+  for (const machine of [giftPaymentMachine, giftFulfilmentMachine, bookingMachine, billMachine, refundMachine] as Machine<string>[]) {
     it(`${machine.name} has no problems`, () => assert.deepEqual(validateMachine(machine), []))
   }
 })
