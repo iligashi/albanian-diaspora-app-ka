@@ -1,9 +1,9 @@
 import "server-only"
 import type { z } from "zod"
 import { DEFAULT_CURRENCY } from "../domain/money"
-import { Offering, Product, User, Vendor, type VendorDoc } from "../models"
+import { Offering, Product, Vendor, type VendorDoc } from "../models"
 import type { offeringSchema, productSchema, vendorProfileSchema } from "../validation"
-import { AppError, atVersion, CHANGED_ELSEWHERE, ConflictError, nextVersion, notify, type Editing } from "./core"
+import { AppError, atVersion, CHANGED_ELSEWHERE, ConflictError, nextVersion, notifyAdmins, type Editing } from "./core"
 
 export async function getVendorForUser(userId: string) {
   return Vendor.findOne({ user: userId }).lean<VendorDoc>()
@@ -27,11 +27,8 @@ export async function saveVendorProfile(userId: string, input: z.infer<typeof ve
     if (res.matchedCount === 0) throw new ConflictError(CHANGED_ELSEWHERE("Your business profile", "Reload the page"))
     return
   }
-  await Vendor.create({ ...input, user: userId, status: "pending" })
-  const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-  await Promise.all(
-    admins.map((a) => notify(a._id, "New vendor application", `${input.businessName} (${input.kind}, ${input.city}) is waiting for review.`, "/admin/vendors")),
-  )
+  const vendor = await Vendor.create({ ...input, user: userId, status: "pending" })
+  await notifyAdmins("New vendor application", `${input.businessName} (${input.kind}, ${input.city}) is waiting for review.`, `vendor-application:${vendor._id}`, "/admin/vendors")
 }
 
 export async function saveProduct(userId: string, input: z.infer<typeof productSchema>, editing?: Editing) {

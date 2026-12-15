@@ -1,8 +1,8 @@
 import "server-only"
 import { bookingMachine } from "../domain/workflow"
-import { Booking, Transaction, User, Vendor, type BookingDoc } from "../models"
-import { formatDate } from "../utils"
-import { notify, transition } from "./core"
+import { Booking, Transaction, type BookingDoc } from "../models"
+import { notify, notifyAdmins, transition } from "./core"
+import { dispatchSoon } from "./outbox-relay"
 
 /**
  * A booking holds its slot from the moment it's created, while its payment runs
@@ -15,7 +15,8 @@ export const ABANDONED_HOLD_AFTER_MS = 15 * 60_000
  * Finishes bookings whose placement was interrupted, so they don't hold a provider's
  * slot forever. Each one is settled from the payment ledger, never guessed:
  *
- * - a succeeded charge → the booking goes ahead (`requested`) and the provider is told;
+ * - a succeeded charge → the booking goes ahead (`requested`), and the provider is told
+ *   by the outbox consumer of that move's `booking.requested` event;
  * - a failed charge → `payment_failed`, with the provider's reason;
  * - no charge recorded → `payment_failed`, and support is alerted to check the payment
  *   provider for that reference, since a charge could have gone through just before
@@ -47,19 +48,21 @@ export async function releaseAbandonedBookingHolds(now = new Date()) {
     }
     summary[outcome]++
 
-    const href = `/services/bookings/${booking._id}`
+    // A booking that goes ahead wrote `booking.requested` with its status. That event's
+    // consumer tells the provider (announcePaidOrder), keyed by event, so it's handled
+    // now rather than sending a second, unkeyed notice from here.
     if (paid) {
-      const vendor = await Vendor.findById(booking.vendor).select("user").lean()
-      if (vendor) await notify(vendor.user, "New booking request", `${booking.reference}: ${booking.offeringTitle} on ${formatDate(booking.date)}, ${booking.timeSlot}, in ${booking.recipient.city}.`, `/vendor/bookings/${booking._id}`)
+      await dispatchSoon(Booking, booking._id)
       continue
     }
-    await notify(booking.customer, `Booking ${booking.reference} not placed`, "We couldn't confirm the payment, so the time slot was released. Please book again.", href)
+    // Only the run whose move above won gets here, so these go out once.
+    const key = `booking-hold:${booking._id}`
+    await notify(booking.customer, `Booking ${booking.reference} not placed`, "We couldn't confirm the payment, so the time slot was released. Please book again.", `/services/bookings/${booking._id}`, `${key}:customer`)
     if (outcome === "unknown") {
-      const admins = await User.find({ role: "admin", status: "active" }).select("_id").lean()
-      await Promise.all(
-        admins.map((a) =>
-          notify(a._id, `Check payment for ${booking.reference}`, "Placing this booking was interrupted before its payment was recorded, so it was released. Check the payment provider for this reference and refund any charge.", "/admin"),
-        ),
+      await notifyAdmins(
+        `Check payment for ${booking.reference}`,
+        "Placing this booking was interrupted before its payment was recorded, so it was released. Check the payment provider for this reference and refund any charge.",
+        key,
       )
     }
   }
