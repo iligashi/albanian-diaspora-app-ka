@@ -227,10 +227,12 @@ Bills, gifts and bookings all follow the same sequence:
 ### 6.6 Media (`lib/services/media.ts`, `app/media/[id]`)
 
 - Uploads are typed by magic bytes. The size limit is 6 MB for photos and 3 MB for voice notes.
+- Photos are re-encoded as JPEG (`lib/services/photos.ts`, task 26), after the access checks so a stranger can't make the server decode images. Only the pixels survive: no EXIF, so no GPS position of the recipient's home, no camera serial. The picture is turned upright first; inputs over 50 megapixels are refused.
+- Proof photos are checked (`lib/domain/photo-checks.ts`): taken more than 12 hours before the order was placed (EXIF date, read before it is stripped), or matching (difference hash) a photo the same uploader added to another order. A match doesn't block the upload; admins get one alert per photo and the admin order page lists it.
 - Files go into GridFS with a `Media` metadata document.
 - Files are streamed only to the order's customer, its vendor and admins.
 - Responses use `Cache-Control: private` and a sandboxing CSP.
-- Missing: re-encoding, EXIF/GPS stripping, malware scanning, signed short-lived URLs, and an access audit.
+- Missing: private object storage with signed short-lived URLs, malware scanning, and an access audit. Voice notes aren't re-encoded (that needs a media transcoder).
 
 ### 6.7 Concurrent writes (roadmap §3.4, task 17)
 

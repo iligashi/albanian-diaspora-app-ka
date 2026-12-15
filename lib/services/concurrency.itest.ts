@@ -7,6 +7,7 @@
  */
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { testPhoto } from "./test-photos"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 
@@ -181,7 +182,8 @@ describe("checks made before a slow step are repeated in the write", () => {
     await orders.updateGiftOrder({ id: floraUserId, role: "vendor" }, order._id.toString(), "accepted")
     await M.GiftOrder.updateOne({ _id: order._id }, { $set: { proofPhotos: Array.from({ length: 5 }, () => new Types.ObjectId()) } })
 
-    const photo = () => ({ buffer: Buffer.from("not really a jpeg"), contentType: "image/jpeg", kind: "photo" as const })
+    const jpeg = Buffer.from(await (await testPhoto(401)).arrayBuffer())
+    const photo = () => ({ buffer: jpeg, contentType: "image/jpeg", kind: "photo" as const })
     const shop = { id: floraUserId, role: "vendor" as const }
     assert.equal(await winners([1, 2].map(() => media.addProof(shop, "gift", order._id.toString(), photo()))), 1)
 

@@ -4,6 +4,7 @@
  */
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { testPhoto } from "./test-photos"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 import { money } from "../domain/money"
@@ -221,7 +222,7 @@ describe("uploads", () => {
     const order = await orders.placeGiftOrder(arben.id, { productId: floraProduct, quantity: 1, recipientId: mom, deliveryDate: tomorrowNoon() })
     const flora = (await M.Vendor.findOne({ businessName: "Lulishtja Flora" }).lean())!
     const vendorUser = { id: flora.user.toString(), role: "vendor" as const }
-    const photo = (await media.readUpload(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0])], "p.png"), "photo"))!
+    const photo = (await media.readUpload(await testPhoto(202, { format: "png" }), "photo"))!
     await assert.rejects(media.addProof(vendorUser, "gift", order._id.toString(), photo), /accepted/)
     await orders.updateGiftOrder(vendorUser, order._id.toString(), "accepted")
     const saved = await media.addProof(vendorUser, "gift", order._id.toString(), photo)

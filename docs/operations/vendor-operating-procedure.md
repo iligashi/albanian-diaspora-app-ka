@@ -116,7 +116,7 @@ Photos are the proof that the family paid for. The customer sees them on the ord
 | Photos can be added once the order is *accepted*, including during an exception and after delivery. They can't be deleted or replaced by the shop. | Enforced (append-only `proofPhotos`) |
 | **Photograph the gift at the door or in the recipient's hands.** The address or house should be recognisable to the family. | Policy |
 | **Only include the recipient's face if they agree.** Never photograph ID documents, other people's children, or the inside of the home beyond the doorway. | Policy |
-| **Turn off location tagging on the phone camera.** Photos aren't yet stripped of GPS data. | Policy. **Gap:** EXIF/GPS stripping and private object storage (roadmap §10, task 26) |
+| **Turn off location tagging on the phone camera.** The app removes GPS data from every photo on upload (task 26), but the phone keeps it in its own gallery. | Enforced on upload (task 26). **Gap:** private object storage (roadmap §10) |
 | Photos are private: only the customer, the shop and support can open them. | Enforced (`openMedia` → `assertOrderAccess`) |
 
 ---

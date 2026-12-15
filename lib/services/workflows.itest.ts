@@ -4,6 +4,7 @@
  */
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { testPhoto } from "./test-photos"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 
@@ -197,7 +198,7 @@ describe("gift orders", () => {
     await orders.updateGiftOrder(vendor, order._id.toString(), "dispatched")
     // No photo yet: the shop can't claim delivery.
     await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "delivered"), /delivery photo/)
-    const photo = (await media.readUpload(new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0])], "door.jpg"), "photo"))!
+    const photo = (await media.readUpload(await testPhoto(301), "photo"))!
     await media.addProof(vendor, "gift", order._id.toString(), photo)
     const done = await orders.updateGiftOrder(vendor, order._id.toString(), "delivered")
     assert.equal(done.fulfilmentStatus, "delivered")

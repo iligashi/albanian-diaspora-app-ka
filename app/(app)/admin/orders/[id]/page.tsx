@@ -5,6 +5,7 @@ import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/c
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
 import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
+import { PHOTO_CONCERN_LABELS } from "@/lib/domain/photo-checks"
 import { availableActions, giftFulfilmentMachine, MAX_REFUND_TRIES, refundMachine, type RefundStatus } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { giftOrderDetail } from "@/lib/services/admin-orders"
@@ -19,7 +20,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
   const { id } = await params
   const detail = await giftOrderDetail(id)
   if (!detail) notFound()
-  const { order, customer, vendor, transactions, attention, events } = detail
+  const { order, customer, vendor, transactions, flaggedPhotos, attention, events } = detail
   const actions = order.fulfilmentStatus ? availableActions(giftFulfilmentMachine, order.fulfilmentStatus, "admin") : []
   const refundActions = order.refundStatus ? availableActions(refundMachine, order.refundStatus, "admin") : []
   const deadline = currentDeadline(order)
@@ -133,6 +134,24 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
           </Section>
           <Section title="Delivery proof">
             <ProofGallery photos={order.proofPhotos ?? []} emptyText="The shop hasn't added a photo yet." />
+            {flaggedPhotos.length > 0 && (
+              <ul className="space-y-2 border-t px-5 py-4 text-sm">
+                {flaggedPhotos.map((photo) => (
+                  <li key={photo._id.toString()} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+                    <a href={`/media/${photo._id}`} target="_blank" rel="noreferrer" className="font-medium underline">
+                      Photo to check
+                    </a>
+                    : {photo.concerns.map((c) => PHOTO_CONCERN_LABELS[c]).join(". ")}.
+                    {photo.takenAt && <span className="block text-xs">Camera date: {formatDateTime(photo.takenAt)}</span>}
+                    {photo.similarTo?.subjectKind === "gift" && (
+                      <a href={`/admin/orders/${photo.similarTo.subjectId}`} className="block text-xs underline">
+                        See the other order
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </Section>
           {order.voiceNote && (
             <Section title="Voice message">
