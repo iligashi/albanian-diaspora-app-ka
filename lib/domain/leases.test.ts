@@ -30,7 +30,9 @@ describe("holding a lease", () => {
 
   it("carries on when a renewal fails, and stops renewing when the work fails", async (t) => {
     t.mock.timers.enable({ apis: ["setInterval"] })
+    // Only this helper's own lines: other code may log meanwhile.
     const logged = t.mock.method(console, "error", () => {})
+    const renewalErrors = () => logged.mock.calls.filter((call) => String(call.arguments[0]).startsWith("[leases] couldn't renew the lease on a test item")).length
     let renewals = 0
     let fail!: (error: Error) => void
     const held = holdLease(
@@ -44,12 +46,14 @@ describe("holding a lease", () => {
       },
       () => new Promise<never>((_, reject) => (fail = reject)),
     )
-    t.mock.timers.tick(100)
+    t.mock.timers.tick(250)
     await new Promise(setImmediate)
-    assert.equal(logged.mock.callCount(), 1)
+    assert.ok(renewals >= 2, "renews again after a renewal failed")
+    assert.equal(renewalErrors(), renewals, "each failed renewal is logged")
     fail(new Error("consumer failed"))
     await assert.rejects(held, /consumer failed/)
+    const before = renewals
     t.mock.timers.tick(10_000)
-    assert.equal(renewals, 1)
+    assert.equal(renewals, before, "none after the work failed")
   })
 })
