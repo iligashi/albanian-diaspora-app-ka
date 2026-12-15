@@ -10,25 +10,41 @@ const TOUCH_EVERY_MS = 5 * 60 * 1000
 
 const isId = (value: string) => Types.ObjectId.isValid(value) && String(new Types.ObjectId(value)) === value
 
-export async function startSession(userId: string, userAgent: string | null, now = new Date()) {
+/** Records a sign-in. `mfa`: a two-step code was entered for it. */
+export async function startSession(userId: string, userAgent: string | null, now = new Date(), { mfa = false } = {}) {
   const session = await Session.create({
     user: userId,
     expiresAt: new Date(now.getTime() + SESSION_TTL_MS),
     lastSeenAt: now,
     userAgent: userAgent?.slice(0, 200) || undefined,
+    ...(mfa ? { mfaVerifiedAt: now, stepUpAt: now } : {}),
   })
   return session._id.toString()
 }
 
-/** Whether `sessionId` is an open session of `userId`. Refreshes its lastSeenAt now and then. */
-export async function isSessionOpen(sessionId: string, userId: string, now = new Date()) {
-  if (!isId(sessionId)) return false
-  const session = await Session.findOne({ _id: sessionId, user: userId, revokedAt: null, expiresAt: { $gt: now } }).select("lastSeenAt").lean()
-  if (!session) return false
+export type OpenSession = { mfaVerifiedAt: Date | null; stepUpAt: Date | null }
+
+/** `sessionId` if it is an open session of `userId`, else null. Refreshes its lastSeenAt now and then. */
+export async function getOpenSession(sessionId: string, userId: string, now = new Date()): Promise<OpenSession | null> {
+  if (!isId(sessionId)) return null
+  const session = await Session.findOne({ _id: sessionId, user: userId, revokedAt: null, expiresAt: { $gt: now } })
+    .select("lastSeenAt mfaVerifiedAt stepUpAt")
+    .lean()
+  if (!session) return null
   if (now.getTime() - session.lastSeenAt.getTime() > TOUCH_EVERY_MS) {
     await Session.updateOne({ _id: sessionId, revokedAt: null }, { $set: { lastSeenAt: now } })
   }
-  return true
+  return { mfaVerifiedAt: session.mfaVerifiedAt ?? null, stepUpAt: session.stepUpAt ?? null }
+}
+
+export async function isSessionOpen(sessionId: string, userId: string, now = new Date()) {
+  return (await getOpenSession(sessionId, userId, now)) !== null
+}
+
+/** A two-step code was just entered in this session: to confirm a sensitive action, or on turning it on. */
+export async function recordCodeEntered(sessionId: string, now = new Date(), { mfa = false } = {}) {
+  if (!isId(sessionId)) return
+  await Session.updateOne({ _id: sessionId, revokedAt: null }, { $set: { stepUpAt: now, ...(mfa ? { mfaVerifiedAt: now } : {}) } })
 }
 
 /** Ends one session. Ending one that already ended changes nothing. */

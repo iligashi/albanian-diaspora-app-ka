@@ -124,6 +124,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `PAYMENT_PROVIDER` | no | `test` is the only provider today: approves instantly, moves no money |
 | `APP_ENV` | no | Where the app runs: `development`, `staging`, `demo` or `production`. Unset, a production build is `production`: card payments need a provider that moves real money there, and no setting allows the test provider. `staging` and `demo` take test payments, say so on every page and ask search engines not to list them. |
 | `TEST_WEBHOOK_SECRET` | no | At least 32 characters; accepts signed test-provider webhooks at `/api/webhooks/test`. Ignored wherever test payments are refused |
+| `MFA_KEY` | recommended | At least 32 characters; encrypts two-step sign-in secrets. Unset, a key derived from `SESSION_SECRET` is used, so rotating that would turn two-step sign-in off for everyone. Never change it once set |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
 | `CRON_INTERVAL_MINUTES` | no | How often the scheduler calls the job (default `60`). `/api/health/jobs` reports it late after two intervals plus 15 minutes without a run |
 | `FEATURES` | no | Capabilities beyond gift delivery: comma-separated `bills`, `bookings`, `plans`, `wallets`, `voice_notes`, or `all`. Empty (the default) is the gift-only launch pilot; see [launch scope](docs/product/launch-scope.md). Unknown names stop the app. |
@@ -286,7 +287,7 @@ The built-in rate limiter is in memory, which is fine for one instance. Move it 
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
 
-Known gaps (no admin MFA, dependency advisories) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
+Admins must use two-step sign-in (authenticator app) outside local development, and refunds, cancellations and account changes ask for a fresh code. Known gaps (dependency advisories, no audit log yet) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
 
 Found a vulnerability? Please email the maintainer rather than opening a public issue.
 

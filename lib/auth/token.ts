@@ -43,6 +43,32 @@ export async function verifySession(token: string | undefined): Promise<SessionP
   }
 }
 
+/** Holds a sign-in that passed the password and waits for a two-step code (/login/verify). */
+export const MFA_CHALLENGE_COOKIE = "dc_mfa"
+export const MFA_CHALLENGE_SECONDS = 5 * 60
+const MFA_AUDIENCE = "mfa-challenge"
+
+export async function signMfaChallenge(userId: string) {
+  return new SignJWT({})
+    .setProtectedHeader({ alg: "HS256" })
+    .setSubject(userId)
+    .setAudience(MFA_AUDIENCE)
+    .setIssuedAt()
+    .setExpirationTime(`${MFA_CHALLENGE_SECONDS}s`)
+    .sign(secretKey())
+}
+
+/** The user a challenge is for. It has no `sid`, so it never passes as a session. */
+export async function verifyMfaChallenge(token: string | undefined): Promise<string | null> {
+  if (!token) return null
+  try {
+    const { payload } = await jwtVerify(token, secretKey(), { algorithms: ["HS256"], audience: MFA_AUDIENCE })
+    return payload.sub ?? null
+  } catch {
+    return null
+  }
+}
+
 export function homeFor(role: Role) {
   if (role === "admin") return "/admin"
   if (role === "vendor") return "/vendor"

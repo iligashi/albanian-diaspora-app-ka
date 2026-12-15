@@ -15,6 +15,7 @@ import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 import type { Feature } from "./domain/features"
+import { base32Decode, hotp, totpStep } from "./auth/totp"
 import type { Role } from "./models"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
@@ -22,7 +23,23 @@ process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 // ------------------------------------------------------------------ request stand-ins
 
 let sessionToken: string | undefined
-const cookieJar = { get: (name: string) => (sessionToken ? { name, value: sessionToken } : undefined), set() {}, delete() {} }
+/** Other cookies the actions set, e.g. the two-step sign-in challenge. */
+const otherCookies = new Map<string, string>()
+const cookieName = (c: string | { name: string }) => (typeof c === "string" ? c : c.name)
+const cookieJar = {
+  get: (name: string) => {
+    const value = name === "dc_session" ? sessionToken : otherCookies.get(name)
+    return value ? { name, value } : undefined
+  },
+  set: (name: string, value: string) => {
+    if (name === "dc_session") sessionToken = value
+    else otherCookies.set(name, value)
+  },
+  delete: (c: string | { name: string }) => {
+    if (cookieName(c) === "dc_session") sessionToken = undefined
+    else otherCookies.delete(cookieName(c))
+  },
+}
 mock.module("next/headers", { namedExports: { cookies: async () => cookieJar, headers: async () => new Headers({ "x-forwarded-for": "203.0.113.7" }) } })
 
 /** Next signals redirects and 404s by throwing an error with a digest; so do these. */
@@ -149,6 +166,7 @@ async function loadActions(): Promise<Entry[]> {
     { name: "setVendorStatusAction", gate: { roles: A }, call: () => adminActions.setVendorStatusAction(FAKE_ID, "suspended", "Policy test") },
     { name: "setUserStatusAction", gate: { roles: A }, call: () => adminActions.setUserStatusAction(FAKE_ID, "disabled") },
     { name: "signOutEverywhereAction", gate: { roles: A }, call: () => adminActions.signOutEverywhereAction(FAKE_ID) },
+    { name: "resetMfaAction", gate: { roles: A }, call: () => adminActions.resetMfaAction(FAKE_ID) },
     { name: "adminGiftAction", gate: { roles: A }, call: () => adminActions.adminGiftAction(FAKE_ID, "cancelled", "Policy test") },
     // Not behind the bookings switch on purpose: support must always be able to refund existing bookings.
     { name: "adminBookingAction", gate: { roles: A }, call: () => adminActions.adminBookingAction(FAKE_ID, "cancelled", "Policy test") },
@@ -163,6 +181,11 @@ async function loadActions(): Promise<Entry[]> {
     { name: "markAllNotificationsReadAction", gate: { roles: "any" }, call: () => account.markAllNotificationsReadAction() },
     { name: "endSessionAction", gate: { roles: "any" }, call: () => account.endSessionAction(FAKE_ID) },
     { name: "endOtherSessionsAction", gate: { roles: "any" }, call: () => account.endOtherSessionsAction() },
+    { name: "beginMfaSetupAction", gate: { roles: "any" }, call: () => account.beginMfaSetupAction() },
+    { name: "confirmMfaSetupAction", gate: { roles: "any" }, call: () => account.confirmMfaSetupAction({}, empty()) },
+    { name: "regenerateRecoveryCodesAction", gate: { roles: "any" }, call: () => account.regenerateRecoveryCodesAction({}, empty()) },
+    { name: "disableMfaAction", gate: { roles: "any" }, call: () => account.disableMfaAction({}, empty()) },
+    { name: "confirmIdentityAction", gate: { roles: "any" }, call: () => account.confirmIdentityAction({}, empty()) },
   ]
 }
 
@@ -362,5 +385,160 @@ describe("an ended session gets nothing", () => {
     const customersSession = await sessions.startSession(userIds.customer, null)
     sessionToken = await token.signSession({ sub: userIds.admin, sid: customersSession, role: "admin", name: "Policy Test" })
     assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "redirect:/signout")
+  })
+})
+
+// ------------------------------------------------------------------ two-step sign-in (DC-013)
+
+describe("two-step sign-in", () => {
+  let mfa: typeof import("./services/mfa")
+  const appCode = (secret: string, offset = 0) => hotp(base32Decode(secret), totpStep(new Date()) + offset)
+  /** Where a call redirected to, or "none". */
+  const redirectOf = async (call: () => Promise<unknown>) => {
+    try {
+      await call()
+      return "none"
+    } catch (error) {
+      if (error instanceof NavigationSignal && error.digest.startsWith("NEXT_REDIRECT;")) return error.digest.slice("NEXT_REDIRECT;".length)
+      throw error
+    }
+  }
+  const inStaging = async (work: () => Promise<void>) => {
+    process.env.APP_ENV = "staging"
+    resetEnvForTests()
+    try {
+      await work()
+    } finally {
+      delete process.env.APP_ENV
+      resetEnvForTests()
+    }
+  }
+  /** A new admin with two-step sign-in on, signed in with a code; returns its secret and recovery codes. */
+  async function mfaAdmin(email: string) {
+    const u = await M.User.create({ firstName: "Mfa", lastName: "Admin", email, passwordHash: "x".repeat(60), role: "admin" })
+    const id = u._id.toString()
+    const sid = await sessions.startSession(id, null)
+    const { secret } = await mfa.beginMfaSetup(id)
+    const codes = await mfa.confirmMfaSetup(id, sid, appCode(secret), new Date())
+    sessionToken = await token.signSession({ sub: id, sid, role: "admin", name: "Mfa Admin" })
+    return { id, sid, secret, codes }
+  }
+
+  before(async () => {
+    setFeatures("")
+    mfa = await import("./services/mfa")
+  })
+
+  it("admins without it are sent to set it up, where it's required", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    await inStaging(async () => {
+      await signInAs("admin")
+      assert.equal(await redirectOf(() => adminActions.runPlansAction()), "/settings?mfa=required#security")
+    })
+    await signInAs("admin")
+    assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "reached", "not on a developer's machine")
+  })
+
+  it("an admin session signed in without a code is sent to set up too", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const { id } = await mfaAdmin("mfa-admin-unverified@demo.test")
+    const sid = await sessions.startSession(id, null)
+    sessionToken = await token.signSession({ sub: id, sid, role: "admin", name: "Mfa Admin" })
+    await inStaging(async () => {
+      assert.equal(await redirectOf(() => adminActions.runPlansAction()), "/settings?mfa=required#security")
+    })
+  })
+
+  it("sensitive admin actions need a code entered in the last 15 minutes", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const account = await import("../app/(app)/account-actions")
+    const { sid, codes } = await mfaAdmin("mfa-admin-stepup@demo.test")
+    const target = await M.User.create({ firstName: "Step", lastName: "Target", email: "step-target@demo.test", passwordHash: "x".repeat(60), role: "customer" })
+    await inStaging(async () => {
+      // Just set up: the code counts.
+      assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "disabled")).ok, true)
+      await M.Session.updateOne({ _id: sid }, { $set: { stepUpAt: new Date(Date.now() - 16 * 60_000) } })
+      const refused = await adminActions.setUserStatusAction(target._id.toString(), "active")
+      assert.equal(refused.stepUp, true)
+      assert.equal((await M.User.findById(target._id).lean())!.status, "disabled", "nothing changed")
+      assert.equal(await outcomeOf(() => adminActions.runPlansAction()), "reached", "everyday actions don't ask")
+
+      const form = new FormData()
+      form.set("code", codes[0])
+      form.set("next", "/admin/users")
+      assert.equal(await redirectOf(() => account.confirmIdentityAction({}, form)), "/admin/users")
+      assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "active")).ok, true)
+    })
+  })
+
+  it("every sensitive admin action asks", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const { sid } = await mfaAdmin("mfa-admin-all@demo.test")
+    await M.Session.updateOne({ _id: sid }, { $set: { stepUpAt: null } })
+    await inStaging(async () => {
+      setFeatures("all")
+      process.env.APP_ENV = "staging"
+      resetEnvForTests()
+      const calls: Array<[string, () => Promise<{ stepUp?: boolean }>]> = [
+        ["settleBillAction", () => adminActions.settleBillAction({}, new FormData())],
+        ["refundBillAction", () => adminActions.refundBillAction(FAKE_ID, "refunded", "Policy test")],
+        ["setVendorStatusAction", () => adminActions.setVendorStatusAction(FAKE_ID, "suspended", "Policy test")],
+        ["adminGiftAction", () => adminActions.adminGiftAction(FAKE_ID, "cancelled", "Policy test")],
+        ["adminBookingAction", () => adminActions.adminBookingAction(FAKE_ID, "cancelled", "Policy test")],
+        ["retryRefundAction", () => adminActions.retryRefundAction("gift", FAKE_ID, "refund_pending", "Policy test")],
+        ["setUserStatusAction", () => adminActions.setUserStatusAction(FAKE_ID, "disabled")],
+        ["signOutEverywhereAction", () => adminActions.signOutEverywhereAction(FAKE_ID)],
+        ["resetMfaAction", () => adminActions.resetMfaAction(FAKE_ID)],
+      ]
+      for (const [name, call] of calls) assert.equal((await call()).stepUp, true, name)
+      setFeatures("")
+    })
+  })
+
+  it("signing in asks for a code after the password, and only a right code starts a session", async () => {
+    const auth = await import("../app/(auth)/actions")
+    const { hashPassword } = await import("./auth/password")
+    const u = await M.User.create({ firstName: "Two", lastName: "Step", email: "two-step@demo.test", passwordHash: await hashPassword("right-password-1"), role: "customer" })
+    const id = u._id.toString()
+    const setupSid = await sessions.startSession(id, null)
+    const { secret } = await mfa.beginMfaSetup(id)
+    await mfa.confirmMfaSetup(id, setupSid, appCode(secret), new Date())
+    sessionToken = undefined
+    otherCookies.clear()
+
+    const login = new FormData()
+    login.set("email", "two-step@demo.test")
+    login.set("password", "right-password-1")
+    login.set("next", "/activity")
+    assert.equal(await redirectOf(() => auth.login({}, login)), "/login/verify?next=%2Factivity")
+    assert.equal(sessionToken, undefined, "no session yet")
+    assert.ok(otherCookies.get("dc_mfa"), "a challenge waits for the code")
+
+    const wrong = new FormData()
+    wrong.set("code", "000000")
+    assert.match((await auth.verifyLoginCode({}, wrong)).error ?? "", /didn't work/)
+    assert.equal(sessionToken, undefined)
+
+    const right = new FormData()
+    right.set("code", appCode(secret, 1))
+    right.set("next", "/activity")
+    assert.equal(await redirectOf(() => auth.verifyLoginCode({}, right)), "/activity")
+    const session = await token.verifySession(sessionToken)
+    assert.equal(session?.sub, id)
+    assert.ok((await sessions.getOpenSession(session!.sid, id))?.mfaVerifiedAt, "the session is marked verified")
+    assert.equal(otherCookies.get("dc_mfa"), undefined, "the challenge is used up")
+  })
+
+  it("the code step needs the challenge from the password step", async () => {
+    const auth = await import("../app/(auth)/actions")
+    sessionToken = undefined
+    otherCookies.clear()
+    const form = new FormData()
+    form.set("code", "123456")
+    assert.match((await auth.verifyLoginCode({}, form)).error ?? "", /timed out/)
+    // A session cookie is not a challenge.
+    await signInAs("customer")
+    otherCookies.set("dc_mfa", sessionToken!)
+    assert.match((await auth.verifyLoginCode({}, form)).error ?? "", /timed out/)
   })
 })

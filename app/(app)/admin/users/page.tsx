@@ -4,7 +4,7 @@ import { PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { User } from "@/lib/models"
 import { formatDate, humanize, singleParam } from "@/lib/utils"
-import { SignOutEverywhereButton, UserStatusButton } from "./user-status-button"
+import { ResetMfaButton, SignOutEverywhereButton, UserStatusButton } from "./user-status-button"
 
 export const metadata: Metadata = { title: "Users" }
 
@@ -70,6 +70,7 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
                   </span>
                 </td>
                 <td className="px-5 py-3 text-right">
+                  {u.mfa?.enabledAt && u._id.toString() !== admin.id && <ResetMfaButton userId={u._id.toString()} />}
                   {u.status === "active" && <SignOutEverywhereButton userId={u._id.toString()} />}
                   {u._id.toString() !== admin.id && <UserStatusButton userId={u._id.toString()} status={u.status} />}
                 </td>

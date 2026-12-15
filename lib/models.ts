@@ -71,6 +71,23 @@ const userSchema = new Schema(
      * this was tracked have none, and are left as they are.
      */
     referralRewardStatus: { type: String, enum: ["owed", "paid"] },
+    /**
+     * Two-step sign-in with an authenticator app (DC-013, lib/services/mfa.ts). Secrets are
+     * encrypted and recovery codes keyed hashes (lib/auth/mfa-crypto.ts); none are ever selected
+     * unless asked for.
+     */
+    mfa: {
+      /** Set once a code from the app confirmed the secret: from then on sign-in asks for a code. */
+      enabledAt: Date,
+      secret: { type: String, select: false },
+      /** The last time step a code was accepted for; codes for it or earlier are refused (no replays). */
+      lastStep: { type: Number, select: false },
+      /** Keyed hashes of the unused recovery codes. Each works once. */
+      recoveryCodes: { type: [String], select: false, default: undefined },
+      /** A secret being set up, until a code from the app confirms it. */
+      pendingSecret: { type: String, select: false },
+      pendingAt: Date,
+    },
   },
   { timestamps: true },
 )
@@ -80,7 +97,7 @@ export const User = model("User", userSchema)
 // ---------------------------------------------------------------- sessions
 
 /** Why a session ended before it expired. */
-export const SESSION_END_REASONS = ["signed_out", "signed_out_elsewhere", "password_changed", "account_disabled", "signed_out_by_admin"] as const
+export const SESSION_END_REASONS = ["signed_out", "signed_out_elsewhere", "password_changed", "account_disabled", "signed_out_by_admin", "mfa_changed"] as const
 export type SessionEndReason = (typeof SESSION_END_REASONS)[number]
 
 /**
@@ -96,6 +113,10 @@ const sessionSchema = new Schema(
     lastSeenAt: { type: Date, required: true },
     /** The browser's own description, shortened; to tell sessions apart. No IP address is kept. */
     userAgent: { type: String, maxlength: 200 },
+    /** When a two-step code was entered for this session (at sign-in, or on turning two-step sign-in on). */
+    mfaVerifiedAt: Date,
+    /** When a code was last entered, at sign-in or to confirm a sensitive action (step-up). */
+    stepUpAt: Date,
     revokedAt: Date,
     revokedReason: { type: String, enum: SESSION_END_REASONS },
   },

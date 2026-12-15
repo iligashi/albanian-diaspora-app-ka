@@ -178,6 +178,15 @@ export const changePasswordSchema = z
   })
   .refine((v) => v.newPassword === v.confirmPassword, { message: "Passwords don't match", path: ["confirmPassword"] })
 
+/** A code from an authenticator app (6 digits) or a recovery code (XXXXX-XXXXX); spaces allowed. */
+export const mfaCodeSchema = z.object({
+  code: z
+    .string()
+    .trim()
+    .min(6, "Enter the 6-digit code from your app, or a recovery code")
+    .max(20, "Enter the 6-digit code from your app, or a recovery code"),
+})
+
 export const settleBillSchema = z.object({
   billId: objectId,
   settlementReference: required("Provider receipt number", 80),

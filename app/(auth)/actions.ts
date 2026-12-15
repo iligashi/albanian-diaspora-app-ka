@@ -1,17 +1,19 @@
 "use server"
 
-import { headers } from "next/headers"
+import { cookies, headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { hashPassword, verifyAgainstDummy, verifyPassword } from "@/lib/auth/password"
 import { safeRedirectPath } from "@/lib/auth/redirect"
 import { createSession, destroySession } from "@/lib/auth/session"
-import { homeFor } from "@/lib/auth/token"
+import { homeFor, MFA_CHALLENGE_COOKIE, MFA_CHALLENGE_SECONDS, signMfaChallenge, verifyMfaChallenge } from "@/lib/auth/token"
+import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { rateLimit } from "@/lib/rate-limit"
 import { AppError } from "@/lib/services/core"
-import { loginSchema, registerSchema } from "@/lib/validation"
+import { spendMfaCode } from "@/lib/services/mfa"
+import { loginSchema, mfaCodeSchema, registerSchema } from "@/lib/validation"
 
 async function clientIp() {
   const h = await headers()
@@ -31,13 +33,48 @@ export async function login(_: ActionState, formData: FormData): Promise<ActionS
     if (!user || !valid) throw new AppError("That email and password don't match.")
     if (user.status !== "active") throw new AppError("This account has been disabled. Contact support.")
 
+    const next = safeRedirectPath(formData.get("next"))
+    if (user.mfa?.enabledAt) {
+      // Password right; the session starts once a code from their app checks out too.
+      const jar = await cookies()
+      jar.set(MFA_CHALLENGE_COOKIE, await signMfaChallenge(user._id.toString()), {
+        httpOnly: true,
+        secure: env().NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/login",
+        maxAge: MFA_CHALLENGE_SECONDS,
+      })
+      destination = next ? `/login/verify?next=${encodeURIComponent(next)}` : "/login/verify"
+      return
+    }
     user.lastLoginAt = new Date()
     await user.save()
     await createSession(user)
-    destination = safeRedirectPath(formData.get("next")) ?? homeFor(user.role)
+    destination = next ?? homeFor(user.role)
   })
   if (result.ok) redirect(destination)
   return { ...result, values: { email: String(formData.get("email") ?? "") } }
+}
+
+/** The second step of signing in with two-step sign-in on: a code from the app, or a recovery code. */
+export async function verifyLoginCode(_: ActionState, formData: FormData): Promise<ActionState> {
+  let destination = "/"
+  const result = await runAction(async () => {
+    const jar = await cookies()
+    const userId = await verifyMfaChallenge(jar.get(MFA_CHALLENGE_COOKIE)?.value)
+    if (!userId) throw new AppError("This sign-in timed out. Sign in again.")
+    const { code } = parseForm(mfaCodeSchema, formData)
+    const user = await User.findById(userId)
+    if (!user || user.status !== "active") throw new AppError("This account has been disabled. Contact support.")
+    await spendMfaCode(userId, code)
+    user.lastLoginAt = new Date()
+    await user.save()
+    await createSession(user, { mfa: true })
+    jar.delete({ name: MFA_CHALLENGE_COOKIE, path: "/login" })
+    destination = safeRedirectPath(formData.get("next")) ?? homeFor(user.role)
+  })
+  if (result.ok) redirect(destination)
+  return result
 }
 
 export async function register(_: ActionState, formData: FormData): Promise<ActionState> {

@@ -19,6 +19,7 @@ const AREAS: Array<{ prefix: string; roles: string[] }> = [
   { prefix: "/plans", roles: ["customer"] },
   { prefix: "/notifications", roles: ["customer", "vendor", "admin"] },
   { prefix: "/settings", roles: ["customer", "vendor", "admin"] },
+  { prefix: "/confirm", roles: ["customer", "vendor", "admin"] },
 ]
 
 const AUTH_PAGES = ["/login", "/register"]

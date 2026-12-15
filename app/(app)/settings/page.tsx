@@ -5,10 +5,12 @@ import { describeUserAgent } from "@/lib/domain/user-agent"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
 import { formatMoney } from "@/lib/money"
+import { adminMfaRequired, mfaStatus } from "@/lib/services/mfa"
 import { openSessions } from "@/lib/services/sessions"
 import { ensureReferralCode, REFERRAL_BONUS } from "@/lib/services/wallet"
 import { formatDateTime } from "@/lib/utils"
 import { InviteLink } from "./invite-link"
+import { SecuritySection } from "./security-section"
 import { EndOtherSessionsButton, EndSessionButton } from "./session-buttons"
 import { PasswordForm, ProfileForm } from "./settings-forms"
 
@@ -16,7 +18,7 @@ export const metadata: Metadata = { title: "Settings" }
 
 export default async function SettingsPage() {
   const current = await requireUser()
-  const [user, sessions] = await Promise.all([User.findById(current.id).lean(), openSessions(current.id)])
+  const [user, sessions, mfa] = await Promise.all([User.findById(current.id).lean(), openSessions(current.id), mfaStatus(current.id)])
   if (!user) return null
   // Referral credit is paid into wallets, so the invite link only shows while wallets are on.
   const code = user.role === "customer" && isEnabled("wallets") ? await ensureReferralCode(current.id) : null
@@ -47,6 +49,14 @@ export default async function SettingsPage() {
         <Section title="Password">
           <PasswordForm />
         </Section>
+        <section id="security" className="scroll-mt-24 rounded-xl border bg-card">
+          <header className="border-b px-5 py-3.5">
+            <h2 className="text-sm font-semibold">Two-step sign-in</h2>
+          </header>
+          <SecuritySection
+            status={{ ...mfa, enabledAt: mfa.enabledAt?.toISOString() ?? null, required: current.role === "admin" && adminMfaRequired() }}
+          />
+        </section>
         <Section title="Where you're signed in" action={sessions.length > 1 ? <EndOtherSessionsButton /> : undefined}>
           <ul className="divide-y">
             {sessions.map((s) => (

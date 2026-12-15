@@ -20,6 +20,12 @@ const schema = z.object({
    * Only accepted where the app takes test payments, never in production.
    */
   TEST_WEBHOOK_SECRET: z.string().min(32, "TEST_WEBHOOK_SECRET must be at least 32 characters").optional(),
+  /**
+   * Encrypts two-step sign-in secrets and keys recovery-code hashes (lib/auth/mfa-crypto.ts).
+   * Unset, keys are derived from SESSION_SECRET; set it so rotating SESSION_SECRET doesn't
+   * lock out everyone with two-step sign-in. Secrets made before it was set keep working.
+   */
+  MFA_KEY: z.string().min(32, "MFA_KEY must be at least 32 characters").optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   /**
