@@ -125,6 +125,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `APP_ENV` | no | Where the app runs: `development`, `staging`, `demo` or `production`. Unset, a production build is `production`: card payments need a provider that moves real money there, and no setting allows the test provider. `staging` and `demo` take test payments, say so on every page and ask search engines not to list them. |
 | `TEST_WEBHOOK_SECRET` | no | At least 32 characters; accepts signed test-provider webhooks at `/api/webhooks/test`. Ignored wherever test payments are refused |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
+| `CRON_INTERVAL_MINUTES` | no | How often the scheduler calls the job (default `60`). `/api/health/jobs` reports it late after two intervals plus 15 minutes without a run |
 | `FEATURES` | no | Capabilities beyond gift delivery: comma-separated `bills`, `bookings`, `plans`, `wallets`, `voice_notes`, or `all`. Empty (the default) is the gift-only launch pilot; see [launch scope](docs/product/launch-scope.md). Unknown names stop the app. |
 | `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` | for `npm run seed` | First admin account |
 
@@ -140,10 +141,13 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `npm run test:integration` | Every workflow against a real in-memory MongoDB |
 | `npm run check` | Lint, typecheck, unit and integration tests in one go (what CI runs before the build) |
 | `npm run seed` | Admin account, plus demo data with `--demo` |
+| `npm run smoke -- <url>` | Post-deploy check of a deployment (`--commit <sha>` waits for that build to be live) |
+| `npm run db:backup` | Logical backup of the database in `MONGODB_URI` to `backups/` (personal data: keep it encrypted) |
+| `npm run db:restore -- <dir> --to <uri>` | Checks a backup; with `--apply`, restores it into an empty database |
 
 ## Architecture
 
-Detailed baseline: [current state](docs/architecture/current-state.md), [route map](docs/architecture/route-map.md) and [data ownership](docs/architecture/data-ownership.md). Shops and support work to the [vendor operating procedure](docs/operations/vendor-operating-procedure.md). Payment provider options are compared in [payment provider feasibility](docs/architecture/payment-provider-feasibility.md).
+Detailed baseline: [current state](docs/architecture/current-state.md), [route map](docs/architecture/route-map.md) and [data ownership](docs/architecture/data-ownership.md). Shops and support work to the [vendor operating procedure](docs/operations/vendor-operating-procedure.md). Outages, backups and restores follow the [incident response](docs/operations/incident-response.md) and [backups and recovery](docs/operations/backups-and-recovery.md) runbooks. Payment provider options are compared in [payment provider feasibility](docs/architecture/payment-provider-feasibility.md).
 
 ```mermaid
 flowchart LR
@@ -263,8 +267,9 @@ The app is a standard Next.js server and runs anywhere Node.js 20+ does (Vercel,
 1. Provision MongoDB (for example MongoDB Atlas) and set `MONGODB_URI`.
 2. Set `SESSION_SECRET`, `NEXT_PUBLIC_APP_URL` and `CRON_SECRET`.
 3. `npm ci && npm run build && npm start`, then run `npm run seed` once to create the first admin.
-4. Schedule a daily `GET /api/cron/daily` with the `Authorization: Bearer <CRON_SECRET>` header.
-5. Point your uptime monitor or load balancer at `GET /api/health`, which returns `200` when the database answers and `503` when it doesn't.
+4. Schedule an hourly `GET /api/cron/daily` with the `Authorization: Bearer <CRON_SECRET>` header. On GitHub, `.github/workflows/scheduled-jobs.yml` does it once the repository has the `PRODUCTION_URL` variable and the `CRON_SECRET` secret.
+5. Point your uptime monitor or load balancer at `GET /api/health`, which returns `200` when the database answers and `503` when it doesn't, and a second monitor at `GET /api/health/jobs`, which returns `503` when the scheduled job is late or failing.
+6. After each deploy, `npm run smoke -- <url>` (`.github/workflows/deploy-check.yml` runs it for every production deploy on Vercel).
 
 Give the app its own database user with `readWrite` on its database only. The seed does not promote an account that already exists, so create the admin with an email nobody has signed up with. The live pilot's setup and open items are in [production deployment](docs/operations/production-deployment.md).
 

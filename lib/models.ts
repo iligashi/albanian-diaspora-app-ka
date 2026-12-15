@@ -9,6 +9,7 @@ import {
   VENDOR_KINDS,
 } from "./domain/catalog"
 import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
+import { JOB_RUN_STATUSES, JOB_STEP_OUTCOMES } from "./domain/job-health"
 import { PHOTO_CONCERNS } from "./domain/photo-checks"
 import { PLAN_INTERVALS } from "./domain/plans"
 import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, REFUND_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
@@ -897,3 +898,36 @@ planRunSchema.index({ plan: 1, occurrence: 1 }, { name: ONE_RUN_PER_OCCURRENCE_I
 planRunSchema.index({ status: 1, leaseUntil: 1 })
 export type PlanRunDoc = InferSchemaType<typeof planRunSchema> & { _id: Types.ObjectId }
 export const PlanRun = model("PlanRun", planRunSchema)
+
+// ---------------------------------------------------------------- scheduled jobs
+
+/**
+ * One call of a scheduled job (app/api/cron/daily), step by step, so support can see when
+ * it last ran and what failed (/admin, /api/health/jobs). Kept for 90 days.
+ */
+const jobRunSchema = new Schema(
+  {
+    job: { type: String, required: true },
+    status: { type: String, enum: JOB_RUN_STATUSES, default: "running", required: true },
+    startedAt: { type: Date, required: true },
+    finishedAt: Date,
+    steps: [
+      new Schema(
+        {
+          name: { type: String, required: true },
+          outcome: { type: String, enum: JOB_STEP_OUTCOMES, required: true },
+          ms: Number,
+          /** What the step reported (counts), or why it failed or was skipped. */
+          result: Schema.Types.Mixed,
+          error: String,
+        },
+        { _id: false },
+      ),
+    ],
+  },
+  { timestamps: false },
+)
+jobRunSchema.index({ job: 1, startedAt: -1 })
+jobRunSchema.index({ startedAt: 1 }, { expireAfterSeconds: 90 * 24 * 60 * 60 })
+export type JobRunDoc = InferSchemaType<typeof jobRunSchema> & { _id: Types.ObjectId }
+export const JobRun = model("JobRun", jobRunSchema)

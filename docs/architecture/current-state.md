@@ -50,9 +50,10 @@ Its main gaps against the roadmap:
 | Auth | Custom: bcrypt (12 rounds) plus an HS256 JWT in the `dc_session` cookie (httpOnly, `SameSite=Lax`, secure in production, 7 days) |
 | Payments | `lib/payments.ts` interface with one implementation, `test`, which approves everything |
 | Files | MongoDB GridFS bucket `media` |
-| Jobs | `GET /api/cron/daily` (bearer `CRON_SECRET`) runs due plans and birthday reminders. An external scheduler must call it. |
+| Jobs | `GET /api/cron/daily` (bearer `CRON_SECRET`) runs plans, reminders, deadline alerts and payment/outbox recovery as separate steps (`lib/services/job-runs.ts`). Each run is recorded in `jobruns`; a failed step skips only the steps that depend on it, alerts admins once a day per step, and makes the route answer 500. `.github/workflows/scheduled-jobs.yml` calls it hourly. `/api/health/jobs` and the admin home page say whether it is keeping up. |
 | Rate limiting | In-memory fixed window, per process |
-| Observability | `console.*` only; `/api/health` pings the DB |
+| Observability | `console.*` only; `/api/health` pings the DB and reports the deployed commit; `/api/health/jobs` reports the scheduled job; `.github/workflows/deploy-check.yml` smoke-checks every production deploy (`lib/ops/smoke.ts`) |
+| Backups | `npm run db:backup` / `db:restore` (`lib/ops/backup.ts`): logical, checksummed, GridFS included. No managed backups on the free tier; see `docs/operations/backups-and-recovery.md` |
 | CI | GitHub Actions: lint, typecheck, unit tests, integration tests (memory DB), build |
 | Tests | 22 unit tests (`*.test.ts`) and 25 integration tests (`*.itest.ts`). There are no E2E tests. |
 
@@ -63,7 +64,8 @@ app/                    routes, layouts, pages, server actions (per area)
   (auth)/               login, register and their actions
   (app)/                signed-in area; customer, vendor, admin pages and actions
   api/cron/daily        scheduled job entry point
-  api/health            liveness / DB ping
+  api/health            liveness / DB ping, deployed commit
+  api/health/jobs       is the scheduled job keeping up
   media/[id]            authorised media streaming
   signout               clears a stale session cookie
 lib/

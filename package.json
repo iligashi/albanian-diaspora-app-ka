@@ -18,7 +18,10 @@
     "backfill:fulfilment": "tsx scripts/backfill-gift-fulfilment.ts",
     "backfill:refunds": "tsx scripts/backfill-refunds.ts",
     "db:booking-slots": "tsx scripts/booking-slot-index.ts",
-    "docs:state-machines": "tsx scripts/state-machines-doc.ts"
+    "docs:state-machines": "tsx scripts/state-machines-doc.ts",
+    "smoke": "tsx scripts/smoke.ts",
+    "db:backup": "tsx scripts/backup.ts",
+    "db:restore": "tsx scripts/restore.ts"
   },
   "engines": {
     "node": ">=20.19.0"

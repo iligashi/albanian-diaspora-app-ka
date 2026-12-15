@@ -2,6 +2,7 @@ import "server-only"
 import { z } from "zod"
 import { APP_ENVS, resolveAppEnv, type AppEnv } from "./domain/app-env"
 import { FeatureConfigError, parseFeatures } from "./domain/features"
+import { DEFAULT_JOB_INTERVAL_MINUTES } from "./domain/job-health"
 
 const schema = z.object({
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required (use \"memory\" for an in-memory dev database)"),
@@ -21,6 +22,11 @@ const schema = z.object({
   TEST_WEBHOOK_SECRET: z.string().min(32, "TEST_WEBHOOK_SECRET must be at least 32 characters").optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
+  /**
+   * How often the scheduler calls /api/cron/daily. The job counts as late (/api/health/jobs
+   * answers 503) once no run has started for two intervals plus 15 minutes.
+   */
+  CRON_INTERVAL_MINUTES: z.coerce.number().int().min(5).max(1440).default(DEFAULT_JOB_INTERVAL_MINUTES),
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   /** Capabilities beyond gift delivery, e.g. "bills,bookings" or "all". Empty means the gift-only pilot. */
   FEATURES: z
