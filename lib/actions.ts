@@ -22,12 +22,16 @@ export type ActionState = {
   ref?: string
 }
 
-export class ValidationFailed extends Error {
+/**
+ * A form to fix. An AppError, so anything that records failures (the audit log) names
+ * the fields instead of calling it an unexpected error.
+ */
+export class ValidationFailed extends AppError {
   constructor(
     public fieldErrors: Record<string, string>,
     public values: Record<string, string>,
   ) {
-    super("Validation failed")
+    super(`Some fields need fixing: ${Object.keys(fieldErrors).join(", ")}`)
   }
 }
 

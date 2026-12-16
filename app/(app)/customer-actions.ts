@@ -75,12 +75,12 @@ export async function payBillAction(_: ActionState, formData: FormData): Promise
       await maybeCreatePlan(user.id, input.repeat, {
         checkoutKey: input.idempotencyKey,
         kind: "bill",
-        title: `${getBillProvider(input.provider)!.name} for ${bill.recipient.fullName}`,
+        title: `${bill.providerName ?? getBillProvider(input.provider)!.name} for ${bill.recipient.fullName}`,
         recipientId: input.recipientId,
         interval: input.repeat,
         payWith: input.payWith,
         firstOccurrence: new Date(),
-        bill: { provider: input.provider, accountNumber: input.accountNumber, amountCents: input.amount },
+        bill: { provider: input.provider, providerName: bill.providerName ?? undefined, accountNumber: input.accountNumber, amountCents: input.amount },
       })
     }
   })

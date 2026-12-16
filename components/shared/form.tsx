@@ -95,6 +95,13 @@ export function FormError({ state }: { state: FormState }) {
   )
 }
 
+/**
+ * For a form's `onReset`. React clears a form after its action runs; on an edit form
+ * that loses what was just sent (dropdowns and ticked boxes came back empty), so these
+ * forms keep their values instead.
+ */
+export const keepValuesAfterSubmit = (event: React.FormEvent<HTMLFormElement>) => event.preventDefault()
+
 /** Shows a toast when an action succeeds and runs an optional callback (e.g. close a dialog). */
 export function useActionFeedback(state: FormState, onSuccess?: () => void) {
   const callback = useRef(onSuccess)

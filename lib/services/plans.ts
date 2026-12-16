@@ -32,7 +32,7 @@ type PlanInput = {
   checkoutKey?: string
   /** Date of the order the customer just placed; the plan starts from the next one. */
   firstOccurrence: Date
-  bill?: { provider: string; accountNumber: string; amountCents: number }
+  bill?: { provider: string; providerName?: string; accountNumber: string; amountCents: number }
   gift?: { productId: string; quantity: number; message?: string }
   booking?: { offeringId: string; timeSlot: string; notes?: string }
 }
@@ -122,6 +122,7 @@ async function execute(plan: PlanDoc, occurrence: Date, idempotencyKey: string) 
       return payBill(customerId, {
         recipientId,
         provider: plan.bill!.provider as never,
+        otherProvider: plan.bill!.providerName ?? undefined,
         accountNumber: plan.bill!.accountNumber!,
         amount: plan.bill!.amountCents!,
         period: formatDate(occurrence),
