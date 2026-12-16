@@ -11,6 +11,7 @@ Last reviewed: 2026-12-15 (DC-012).
 | Site or database down | Uptime monitor on `GET /api/health` (`503` = database not answering) |
 | Scheduled job late or failing | Uptime monitor on `GET /api/health/jobs` (`503`); the "Scheduled jobs" panel on the admin home page; an admin notice "Scheduled job step failed: …" (once a day per step); a red run of the **Scheduled jobs** workflow on GitHub (GitHub emails its owner) |
 | Bad deploy | A red run of the **Deploy check** workflow after a production deploy |
+| Business slipping | Admin → Metrics: a fall in payment conversion, delivery on time or a rise in payment failures against the period before; "Waiting on support" counts what needs clearing now |
 | Payments, refunds, outbox | Admin notices for dead-lettered provider or outbox events, unknown payments, failed refunds |
 | Errors | Vercel → Project → Logs (runtime logs; the free plan keeps them only briefly, so copy what you need). Each line is JSON: filter by `"level":"error"` or a `scope` (`outbox`, `webhooks`, `jobs`…). |
 | Someone reports an error | They were shown a reference: search the logs for it. A 10-character one (from a form or button) is the `ref` on every line of that action; a numeric one (from an error page) is the `digest` of the `request` line. Each line also has Vercel's `vercelId`, which finds the request in Vercel's own request log |
