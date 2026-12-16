@@ -25,6 +25,10 @@ export default async function VendorOrdersPage({ searchParams }: { searchParams:
     .sort(view === "done" ? { updatedAt: -1 } : { deliveryDate: 1 })
     .limit(100)
     .lean()
+  // Counts on the tabs, so an empty "New" list doesn't hide orders waiting in "In progress".
+  const [waiting, active] = await Promise.all(
+    (["action", "active"] as const).map((v) => GiftOrder.countDocuments({ vendor: vendor._id, fulfilmentStatus: { $in: VENDOR_GIFT_QUEUE[v] } })),
+  )
 
   return (
     <>
@@ -32,8 +36,8 @@ export default async function VendorOrdersPage({ searchParams }: { searchParams:
       <SubNav
         current={`/vendor/orders?view=${view}`}
         items={[
-          { href: "/vendor/orders?view=action", label: "New" },
-          { href: "/vendor/orders?view=active", label: "In progress" },
+          { href: "/vendor/orders?view=action", label: `New (${waiting})` },
+          { href: "/vendor/orders?view=active", label: `In progress (${active})` },
           { href: "/vendor/orders?view=done", label: "Finished" },
         ]}
       />
@@ -65,7 +69,9 @@ export default async function VendorOrdersPage({ searchParams }: { searchParams:
                   <td className="px-5 py-3">
                     <StatusBadge status={o.fulfilmentStatus ?? o.paymentStatus} />
                   </td>
-                  <td className="tabular px-5 py-3 text-right font-medium">{formatMoney(o.subtotalCents)}</td>
+                  <td className="tabular px-5 py-3 text-right font-medium">
+                    {o.fulfilmentStatus === "rejected" || o.fulfilmentStatus === "cancelled" ? <span className="text-muted-foreground">None</span> : formatMoney(o.subtotalCents)}
+                  </td>
                 </tr>
               ))}
             </tbody>

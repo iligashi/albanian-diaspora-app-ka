@@ -105,7 +105,8 @@ export default async function VendorOrderPage({ params }: { params: Promise<{ id
               ))}
               <li className="flex justify-between px-5 py-3 text-sm font-semibold">
                 <span>Your payout</span>
-                <span className="tabular">{formatMoney(order.subtotalCents)}</span>
+                {/* A rejected or cancelled order was refunded: nothing is paid out for it. */}
+                <span className="tabular">{step === "rejected" || step === "cancelled" ? "None, the order was refunded" : formatMoney(order.subtotalCents)}</span>
               </li>
             </ul>
           </Section>

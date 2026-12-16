@@ -97,12 +97,17 @@ export default async function DashboardPage() {
                   {formatDate(o.date)}
                   {o.approximate ? " (approx.)" : ""}
                 </span>
-                <Link
-                  href={`/gifts?category=${o.suggest}${o.recipient ? `&for=${o.recipient.id}` : ""}`}
-                  className="mt-auto text-xs font-medium text-primary hover:underline"
-                >
-                  {o.recipient ? `Send ${o.recipient.fullName.split(" ")[0]} a gift →` : "Send something home →"}
-                </Link>
+                {/* Gifts need a day's notice, so today's occasion can't get one on time. */}
+                {o.inDays === 0 ? (
+                  <span className="mt-auto text-xs text-muted-foreground">Too late for a delivery today</span>
+                ) : (
+                  <Link
+                    href={`/gifts?category=${o.suggest}${o.recipient ? `&for=${o.recipient.id}` : ""}`}
+                    className="mt-auto text-xs font-medium text-primary hover:underline"
+                  >
+                    {o.recipient ? `Send ${o.recipient.fullName.split(" ")[0]} a gift →` : "Send something home →"}
+                  </Link>
+                )}
               </li>
             ))}
           </ul>

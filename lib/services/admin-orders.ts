@@ -96,7 +96,7 @@ export function lateCandidates(now: Date): { $or: Record<string, unknown>[] } {
 
 /**
  * Turns the support search box into a filter: an email finds that customer's orders,
- * anything else is a reference prefix (GF-…). Input is reduced to safe characters
+ * anything else is the start of a reference, with or without its GF- prefix. Input is reduced to safe characters
  * before it reaches a regex, so it can't inject operators or blow up the matcher.
  */
 async function searchFilter(q: string | undefined) {
@@ -108,7 +108,8 @@ async function searchFilter(q: string | undefined) {
   }
   const reference = term.toUpperCase().replace(/[^A-Z0-9-]/g, "")
   if (!reference) return { _id: null }
-  return { reference: { $regex: `^${reference}` } }
+  // "GF-WG2F" and just "WG2F" both find GF-WG2FAF: people often copy the code without its prefix.
+  return { reference: { $regex: reference.includes("-") ? `^${reference}` : `^GF-${reference}` } }
 }
 
 export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; now?: Date }) {

@@ -392,6 +392,9 @@ describe("vendor approval", () => {
     // Found by reference prefix (case-insensitive) and by the customer's email.
     const byRef = await adminOrders.findGiftOrders({ view: "all", q: ref.slice(0, 6).toLowerCase() })
     assert.ok(byRef.orders.some((o) => o.reference === ref))
+    // …and by the code alone, as people copy it without the "GF-".
+    const byCode = await adminOrders.findGiftOrders({ view: "all", q: ref.slice(3, 7) })
+    assert.ok(byCode.orders.some((o) => o.reference === ref))
     const customer = await User.findById(customerId).lean()
     const byEmail = await adminOrders.findGiftOrders({ view: "all", q: customer!.email.toUpperCase() })
     assert.ok(byEmail.orders.length > 0 && byEmail.orders.every((o) => o.customerName === `${customer!.firstName} ${customer!.lastName}`))

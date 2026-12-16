@@ -113,7 +113,7 @@ export default async function VendorHome() {
       >
         {queue.length === 0 ? (
           <div className="p-5">
-            <EmptyState icon={CheckCircle2} title="All caught up" description="New orders appear here the moment a customer pays." />
+            <EmptyState icon={CheckCircle2} title="All caught up" description={isGifts ? "New orders appear here the moment a customer pays." : "New booking requests appear here the moment a customer pays."} />
           </div>
         ) : (
           <ul className="divide-y">

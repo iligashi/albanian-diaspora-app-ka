@@ -25,6 +25,10 @@ export default async function VendorBookingsPage({ searchParams }: { searchParam
     .sort(view === "done" ? { updatedAt: -1 } : { date: 1 })
     .limit(100)
     .lean()
+  // Counts on the tabs, so an empty "Requests" list doesn't hide confirmed visits in "Upcoming".
+  const [waiting, upcoming] = await Promise.all(
+    (["action", "active"] as const).map((v) => Booking.countDocuments({ vendor: vendor._id, status: { $in: VENDOR_BOOKING_QUEUE[v] } })),
+  )
 
   return (
     <>
@@ -32,8 +36,8 @@ export default async function VendorBookingsPage({ searchParams }: { searchParam
       <SubNav
         current={`/vendor/bookings?view=${view}`}
         items={[
-          { href: "/vendor/bookings?view=action", label: "Requests" },
-          { href: "/vendor/bookings?view=active", label: "Upcoming" },
+          { href: "/vendor/bookings?view=action", label: `Requests (${waiting})` },
+          { href: "/vendor/bookings?view=active", label: `Upcoming (${upcoming})` },
           { href: "/vendor/bookings?view=done", label: "Finished" },
         ]}
       />
@@ -68,7 +72,7 @@ export default async function VendorBookingsPage({ searchParams }: { searchParam
                   <td className="px-5 py-3">
                     <StatusBadge status={b.status} />
                   </td>
-                  <td className="tabular px-5 py-3 text-right font-medium">{formatMoney(b.priceCents)}</td>
+                  <td className="tabular px-5 py-3 text-right font-medium">{["declined", "cancelled", "payment_failed"].includes(b.status) ? <span className="text-muted-foreground">None</span> : formatMoney(b.priceCents)}</td>
                 </tr>
               ))}
             </tbody>

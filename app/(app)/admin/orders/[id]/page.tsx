@@ -85,7 +85,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 ["Customer phone", customer?.phone || "Not given"],
                 ["Shop", shopLabel(order.vendorName, vendor)],
                 ["Shop phone", vendor?.phone ?? "Not given"],
-                ["Recipient", `${order.recipient.fullName} · ${order.recipient.phone}`],
+                ["Recipient", [order.recipient.fullName, order.recipient.phone].filter(Boolean).join(" · ")],
                 ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
                 ["Delivery notes", order.recipient.notes],
               ]}

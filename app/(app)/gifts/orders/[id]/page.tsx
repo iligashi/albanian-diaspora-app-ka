@@ -83,6 +83,8 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
                 ["Recipient", order.recipient.fullName],
                 ["Address", `${order.recipient.addressLine}, ${order.recipient.city}`],
                 ["Phone", order.recipient.phone],
+                // The shop sees these too, so the customer can check what the driver is told.
+                ["Delivery notes", order.recipient.notes],
                 ["Delivery date", formatDate(order.deliveryDate)],
                 ["Shop", vendor ? `${shopName} · ${vendor.phone}` : shopName],
                 ["Message", order.message ? <span className="whitespace-pre-line italic">“{order.message}”</span> : null],
