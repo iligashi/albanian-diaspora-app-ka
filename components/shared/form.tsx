@@ -63,10 +63,12 @@ export function CheckoutKeyInput() {
   return <input type="hidden" name="idempotencyKey" value={key} />
 }
 
-export function SubmitButton({ children, pendingText, ...props }: ButtonProps & { pendingText?: string }) {
+export function SubmitButton({ children, pendingText, disabled, ...props }: ButtonProps & { pendingText?: string }) {
   const { pending } = useFormStatus()
+  // `disabled` is taken out of the spread: a caller's `disabled={false}` must not switch
+  // off the lock that stops a second click from sending the form again.
   return (
-    <Button type="submit" disabled={pending || props.disabled} {...props}>
+    <Button type="submit" {...props} disabled={pending || disabled}>
       {pending && <Loader2 className="animate-spin" />}
       {pending ? (pendingText ?? children) : children}
     </Button>

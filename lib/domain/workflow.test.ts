@@ -32,6 +32,11 @@ describe("gift order workflow", () => {
     assert.throws(() => assertTransition(fulfil, "accepted", "cancelled", "customer"), TransitionError)
   })
 
+  it("explains a repeated move, like a second cancel click, in plain words", () => {
+    assert.throws(() => assertTransition(bookingMachine, "cancelled", "cancelled", "customer"), /^TransitionError: This booking is already cancelled\.$/)
+    assert.throws(() => assertTransition(fulfil, "ready", "ready", "vendor"), /already ready/)
+  })
+
   it("stops customers from marking their own order delivered", () => {
     assert.throws(() => assertTransition(fulfil, "dispatched", "delivered", "customer"), TransitionError)
   })
