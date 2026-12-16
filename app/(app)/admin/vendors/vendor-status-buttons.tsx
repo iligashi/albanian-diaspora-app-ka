@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react"
 import { Loader2 } from "lucide-react"
-import { toast } from "sonner"
+import { toastResult } from "@/components/shared/action-result"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Label } from "@/components/ui/label"
@@ -16,9 +16,7 @@ export function VendorStatusButtons({ vendorId, status }: { vendorId: string; st
 
   const run = (next: "approved" | "suspended", reason?: string) =>
     startTransition(async () => {
-      const res = await setVendorStatusAction(vendorId, next, reason)
-      if (res.error) toast.error(res.error)
-      else toast.success(res.message)
+      toastResult(await setVendorStatusAction(vendorId, next, reason))
       setSuspending(false)
     })
 

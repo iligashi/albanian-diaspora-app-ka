@@ -93,11 +93,11 @@ are enforced.
   - `getCurrentUser` re-reads the user from the DB on every request and checks the session is still open, so a disabled account or an ended session loses access at once.
   - Sessions end on sign-out, on "Sign out" or "Sign out everywhere else" in Settings, for every other browser when the password changes, for every browser when an admin disables the account or uses "Sign out everywhere" (admin → Users). Tokens without `sid` (issued before DC-013) sign nobody in.
   - `requireUser(...roles)` uses the role from the DB, not the role in the token.
+- **Two-step sign-in** (DC-013, `lib/services/mfa.ts`): authenticator-app codes (TOTP, `lib/auth/totp.ts`) plus 10 single-use recovery codes, set up in Settings. Secrets are AES-256-GCM encrypted and recovery codes HMAC-hashed with keys from `MFA_KEY` (or `SESSION_SECRET` until it's set). Codes can't be replayed (last accepted time step is stored), and 10 tries per 15 minutes per person. With it on, sign-in asks for a code after the password (`/login/verify`, via a 5-minute challenge cookie). Admins must have it, entered for the session, outside local development; sensitive admin actions need a code from the last 15 minutes (`requireStepUp`, `/confirm`). Another admin can reset it for a lost phone.
 - **Middleware** gates URL prefixes by the role in the token. This is only a first line of defence; every page and action calls `requireUser` again.
 - **Not present yet:**
   - email verification
   - password reset
-  - MFA, including for admins
   - suspicious-login monitoring
 - **CSRF:** Server Actions rely on Next's built-in Origin check. Cron uses a bearer secret with a constant-time compare.
 
@@ -118,7 +118,7 @@ Gaps:
 
 - There is no capability or policy layer. The rules are spread across pages and services, and there are no dedicated tests for cross-account access (horizontal escalation).
 - `assertOrderAccess` for vendors doesn't check `vendor.status`. **A suspended vendor can still accept, fulfil and add proof to their existing orders.** New writes to their catalogue are blocked.
-- Admin is a single all-powerful role. It has no MFA, no step-up for refunds, no reason codes beyond a free-text refund note, and no audit log of admin reads.
+- Admin is a single all-powerful role, behind two-step sign-in and step-up for sensitive actions (DC-013). It has no reason codes beyond a free-text refund note, and no audit log of admin reads.
 
 ## 6. Domain workflows
 
@@ -294,7 +294,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 | R7 | ~~**Plan runs are at-most-once.**~~ **Fixed (review finding DC-003).** The claim advanced the plan before the order was placed, so a crash in between silently skipped that occurrence. Each occurrence is now a `PlanRun` (unique per plan and occurrence), recorded before the plan moves on and carried out under a lease. A run that stops part way is finished by a later one, and its order carries the run's key, so it's never placed twice (6.4). | `runDuePlans` | Fixed | DC-003 |
 | R8 | **Suspended vendors keep access to their open orders.** | `assertOrderAccess` | Medium | 10, 11 |
 | R9 | **Side effects run inline.** Notifications and refunds run inside the request after the state change. A failure surfaces as an error to the user even though the state did change, and nothing retries it. | `notify()` call sites | Medium | 23, 24 |
-| R10 | **No admin MFA, step-up or audit trail** for refunds, settlements and vendor or user status changes. | `app/(app)/admin/actions.ts` | High (before launch) | 9, 10 |
+| R10 | **No audit trail** for refunds, settlements and vendor or user status changes. Admin MFA and step-up: done (DC-013). | `app/(app)/admin/actions.ts` | Medium (before launch) | DC-013 part 3 |
 | R11 | **Indexes are built by Mongoose `autoIndex` at startup.** There is no migration framework. | `lib/models.ts` | Medium | Phase 1 |
 | R12 | **Rate limiting is per process,** so it's ineffective with more than one instance. | `lib/rate-limit.ts` | Medium | Phase 4 |
 | R13 | **Vendor earnings are computed from mutable order totals,** filtered by `updatedAt`. There is no payable or settlement ledger. | `lib/vendor-queries.ts` | High (before payouts) | §5.6 |

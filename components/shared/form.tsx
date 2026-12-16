@@ -7,11 +7,14 @@ import { toast } from "sonner"
 import { Button, type ButtonProps } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { cn } from "@/lib/utils"
+import { confirmHref } from "./action-result"
 
 export type FormState = {
   ok?: boolean
   message?: string
   error?: string
+  /** The action needs a fresh two-step code (DC-013). */
+  stepUp?: boolean
   fieldErrors?: Record<string, string>
   values?: Record<string, string>
 }
@@ -75,7 +78,17 @@ export function FormError({ state }: { state: FormState }) {
   return (
     <div role="alert" className="flex items-start gap-2 rounded-lg bg-red-50 px-3 py-2.5 text-sm text-red-800 ring-1 ring-inset ring-red-200">
       <AlertCircle className="mt-0.5 size-4 shrink-0" />
-      <span>{state.error}</span>
+      <span>
+        {state.error}
+        {state.stepUp && (
+          <>
+            {" "}
+            <a href={confirmHref()} className="font-medium underline">
+              Enter a code
+            </a>
+          </>
+        )}
+      </span>
     </div>
   )
 }

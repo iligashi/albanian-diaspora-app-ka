@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react"
 import { Loader2 } from "lucide-react"
-import { toast } from "sonner"
+import { toastResult } from "./action-result"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -18,7 +18,7 @@ import { MIN_REASON_LENGTH } from "@/lib/domain/workflow"
 
 export type ActionButton = { to: string; label: string; refunds?: boolean; requiresReason?: boolean }
 
-type Result = { ok?: boolean; error?: string; message?: string }
+type Result = { ok?: boolean; error?: string; message?: string; stepUp?: boolean }
 
 /**
  * Renders the workflow actions the current user may take. Actions that refund or
@@ -43,8 +43,7 @@ export function TransitionButtons({
   function execute(action: ActionButton, noteValue?: string) {
     startTransition(async () => {
       const result = await run(action.to, noteValue || undefined)
-      if (result.error) toast.error(result.error)
-      else toast.success(result.message ?? "Updated")
+      toastResult(result)
       setConfirming(null)
       setNote("")
     })

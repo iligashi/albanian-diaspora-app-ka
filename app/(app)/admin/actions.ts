@@ -3,13 +3,14 @@
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
-import { requireUser } from "@/lib/auth/session"
+import { requireStepUp, requireUser } from "@/lib/auth/session"
 import { assertFeature, isEnabled } from "@/lib/features"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { refundBill, setUserStatus, setVendorStatus, settleBill, signOutEverywhere } from "@/lib/services/admin"
 import { BOOKING_STATUSES, FULFILMENT_STATUSES, type RefundStatus } from "@/lib/domain/workflow"
 import { SUBJECT_KINDS } from "@/lib/models"
+import { resetMfa } from "@/lib/services/mfa"
 import { retryRefund } from "@/lib/services/refunds"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
@@ -18,6 +19,7 @@ export async function settleBillAction(_: ActionState, formData: FormData): Prom
   return runAction(async () => {
     assertFeature("bills")
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const input = parseForm(settleBillSchema, formData)
     await settleBill(input.billId, input.settlementReference, admin.id)
     revalidatePath("/admin", "layout")
@@ -31,6 +33,7 @@ export async function refundBillAction(billId: string, _to: string, note?: strin
   return runAction(async () => {
     assertFeature("bills")
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const bill = await refundBill(idSchema.parse(billId), reason.parse(note ?? ""), admin.id)
     revalidatePath("/admin", "layout")
     return { ok: true, message: `Bill refunded.${refundOutcome(bill)}` }
@@ -40,6 +43,7 @@ export async function refundBillAction(billId: string, _to: string, note?: strin
 export async function setVendorStatusAction(vendorId: string, status: "approved" | "suspended", note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const open = await setVendorStatus(admin.id, idSchema.parse(vendorId), z.enum(["approved", "suspended"]).parse(status), z.string().max(300).optional().parse(note))
     revalidatePath("/admin/vendors")
     if (status === "approved") return { ok: true, message: "Vendor approved and notified." }
@@ -51,6 +55,7 @@ export async function setVendorStatusAction(vendorId: string, status: "approved"
 export async function adminGiftAction(orderId: string, to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const order = await updateGiftOrder({ id: admin.id, role: "admin" }, idSchema.parse(orderId), z.enum(FULFILMENT_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
     return { ok: true, message: `Order updated. The customer has been notified.${refundOutcome(order)}` }
@@ -64,6 +69,7 @@ export async function adminGiftAction(orderId: string, to: string, note?: string
 export async function adminBookingAction(bookingId: string, to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const booking = await updateBooking({ id: admin.id, role: "admin" }, idSchema.parse(bookingId), z.enum(BOOKING_STATUSES).parse(to), z.string().trim().max(300).optional().parse(note))
     revalidatePath("/admin", "layout")
     return { ok: true, message: `Booking updated. The customer has been notified.${refundOutcome(booking)}` }
@@ -74,6 +80,7 @@ export async function adminBookingAction(bookingId: string, to: string, note?: s
 export async function retryRefundAction(kind: string, orderId: string, _to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const tried = await retryRefund(admin.id, z.enum(SUBJECT_KINDS).parse(kind), idSchema.parse(orderId), reason.parse(note ?? ""))
     revalidatePath("/admin", "layout")
     return tried.status === "refund_completed"
@@ -92,6 +99,7 @@ function refundOutcome(order: { refundStatus?: RefundStatus | null; refundError?
 export async function setUserStatusAction(userId: string, status: "active" | "disabled"): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     await setUserStatus(admin.id, idSchema.parse(userId), z.enum(["active", "disabled"]).parse(status))
     revalidatePath("/admin/users")
     return { ok: true, message: status === "active" ? "Account re-enabled." : "Account disabled. They've been signed out." }
@@ -101,9 +109,20 @@ export async function setUserStatusAction(userId: string, status: "active" | "di
 export async function signOutEverywhereAction(userId: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    requireStepUp(admin)
     const ended = await signOutEverywhere(admin, idSchema.parse(userId))
     revalidatePath("/admin/users")
     return { ok: true, message: ended ? `Signed out of ${ended} ${ended === 1 ? "session" : "sessions"}.` : "They had no open sessions." }
+  })
+}
+
+export async function resetMfaAction(userId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    requireStepUp(admin)
+    await resetMfa(admin.id, idSchema.parse(userId))
+    revalidatePath("/admin/users")
+    return { ok: true, message: "Two-step sign-in reset. They've been signed out and will set it up again." }
   })
 }
 

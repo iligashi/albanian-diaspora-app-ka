@@ -36,13 +36,18 @@ Key:
 | `saveVendorProfileAction` | – | ✓ | – | |
 | `saveProductAction`, `vendorGiftAction`, `uploadProofAction` | – | ✓ (approved only) | – | |
 | `saveOfferingAction`, `vendorBookingAction` | – | ✓ (approved only) | – | bookings |
-| `setVendorStatusAction`, `setUserStatusAction`, `adminGiftAction`, `runPlansAction` | – | – | ✓ | |
-| `adminBookingAction` | – | – | ✓ | none: support can always refund existing bookings |
-| `retryRefundAction` | – | – | ✓ | none: support can always retry a refund owed, whatever it was for |
-| `settleBillAction`, `refundBillAction` | – | – | ✓ | bills |
+| `setVendorStatusAction`, `setUserStatusAction`, `adminGiftAction`, `signOutEverywhereAction`, `resetMfaAction` | – | – | ✓ (step-up) | |
+| `runPlansAction` | – | – | ✓ | |
+| `adminBookingAction` | – | – | ✓ (step-up) | none: support can always refund existing bookings |
+| `retryRefundAction` | – | – | ✓ (step-up) | none: support can always retry a refund owed, whatever it was for |
+| `settleBillAction`, `refundBillAction` | – | – | ✓ (step-up) | bills |
 | `updateProfileAction`, `changePasswordAction`, `markAllNotificationsReadAction` | ✓ | ✓ | ✓ | |
+| `endSessionAction`, `endOtherSessionsAction` (your own sessions only) | ✓ | ✓ | ✓ | |
+| `beginMfaSetupAction`, `confirmMfaSetupAction`, `regenerateRecoveryCodesAction`, `disableMfaAction`, `confirmIdentityAction` (your own account only; all but the first need a code) | ✓ | ✓ | ✓ | |
 
-`login` and `register` (`app/(auth)/actions.ts`) are for signed-out visitors. They are rate limited, and registration only creates customer or shop accounts.
+`login`, `verifyLoginCode` and `register` (`app/(auth)/actions.ts`) are for signed-out visitors. They are rate limited, and registration only creates customer or shop accounts. `verifyLoginCode` only acts on the account named by the short-lived challenge cookie the password step set.
+
+**Admin area and step-up (DC-013).** Outside local development, `requireUser("admin")` also needs two-step sign-in on and a code entered for the session; otherwise it sends the admin to set it up (`/settings#security`). Actions marked *step-up* also need a code entered within the last 15 minutes (`requireStepUp`, at sign-in or at `/confirm`); without one they return `stepUp: true` and change nothing.
 
 ## Pages
 

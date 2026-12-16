@@ -22,6 +22,14 @@ export class AppError extends Error {
  * A write was refused because the record changed since the person loaded it (another
  * tab, device or person). Shown like any AppError, plus the `stale_state` code.
  */
+/** A sensitive action needs a fresh two-step code first (lib/auth/session.ts requireStepUp). */
+export class StepUpRequired extends AppError {
+  constructor() {
+    super("Confirm it's you with a code from your authenticator app, then try again.")
+    this.name = "StepUpRequired"
+  }
+}
+
 export class ConflictError extends AppError {
   readonly code = "stale_state" as const
   constructor(message: string) {

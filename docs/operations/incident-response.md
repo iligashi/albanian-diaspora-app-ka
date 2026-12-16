@@ -64,13 +64,18 @@ Stop writes that make it worse (roll back the deploy that caused it). Then follo
 
 Admin → Users → **Sign out everywhere** ends every session of that person at once; ask them to change their password (which also signs out every other device). Disable the account instead if it is being misused right now. For your own admin account, change your password and use **Sign out everywhere else** in Settings.
 
+### Lost phone (two-step sign-in)
+
+The person signs in with one of their recovery codes, then in Settings turns two-step sign-in off and on again with the new phone (admins: make new recovery codes too). With no recovery codes left, another admin checks it's really them (a call, not email) and uses **Reset two-step** in admin → Users; they then sign in with their password and set it up again. With a single admin and no codes, it can only be cleared in the database: `db.users.updateOne({ email: "<admin email>" }, { $unset: { mfa: "" } })`.
+
 ### A secret leaked
 
 Rotate it immediately, then look for misuse in the logs.
 
 | Secret | Rotate in | Effect |
 | --- | --- | --- |
-| `SESSION_SECRET` | Vercel, then redeploy | Everyone is signed out |
+| `SESSION_SECRET` | Vercel, then redeploy | Everyone is signed out. While `MFA_KEY` isn't set, it also locks out everyone with two-step sign-in: set `MFA_KEY` before anyone sets it up |
+| `MFA_KEY` | Not rotatable today | Changing it locks out everyone who set up two-step sign-in under it until an admin resets theirs (or a database update clears `mfa`) |
 | `CRON_SECRET` | Vercel (redeploy) and the GitHub `CRON_SECRET` secret | None, once both match |
 | Database password | Atlas → Database Access, then `MONGODB_URI` on Vercel (redeploy) | Brief downtime between the two |
 | `TEST_WEBHOOK_SECRET` | Vercel, then redeploy | Test webhooks signed with the old one are refused |
