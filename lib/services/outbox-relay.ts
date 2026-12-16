@@ -2,6 +2,7 @@ import "server-only"
 import type { Model, Types } from "mongoose"
 import { aggregateName, type EventEnvelope } from "../domain/outbox"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt } from "../models"
+import { log } from "../log"
 
 /** The models that write events into an embedded outbox. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -36,7 +37,7 @@ export async function relaySoon(model: Model<any>, id: Types.ObjectId | string) 
   try {
     await relayOutboxOf(model, id)
   } catch (error) {
-    console.error(`[outbox] couldn't relay events of ${model.modelName} ${id}; the scheduled job will`, error)
+    log.error("outbox", "couldn't relay events; the scheduled job will", { model: model.modelName, id, error })
   }
 }
 
@@ -50,7 +51,7 @@ export async function dispatchSoon(model: Model<any>, id: Types.ObjectId | strin
     const { dispatchEventsOf } = await import("./outbox")
     await dispatchEventsOf({ type: aggregateName(model.modelName), id: String(id) })
   } catch (error) {
-    console.error(`[outbox] couldn't handle events of ${model.modelName} ${id} now; the scheduled job will`, error)
+    log.error("outbox", "couldn't handle events now; the scheduled job will", { model: model.modelName, id, error })
   }
 }
 

@@ -32,7 +32,10 @@ describe("holding a lease", () => {
     t.mock.timers.enable({ apis: ["setInterval"] })
     // Only this helper's own lines: other code may log meanwhile.
     const logged = t.mock.method(console, "error", () => {})
-    const renewalErrors = () => logged.mock.calls.filter((call) => String(call.arguments[0]).startsWith("[leases] couldn't renew the lease on a test item")).length
+    const renewalErrors = () =>
+      logged.mock.calls
+        .map((call) => JSON.parse(String(call.arguments[0])) as Record<string, unknown>)
+        .filter((line) => line.scope === "leases" && line.msg === "couldn't renew a lease" && line.of === "a test item").length
     let renewals = 0
     let fail!: (error: Error) => void
     const held = holdLease(

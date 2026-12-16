@@ -6,6 +6,7 @@ import { retryDelayMs } from "../domain/outbox"
 import { PaymentAttempt, ProviderEvent, WalletEntry, type PaymentAttemptDoc, type ProviderEventDoc } from "../models"
 import { webhookAdapter, type ProviderAnswer } from "../webhooks"
 import { completeAttempt, currencyOf, notifyAdmins, postWalletAttempt, recordAttemptInLedger } from "./core"
+import { log } from "../log"
 
 /**
  * How long an attempt may wait for its provider's answer before support is asked to
@@ -248,7 +249,7 @@ async function recordOutcome(held: ProviderEventDoc, set: Record<string, unknown
     { _id: held._id, status: "processing", attempts: held.attempts },
     { $set: set, $unset: Object.fromEntries(["leaseUntil", ...unset].map((field) => [field, 1])) },
   )
-  if (!matchedCount) console.warn(`[webhooks] ${held.provider} event ${held.eventId} was taken over after try ${held.attempts} ran past its lease; the worker that took it records the outcome`)
+  if (!matchedCount) log.warn("webhooks", "an event was taken over after a try ran past its lease; the worker that took it records the outcome", { provider: held.provider, eventId: held.eventId, attempts: held.attempts })
   return matchedCount === 1
 }
 
@@ -288,7 +289,7 @@ async function handleClaimed(held: ProviderEventDoc, clock: Clock, leaseMs: numb
   if (handled.status === "needs_review") await alertEventOrLeave(held, alertReason({ status: "needs_review", attempts: held.attempts, lastError: handled.note }))
   // Best effort here; if it fails, the scheduled job sends it (settlePaymentAttempts).
   if (handled.status === "processed" && handled.attempt) {
-    await alertResolved(handled.attempt, `${held.provider} (event ${held.eventId})`).catch((error: unknown) => console.error("[payments] couldn't send a resolved-payment alert; the scheduled job will", error))
+    await alertResolved(handled.attempt, `${held.provider} (event ${held.eventId})`).catch((error: unknown) => log.error("payments", "couldn't send a resolved-payment alert; the scheduled job will", { error }))
   }
   return handled.status
 }
@@ -336,7 +337,7 @@ async function alertEvent(event: Pick<ProviderEventDoc, "_id" | "provider" | "ev
 
 /** alertEvent, with a failure left to the scheduled job: it sends whatever wasn't marked sent. */
 async function alertEventOrLeave(event: ProviderEventDoc, why: string) {
-  await alertEvent(event, why).catch((error: unknown) => console.error(`[webhooks] couldn't alert support about ${event.provider} event ${event.eventId}; the scheduled job will`, error))
+  await alertEvent(event, why).catch((error: unknown) => log.error("webhooks", "couldn't alert support about an event; the scheduled job will", { provider: event.provider, eventId: event.eventId, error }))
 }
 
 /**
@@ -373,7 +374,7 @@ export async function retryProviderEvents(now = new Date(), limit = 100) {
       if (outcome) summary[COUNTED_AS[outcome]]++
     } catch (error) {
       // One event can't stop the rest: its lease runs out, and a later run takes it over.
-      console.error(`[webhooks] ${held.provider} event ${held.eventId} stopped part way; a later run takes it over`, error)
+      log.error("webhooks", "handling an event stopped part way; a later run takes it over", { provider: held.provider, eventId: held.eventId, error })
     }
   }
 

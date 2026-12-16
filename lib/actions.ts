@@ -1,8 +1,10 @@
 import "server-only"
+import { headers } from "next/headers"
 import { unstable_rethrow } from "next/navigation"
 import { ZodError, type z } from "zod"
 import { TransitionError, type TransitionErrorCode } from "./domain/workflow"
 import { connectDB } from "./db"
+import { log, newRef, withLogContext } from "./log"
 import { AppError, ConflictError, StepUpRequired } from "./services/core"
 
 export type ActionState = {
@@ -16,6 +18,8 @@ export type ActionState = {
   fieldErrors?: Record<string, string>
   /** Echo of submitted values so forms keep their input after a validation error. */
   values?: Record<string, string>
+  /** For an unexpected error: the reference its log lines carry, to quote to support. */
+  ref?: string
 }
 
 export class ValidationFailed extends Error {
@@ -56,11 +60,26 @@ export function parseForm<S extends z.ZodTypeAny>(schema: S, formData: FormData,
   return parsed.data
 }
 
+/** Vercel's id for this request, so our log lines can be matched to its request log. */
+async function platformRequestId() {
+  try {
+    return (await headers()).get("x-vercel-id")?.slice(0, 100) ?? undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Wraps a server action body: connects to the DB and turns known errors into a
- * result the form can display. Unknown errors are logged and shown generically.
+ * result the form can display. Every log line written meanwhile carries one reference;
+ * an unknown error is logged with it, and the person is shown it to quote to support.
  */
 export async function runAction<T extends ActionState = ActionState>(fn: () => Promise<T | void>): Promise<T | ActionState> {
+  const ref = newRef()
+  return withLogContext({ ref, vercelId: await platformRequestId() }, () => runInContext(ref, fn))
+}
+
+async function runInContext<T extends ActionState>(ref: string, fn: () => Promise<T | void>): Promise<T | ActionState> {
   try {
     await connectDB()
     return (await fn()) ?? { ok: true }
@@ -72,7 +91,7 @@ export async function runAction<T extends ActionState = ActionState>(fn: () => P
     if (error instanceof StepUpRequired) return { error: error.message, stepUp: true }
     if (error instanceof AppError) return { error: error.message }
     if (error instanceof ZodError) return { error: "That request wasn't valid. Refresh the page and try again." }
-    console.error("[action] unexpected error", error)
-    return { error: "Something went wrong on our side. Please try again." }
+    log.error("action", "unexpected error", { error })
+    return { error: `Something went wrong on our side. Please try again. If it keeps happening, tell support this reference: ${ref}`, ref }
   }
 }

@@ -3,6 +3,7 @@ import { missedDeadline, type Deadline } from "../domain/deadlines"
 import { GiftOrder, Vendor } from "../models"
 import { lateCandidates } from "./admin-orders"
 import { notify, notifyAdmins } from "./core"
+import { log } from "../log"
 
 const WHAT_WAS_MISSED: Record<Deadline, string> = {
   acceptance: "hasn't been accepted by the shop in time",
@@ -62,7 +63,7 @@ export async function escalateMissedDeadlines(now = new Date()) {
     } catch (error) {
       // Left claimed but not sent: a run after ALERT_RETRY_AFTER_MS tries again.
       failed++
-      console.error("[escalations] alert failed", order.reference, deadline, error)
+      log.error("escalations", "alert failed", { order: order.reference, deadline, error })
     }
   }
   return { checked: candidates.length, escalated, failed }

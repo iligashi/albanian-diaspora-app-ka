@@ -4,6 +4,7 @@
  * lease only runs out when that worker stopped (a crash or a timeout), and only then
  * may the item be taken from it.
  */
+import { log } from "../log"
 
 /** The time now. A worker reads it at each step: handling an item, or a whole run, takes a while. */
 export type Clock = () => Date
@@ -22,7 +23,7 @@ export function clockFrom(now: Date, realNow: () => number = Date.now): Clock {
  */
 export async function holdLease<T>(lease: { ms: number; of: string; renew: () => Promise<unknown> }, work: () => Promise<T>): Promise<T> {
   const renewal = setInterval(() => {
-    lease.renew().catch((error: unknown) => console.error(`[leases] couldn't renew the lease on ${lease.of}`, error))
+    lease.renew().catch((error: unknown) => log.error("leases", "couldn't renew a lease", { of: lease.of, error }))
   }, lease.ms / 3)
   try {
     return await work()

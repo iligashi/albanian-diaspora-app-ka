@@ -32,6 +32,8 @@ const schema = z.object({
    * is used; set it so rotating SESSION_SECRET doesn't make older entries unverifiable.
    */
   AUDIT_KEY: z.string().min(32, "AUDIT_KEY must be at least 32 characters").optional(),
+  /** Lowest level written to the logs (lib/log.ts): debug, info (default), warn or error. */
+  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   /**

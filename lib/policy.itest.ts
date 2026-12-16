@@ -669,3 +669,50 @@ describe("rate limits shared through the database", () => {
     assert.match((await account.changePasswordAction({}, form("demo-pass-2026"))).error ?? "", /Too many tries/)
   })
 })
+
+// ------------------------------------------------------------------ structured logs (DC-014)
+
+describe("an unexpected error in an action", () => {
+  it("shows a reference, and every log line of that action carries the same one", async () => {
+    const { runAction } = await import("./actions")
+    const { log } = await import("./log")
+    const written: Record<string, unknown>[] = []
+    const capture = (text: string) => written.push(JSON.parse(text) as Record<string, unknown>)
+    const mocks = [mock.method(console, "info", capture), mock.method(console, "error", capture)]
+    try {
+      const result = await runAction(async () => {
+        log.info("test", "working on it")
+        throw new Error("lost connection to mongodb://app:hunter2@cluster0")
+      })
+      assert.match(result.error ?? "", /^Something went wrong on our side\. .*reference: [2-9a-z]{10}$/)
+      assert.ok(result.ref && result.error?.endsWith(result.ref))
+      assert.deepEqual(
+        written.map((l) => [l.scope, l.msg, l.ref]),
+        [
+          ["test", "working on it", result.ref],
+          ["action", "unexpected error", result.ref],
+        ],
+      )
+      assert.ok(!JSON.stringify(written).includes("hunter2"), "no secrets in the log")
+      assert.ok(!result.error?.includes("mongodb"), "nor in what the person sees")
+    } finally {
+      // Only these: restoreAll would also undo the file's module mocks.
+      for (const m of mocks) m.mock.restore()
+    }
+  })
+
+  it("expected errors don't get a reference or a log line", async () => {
+    const { runAction } = await import("./actions")
+    const { AppError } = await import("./services/core")
+    const errors = mock.method(console, "error", () => undefined)
+    try {
+      const result = await runAction(async () => {
+        throw new AppError("That order can't be cancelled now.")
+      })
+      assert.deepEqual(result, { error: "That order can't be cancelled now." })
+      assert.equal(errors.mock.callCount(), 0)
+    } finally {
+      errors.mock.restore()
+    }
+  })
+})

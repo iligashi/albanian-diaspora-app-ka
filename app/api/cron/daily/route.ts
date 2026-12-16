@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto"
 import { connectDB } from "@/lib/db"
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
+import { newRef, withLogContext } from "@/lib/log"
 import { checkAuditChain } from "@/lib/services/audit"
 import { releaseAbandonedBookingHolds } from "@/lib/services/booking-holds"
 import { escalateMissedDeadlines } from "@/lib/services/escalations"
@@ -35,6 +36,10 @@ export async function GET(request: Request) {
   const ok = Boolean(secret) && given.length === secret!.length && timingSafeEqual(Buffer.from(given), Buffer.from(secret!))
   if (!ok) return new Response("Unauthorized", { status: 401 })
 
+  return withLogContext({ ref: newRef(), job: "daily", vercelId: request.headers.get("x-vercel-id")?.slice(0, 100) ?? undefined }, () => runDaily())
+}
+
+async function runDaily() {
   await connectDB()
   const run = await runJob("daily", [
     { name: "plans", run: () => (isEnabled("plans") ? runDuePlans() : Promise.resolve("disabled")) },

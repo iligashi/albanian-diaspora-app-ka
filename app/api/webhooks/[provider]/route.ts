@@ -1,6 +1,7 @@
 import { connectDB } from "@/lib/db"
 import { processProviderEvent, recordProviderEvent } from "@/lib/services/payment-records"
 import { MAX_WEBHOOK_BYTES, webhookAdapter } from "@/lib/webhooks"
+import { log, newRef, withLogContext } from "@/lib/log"
 
 export const dynamic = "force-dynamic"
 
@@ -42,6 +43,10 @@ async function readAtMost(request: Request, limit: number): Promise<string | nul
 
 export async function POST(request: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider } = await params
+  return withLogContext({ ref: newRef(), provider: provider.slice(0, 40), vercelId: request.headers.get("x-vercel-id")?.slice(0, 100) ?? undefined }, () => receive(request, provider))
+}
+
+async function receive(request: Request, provider: string) {
   const adapter = webhookAdapter(provider)
   if (!adapter) return new Response("Not found", { status: 404 })
 
@@ -52,7 +57,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
 
   const verified = adapter.verify(rawBody, request.headers.get(adapter.signatureHeader))
   if (!verified.ok) {
-    console.warn(`[webhooks] refused a ${provider} webhook: ${verified.reason}`)
+    log.warn("webhooks", "refused a webhook", { provider, reason: verified.reason })
     return new Response(verified.reason === "invalid_body" ? "Bad request" : "Unauthorized", { status: verified.reason === "invalid_body" ? 400 : 401 })
   }
 
@@ -62,7 +67,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pro
     try {
       await processProviderEvent(event._id)
     } catch (error) {
-      console.error(`[webhooks] couldn't handle ${provider} event ${event.eventId}; the scheduled job will retry it`, error)
+      log.error("webhooks", "couldn't handle an event; the scheduled job will retry it", { provider, eventId: event.eventId, error })
     }
   }
   return Response.json({ received: true, duplicate })

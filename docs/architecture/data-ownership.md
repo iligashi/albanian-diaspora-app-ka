@@ -51,6 +51,7 @@ that module's application contract or react to its events.
 |---|---|---|
 | Credentials | `users.passwordHash`, `SESSION_SECRET`, `CRON_SECRET` | bcrypt hashes; secrets come from env |
 | Two-step sign-in | `users.mfa`: encrypted authenticator secret, hashed recovery codes, last used time step | Never selected unless asked for; encrypted with `MFA_KEY` (AES-256-GCM) |
+| Application logs | Vercel runtime logs (not the database): scope, message, references, record ids, error messages and stacks | Scrubbed on the way out (`lib/log.ts`): values under keys like password, token, cookie, secret or code are replaced, connection strings and bearer tokens hidden, emails shortened to `a***@domain`. Route patterns are logged, not paths (no search terms). Kept as long as the Vercel plan keeps logs |
 | Audit log | `auditevents`: the admin's name, email, session and IP; the record's id; the reason they gave; small facts (new status, counts, error messages) | Admins only (admin → Audit log). Append-only, kept indefinitely as accountability evidence; never holds customers' contact details, only record ids |
 | Rate limits | `ratelimits`: a keyed hash of what was limited (e.g. address and email), a count and when the window ends | No emails or addresses stored; MongoDB deletes each window once it ends (15–60 minutes) |
 | Sessions | `sessions`: user, user agent (200 characters), sign-in and last-activity times, how it ended | Shown to the user in Settings; deleted when they expire (7 days). No IP addresses are stored |
