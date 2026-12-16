@@ -7,11 +7,13 @@
 Pay household bills, send gifts from local shops and book home services for your relatives,
 share the costs with your siblings, and see proof that every order was done.
 
+**[Live pilot](https://disaspora-connect.vercel.app)** · gift delivery first; bills, bookings, plans and wallets are built and switched on per environment
+
 [![CI](https://github.com/iligashi/albanian-diaspora-app-ka/actions/workflows/ci.yml/badge.svg)](https://github.com/iligashi/albanian-diaspora-app-ka/actions/workflows/ci.yml)
 ![Next.js](https://img.shields.io/badge/Next.js-15-black?logo=next.js)
 ![React](https://img.shields.io/badge/React-19-149eca?logo=react)
 ![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)
-![MongoDB](https://img.shields.io/badge/MongoDB-Mongoose_8-47a248?logo=mongodb&logoColor=white)
+![MongoDB](https://img.shields.io/badge/MongoDB-Mongoose_9-47a248?logo=mongodb&logoColor=white)
 
 </div>
 
@@ -43,7 +45,7 @@ It is a three-sided marketplace:
 |---|---|
 | **Customer** (lives abroad) | Saves family members, pays bills, orders gifts, books services, shares a wallet with siblings, sets up recurring plans |
 | **Vendor** (local business) | Applies, gets approved, lists products or services, accepts orders, uploads delivery and visit photos |
-| **Admin** (operations) | Approves vendors, pays utility providers and records receipts, issues refunds, runs scheduled jobs |
+| **Admin** (operations) | Approves vendors, pays utility providers and records receipts, issues refunds, runs scheduled jobs, follows business metrics and the audit log |
 
 ## Features
 
@@ -61,9 +63,15 @@ It is a three-sided marketplace:
 - **Yearly report** of everything sent home, by month, type and family member, printable to PDF.
 - **Referrals**: an invite link (with WhatsApp sharing) that gives both people €5 wallet credit.
 
+**Operations**
+- **Metrics**: gift orders placed and paid, delivery on time (by 20:00 Kosovo time on the delivery day), median times to accept and deliver, sales and fees kept, charge failures, new and repeat customers, the busiest shops and support's backlog, over 7, 30 or 90 days against the period before.
+- **Audit log**: every admin change, plus every admin view of a gift order or the user list, written before the change runs, hash-chained so tampering is detected, and checked by the scheduled job.
+- **Deadline alerts**: gift orders that miss their acceptance, dispatch or delivery deadline are flagged to support; nothing is cancelled automatically.
+- **Error references**: an unexpected error shows the person a short reference, which finds every log line of that request.
+
 ## Quick start
 
-Requirements: **Node.js 20+** (22 recommended, see `.nvmrc`).
+Requirements: **Node.js 20.19+** (22 recommended, see `.nvmrc`).
 
 ```bash
 git clone https://github.com/iligashi/albanian-diaspora-app-ka.git
@@ -160,12 +168,12 @@ flowchart LR
   subgraph Next.js
     MW[middleware.ts<br/>role-based routing]
     SA[Server Actions<br/>zod-validated forms]
-    API[Route handlers<br/>/api/cron, /api/health, /media]
+    API[Route handlers<br/>/api/cron, /api/health,<br/>/api/webhooks, /media]
     SVC[lib/services<br/>orders, wallet, plans, media]
     DOM[lib/domain<br/>state machines, catalog, dates]
   end
   DB[(MongoDB<br/>+ GridFS)]
-  PAY[Payment provider<br/>test today, Stripe next]
+  PAY[Payment provider<br/>test today; Kosovo gateway next]
 
   UI --> MW --> SA --> SVC
   API --> SVC
@@ -182,8 +190,9 @@ app/
     vendor/               vendor workspace
     admin/                operations
     notifications, settings                                              every role
-  api/cron/daily          scheduled plans and reminders (Bearer CRON_SECRET)
-  api/health              liveness and database check
+  api/cron/daily          the scheduled job: plans, reminders, deadlines, payments, outbox, audit check (Bearer CRON_SECRET)
+  api/health              liveness and database check; /jobs reports whether the scheduled job is on time
+  api/webhooks/[provider] signed payment provider webhooks
   media/[id]              access-checked photos and voice notes
 lib/
   domain/                 pure logic: order state machines, catalog, occasions, plan dates
@@ -192,6 +201,8 @@ lib/
   models.ts               Mongoose schemas
   validation.ts           zod schemas for every form
   payments.ts             payment provider interface
+  log.ts                  structured, scrubbed JSON logs with a reference per request
+instrumentation.ts        logs errors Next.js catches while rendering, with the digest people are shown
 middleware.ts             role-based route protection
 ```
 
@@ -246,11 +257,11 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 
 Plans are placed ahead of their date (bills on the day, gifts 3 days and services 4 days before). `runDuePlans` records each occurrence (a `PlanRun`) before moving the plan on and places its order under a lease, with the run's key as the order's idempotency key. Overlapping runners never place the same order twice, and a run that stops part way is finished by the next one instead of being skipped. After 3 failures in a row a plan pauses and the customer is told why.
 
-`GET /api/cron/daily` with `Authorization: Bearer $CRON_SECRET` runs due plans and birthday reminders. It's safe to call more often than daily. Admins can also trigger it with **Run due plans**.
+`GET /api/cron/daily` with `Authorization: Bearer $CRON_SECRET` runs every background step in dependency order: due plans, birthday reminders, missed-deadline alerts, provider webhook retries, interrupted payments and wallet top-ups, the outbox, abandoned booking holds, wallet reconciliation and the audit log's chain check. Each run is recorded, and a failed step doesn't stop the ones that don't depend on it. It's safe to call more often than daily. Admins can also run plans and reminders with **Run due plans**, which asks for a fresh two-step code.
 
 ### Payments
 
-[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. In production it is refused, with no setting to allow it, so checkout says card payments aren't available and no order is created. A public demo runs with `APP_ENV=demo`: it takes test payments and every page says it's a demo. Adding Stripe means one more provider plus a webhook; order code doesn't change.
+[`lib/payments.ts`](lib/payments.ts) defines a `PaymentProvider` interface. The only implementation today is the **test provider**, which approves instantly and moves no money, and the UI says so. In production it is refused, with no setting to allow it, so checkout says card payments aren't available and no order is created. A public demo runs with `APP_ENV=demo`: it takes test payments and every page says it's a demo. Adding a real provider means one more adapter plus its webhook; order code doesn't change. Stripe can't pay Kosovo shops, so the shortlist is local gateways (Paysera Kosova, Raiffeisen Bank Kosovo); see [payment provider feasibility](docs/architecture/payment-provider-feasibility.md).
 
 ## Testing
 
@@ -260,12 +271,12 @@ npm run check
 
 - **Unit tests** (`*.test.ts`, `node:test`) cover the order state machines, money maths, occasion dates (including 29 February and moving holidays), plan scheduling and the login redirect guard.
 - **Permission tests** call every server action as every kind of user (signed out, customer, shop, admin, disabled) with features on and off, and send every page through the middleware as every role; see the [permission policy](docs/architecture/permission-policy.md).
-- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, cross-account access, double-booking, concurrent status changes, concurrent wallet debits, interrupted and declined top-ups, ledger reconciliation, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards and upload validation.
+- **Integration tests** (`*.itest.ts`) run the real services against an in-memory MongoDB: payments and refunds, cross-account access, double-booking, concurrent status changes, concurrent wallet debits, interrupted and declined top-ups, ledger reconciliation, invites, recurring-plan runs with overlapping runners, auto-pause, referral rewards, upload validation, sessions and two-step sign-in, the audit log's chain, rate limits shared across instances, and the business metrics, checked against hand-worked numbers.
 - **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, typecheck, both test suites and a production build on every pull request and every push to `main`.
 
 ## Deployment
 
-The app is a standard Next.js server and runs anywhere Node.js 20+ does (Vercel, Render, Fly.io, a VM or a container).
+The app is a standard Next.js server and runs anywhere Node.js 20.19+ does (Vercel, Render, Fly.io, a VM or a container).
 
 1. Provision MongoDB (for example MongoDB Atlas) and set `MONGODB_URI`.
 2. Set `SESSION_SECRET`, `NEXT_PUBLIC_APP_URL` and `CRON_SECRET`.
@@ -283,15 +294,17 @@ Rate limits (sign-in, sign-up, two-step codes, password changes) are kept in Mon
 - Sessions are signed JWTs in an **httpOnly, SameSite=Lax** cookie (secure in production) that name a server-side session, checked on every request: signing out, changing your password ("everywhere else") or an admin ends it at once. Nothing sensitive is kept in browser storage.
 - `middleware.ts` keeps each role in its own area, and every page and action also calls `requireUser()`, which re-reads the user so disabled accounts lose access immediately.
 - All input is validated with zod on the server. Every query is scoped to its owner, vendor or admin; other people's ids return "not found".
-- Passwords use bcrypt (cost 12). Login is rate limited per address and email and per address, and responds the same way for unknown emails.
+- Passwords use bcrypt (cost 12). Sign-in is rate limited per network address and email, and per network address, and responds the same way for unknown emails. Limits are kept in the database, so every instance counts the same attempts.
 - Post-login redirects only go to same-site paths (`//host` and `/\host` tricks are rejected).
 - Uploads are size-limited and type-checked by their bytes, never by file name, and are served with a sandboxing CSP so they can never run as a page.
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
 - The app refuses to start without a strong `SESSION_SECRET`, and `MONGODB_URI=memory` is blocked in production.
+- Every admin change is written to an append-only, hash-chained audit log before it runs; if that write fails, the change doesn't happen.
+- Logs are JSON, with passwords, tokens, cookies, connection strings and emails scrubbed before they're written.
 
-Admins must use two-step sign-in (authenticator app) outside local development, and refunds, cancellations and account changes ask for a fresh code. Known gaps (dependency advisories, no audit log yet) are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
+Admins must use two-step sign-in (authenticator app) outside local development, and every admin change (refunds, cancellations, account changes, running plans) asks for a fresh code. Remaining gaps are ranked in the [threat model](docs/architecture/threat-model.md). Every id-taking entry point and its ownership check is listed in the [authorization audit](docs/architecture/authorization-audit.md), and who may call what is in the [permission policy](docs/architecture/permission-policy.md).
 
-Found a vulnerability? Please email the maintainer rather than opening a public issue.
+Found a vulnerability? Please report it privately through the repository's **Security** tab (Report a vulnerability) rather than opening a public issue.
 
 ## Contributing
 
@@ -302,7 +315,9 @@ Found a vulnerability? Please email the maintainer rather than opening a public 
 
 ## Roadmap
 
-- Stripe provider and webhook, with Apple Pay and Google Pay
+- A licensed Kosovo payment gateway (Paysera Kosova or Raiffeisen), with reconciliation, chargebacks and settlement
+- Double-entry accounting for payments, provider fees, platform revenue, vendor payables and refunds
+- Error tracking and tracing (Sentry or OpenTelemetry)
 - WhatsApp and Viber notifications for families back home
 - Live bill lookup from utility providers
 - Albanian and English translations, and an installable PWA
