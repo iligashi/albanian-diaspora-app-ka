@@ -9,7 +9,8 @@ let lines: { stream: string; line: Line }[] = []
 beforeEach(() => {
   lines = []
   for (const stream of ["info", "warn", "error"] as const) {
-    mock.method(console, stream, (text: string) => lines.push({ stream, line: JSON.parse(text) as Line }))
+    // Node may print its own warnings through console too; only our lines are JSON.
+    mock.method(console, stream, (text: string) => void (String(text).startsWith("{") && lines.push({ stream, line: JSON.parse(text) as Line })))
   }
 })
 

@@ -14,7 +14,7 @@ const context = { routerKind: "App Router", routePath: "/admin/orders/[id]", rou
 it("logs one scrubbed line with the digest people are shown and the route's pattern", async () => {
   process.env.NEXT_RUNTIME = "nodejs"
   const lines: string[] = []
-  mock.method(console, "error", (text: string) => lines.push(text))
+  mock.method(console, "error", (text: string) => void (String(text).startsWith("{") && lines.push(text)))
   const error = Object.assign(new Error("query for ana@demo.test failed on mongodb://app:pw@host"), { digest: "123456789" })
   await onRequestError(error, request, context)
   assert.equal(lines.length, 1)
@@ -27,7 +27,7 @@ it("logs one scrubbed line with the digest people are shown and the route's patt
 it("on the edge runtime, a plain line without the error's text", async () => {
   process.env.NEXT_RUNTIME = "edge"
   const lines: string[] = []
-  mock.method(console, "error", (text: string) => lines.push(text))
+  mock.method(console, "error", (text: string) => void (String(text).startsWith("{") && lines.push(text)))
   await onRequestError(Object.assign(new Error("secret detail"), { digest: "987" }), request, { ...context, routeType: "middleware" })
   const line = JSON.parse(lines[0]) as Record<string, unknown>
   assert.deepEqual([line.digest, line.routeType], ["987", "middleware"])

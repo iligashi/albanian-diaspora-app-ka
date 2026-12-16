@@ -34,7 +34,10 @@ describe("holding a lease", () => {
     const logged = t.mock.method(console, "error", () => {})
     const renewalErrors = () =>
       logged.mock.calls
-        .map((call) => JSON.parse(String(call.arguments[0])) as Record<string, unknown>)
+        .map((call) => String(call.arguments[0]))
+        // Node may print its own warnings through console.error too; only our lines are JSON.
+        .filter((text) => text.startsWith("{"))
+        .map((text) => JSON.parse(text) as Record<string, unknown>)
         .filter((line) => line.scope === "leases" && line.msg === "couldn't renew a lease" && line.of === "a test item").length
     let renewals = 0
     let fail!: (error: Error) => void

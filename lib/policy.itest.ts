@@ -677,7 +677,8 @@ describe("an unexpected error in an action", () => {
     const { runAction } = await import("./actions")
     const { log } = await import("./log")
     const written: Record<string, unknown>[] = []
-    const capture = (text: string) => written.push(JSON.parse(text) as Record<string, unknown>)
+    // Node may print its own warnings through console too; only our lines are JSON.
+    const capture = (text: string) => void (String(text).startsWith("{") && written.push(JSON.parse(text) as Record<string, unknown>))
     const mocks = [mock.method(console, "info", capture), mock.method(console, "error", capture)]
     try {
       const result = await runAction(async () => {
