@@ -117,11 +117,13 @@ export async function adminBookingAction(bookingId: string, to: string, note?: s
 export async function retryRefundAction(kind: string, orderId: string, _to: string, note?: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")
+    // Bills, gift orders and bookings are each an audit target of their own; anything else is refused before it's recorded.
+    const subject = z.enum(SUBJECT_KINDS).parse(kind)
     const tried = await audited(
-      await entry(admin, "refund.retry", kind === "booking" ? "booking" : "gift", orderId, note, { kind: String(kind).slice(0, 20) }),
+      await entry(admin, "refund.retry", subject, orderId, note),
       () => {
         requireStepUp(admin)
-        return retryRefund(admin.id, z.enum(SUBJECT_KINDS).parse(kind), idSchema.parse(orderId), reason.parse(note ?? ""))
+        return retryRefund(admin.id, subject, idSchema.parse(orderId), reason.parse(note ?? ""))
       },
       (t) => ({ refundStatus: t.status, error: t.error?.slice(0, 200) }),
     )
@@ -184,7 +186,11 @@ export async function runPlansAction(): Promise<ActionState> {
     const admin = await requireUser("admin")
     const { r, reminders } = await audited(
       await entry(admin, "jobs.run", "job", "plans-and-reminders"),
-      async () => ({ r: isEnabled("plans") ? await runDuePlans() : null, reminders: await sendBirthdayReminders() }),
+      // Places and charges every due plan: as sensitive as any other change support makes.
+      async () => {
+        requireStepUp(admin)
+        return { r: isEnabled("plans") ? await runDuePlans() : null, reminders: await sendBirthdayReminders() }
+      },
       ({ r, reminders }) => ({ plansRan: r?.ran ?? null, reminders }),
     )
     revalidatePath("/admin", "layout")

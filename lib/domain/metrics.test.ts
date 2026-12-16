@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { change, dayKey, fillDays, median, parsePeriod, periods, rate } from "./metrics"
+import { change, dayKey, deliveredOnTime, fillDays, median, parsePeriod, periods, rate, summarisePaidOrders } from "./metrics"
 
 describe("metrics arithmetic", () => {
   it("rates and changes are null when there's nothing to divide by", () => {
@@ -54,5 +54,42 @@ describe("days in Kosovo time", () => {
         ["2026-03-31", 0],
       ],
     )
+  })
+})
+
+describe("delivered on time", () => {
+  const due = (day: string) => new Date(`${day}T12:00:00Z`)
+  it("by 20:00 Prishtina on the delivery day, in winter (UTC+1) and summer (UTC+2)", () => {
+    assert.equal(deliveredOnTime({ deliveryDate: due("2026-12-16"), deliveredAt: new Date("2026-12-16T19:00:00Z") }), true)
+    assert.equal(deliveredOnTime({ deliveryDate: due("2026-12-16"), deliveredAt: new Date("2026-12-16T19:00:01Z") }), false)
+    assert.equal(deliveredOnTime({ deliveryDate: due("2026-07-16"), deliveredAt: new Date("2026-07-16T18:00:00Z") }), true)
+    assert.equal(deliveredOnTime({ deliveryDate: due("2026-07-16"), deliveredAt: new Date("2026-07-16T18:30:00Z") }), false)
+  })
+  it("unknown without a delivery time", () => {
+    assert.equal(deliveredOnTime({ deliveryDate: due("2026-12-16") }), null)
+  })
+})
+
+describe("summarising paid orders", () => {
+  const base = { deliveryDate: new Date("2026-12-16T12:00:00Z"), paidAt: new Date("2026-12-15T08:00:00Z") }
+  it("on time among deliveries with a known time; shops by orders under their latest name; repeat customers", () => {
+    const s = summarisePaidOrders([
+      { ...base, customer: "a", vendor: "v1", vendorName: "Old", delivered: true, deliveredAt: new Date("2026-12-16T10:00:00Z") },
+      { ...base, customer: "a", vendor: "v1", vendorName: "New", delivered: true, deliveredAt: new Date("2026-12-17T10:00:00Z") },
+      { ...base, customer: "b", vendor: "v2", delivered: true },
+      { ...base, customer: "c", vendor: "v2", delivered: false },
+      { ...base, customer: "d", vendor: "v3", delivered: false },
+    ])
+    assert.deepEqual([s.deliveredOnTime, s.deliveredTimed, s.onTime], [1, 2, 1 / 2])
+    assert.deepEqual(
+      s.topShops.map((x) => [x.id, x.name, x.orders, x.delivered, x.onTime]),
+      [
+        ["v1", "New", 2, 2, 1 / 2],
+        ["v2", "Unnamed shop", 2, 1, null],
+        ["v3", "Unnamed shop", 1, 0, null],
+      ],
+    )
+    assert.deepEqual(s.customers, { active: 4, repeat: 1 })
+    assert.equal(s.hoursToDeliver, (26 + 50) / 2)
   })
 })

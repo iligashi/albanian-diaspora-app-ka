@@ -489,8 +489,14 @@ describe("two-step sign-in", () => {
         ["setUserStatusAction", () => adminActions.setUserStatusAction(FAKE_ID, "disabled")],
         ["signOutEverywhereAction", () => adminActions.signOutEverywhereAction(FAKE_ID)],
         ["resetMfaAction", () => adminActions.resetMfaAction(FAKE_ID)],
+        ["runPlansAction", () => adminActions.runPlansAction()],
       ]
+      // Every action the admin module exports is in the list, so a new one can't skip the code.
+      assert.deepEqual(Object.keys(adminActions).sort(), calls.map(([name]) => name).sort())
+      const from = (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
       for (const [name, call] of calls) assert.equal((await call()).stepUp, true, name)
+      // …and none of them got as far as doing anything.
+      assert.deepEqual(await M.AuditEvent.distinct("outcome", { seq: { $gt: from } }), ["denied", "requested"])
       setFeatures("")
     })
   })
@@ -584,6 +590,21 @@ describe("admin changes leave an audit trail", () => {
       ["requested", "denied"],
     )
     assert.equal((await M.User.findById(target._id).lean())!.status, "active")
+  })
+
+  it("a refund retry is recorded against the kind of order it's for", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    await signInAs("admin")
+    for (const kind of ["bill", "gift", "booking"] as const) {
+      const from = (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
+      await adminActions.retryRefundAction(kind, FAKE_ID, "refund_pending", "Audit target test")
+      const requested = await M.AuditEvent.findOne({ seq: { $gt: from }, action: "refund.retry", outcome: "requested" }).lean()
+      assert.deepEqual(requested?.target, { kind, id: FAKE_ID }, kind)
+    }
+    // Anything else is refused before it's recorded as a retry of something it isn't.
+    const count = await M.AuditEvent.countDocuments()
+    assert.ok((await adminActions.retryRefundAction("wallet", FAKE_ID, "refund_pending", "Audit target test")).error)
+    assert.equal(await M.AuditEvent.countDocuments(), count)
   })
 
   it("someone who isn't an admin is turned away before anything is recorded", async () => {
