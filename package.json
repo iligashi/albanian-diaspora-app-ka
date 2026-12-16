@@ -2,6 +2,7 @@
   "name": "diaspora-connect",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Pay bills, send gifts and book home services for family in Kosovo, from anywhere.",
   "scripts": {
     "dev": "next dev",

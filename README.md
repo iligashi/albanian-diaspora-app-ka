@@ -326,6 +326,10 @@ Found a vulnerability? Please report it privately through the repository's **Sec
 - Product images in object storage
 - End-to-end tests (Playwright) for the main flows
 
+## License
+
+[MIT](LICENSE) © Ilaz Gashi
+
 ---
 
 <div align="center">
