@@ -285,7 +285,11 @@ describe("a missed deadline", () => {
       undo()
       console.error = logged
     }
-    assert.equal(lines.filter(([line, reference]) => line === "[escalations] alert failed" && reference === order.reference).length, 1)
+    const alertFailures = lines
+      .map(([line]) => String(line))
+      .filter((text) => text.startsWith("{")) // not Node's own warnings
+      .map((text) => JSON.parse(text) as Record<string, unknown>).filter((l) => l.scope === "escalations" && l.msg === "alert failed" && l.order === order.reference)
+    assert.equal(alertFailures.length, 1)
     assert.equal((await M.GiftOrder.findById(order._id).lean())!.escalations[0].notifiedAt, undefined, "not marked sent")
 
     await escalations.escalateMissedDeadlines(afterRetryWindow(late))

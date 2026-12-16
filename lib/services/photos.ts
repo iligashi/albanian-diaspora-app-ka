@@ -2,6 +2,7 @@ import "server-only"
 import sharp from "sharp"
 import { differenceHash, exifTakenAt } from "../domain/photo-checks"
 import { AppError } from "./core"
+import { log } from "../log"
 
 /** Larger than any phone camera; stops a small file that decodes to a huge image. */
 const MAX_INPUT_PIXELS = 50_000_000
@@ -29,7 +30,7 @@ export async function cleanPhoto(input: Buffer): Promise<CleanPhoto> {
     const grey = await sharp(buffer).greyscale().resize(9, 8, { fit: "fill" }).raw().toBuffer()
     return { buffer, contentType: "image/jpeg", takenAt: exifTakenAt(exif), hash: differenceHash(grey) }
   } catch (error) {
-    console.warn("[photos] couldn't re-encode an upload", error instanceof Error ? error.message : error)
+    log.warn("photos", "couldn't re-encode an upload", { error })
     throw new AppError("That photo couldn't be read. Try another one, or take it again.")
   }
 }

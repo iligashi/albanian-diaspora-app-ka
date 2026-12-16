@@ -7,6 +7,7 @@ import { Bill, Booking, GiftOrder, Plan, PlanRun, type PlanDoc, type PlanRunDoc 
 import { formatDate } from "../utils"
 import { AppError, ConflictError, notify, parsePaymentSource } from "./core"
 import { payBill, placeGiftOrder, requestBooking } from "./orders"
+import { log } from "../log"
 
 /** Which plan statuses a customer may move a plan from, by target. Cancelled is final. */
 const PLAN_MOVES: Record<"active" | "paused" | "cancelled", readonly string[]> = {
@@ -169,7 +170,7 @@ async function placeOccurrence(plan: PlanDoc, run: PlanRunDoc): Promise<RunOutco
     // An error after the order was written (a lost reply, another runner) still placed it.
     const placedAnyway = await orderPlacedBy(plan, run)
     if (placedAnyway) return outcomeOf(placedAnyway)
-    if (!(e instanceof AppError)) console.error("[plans] run failed", plan._id.toString(), e)
+    if (!(e instanceof AppError)) log.error("plans", "run failed", { plan: plan._id.toString(), error: e })
     return { outcome: "failed", error: e instanceof AppError ? e.message : "Unexpected error" }
   }
 }
@@ -270,7 +271,7 @@ async function carryOutOrLeave(run: PlanRunDoc, now: Date, summary: RunSummary) 
   try {
     return await carryOut(run, now, summary)
   } catch (error) {
-    console.error(`[plans] run ${run._id} stopped part way; a later run finishes it`, error)
+    log.error("plans", "a run stopped part way; a later run finishes it", { run: run._id, error })
     return false
   }
 }

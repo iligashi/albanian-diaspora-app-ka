@@ -7,6 +7,7 @@ import { Booking, GiftOrder, Media, Vendor, type BookingDoc, type GiftOrderDoc, 
 import { AppError, ConflictError, notify, notifyAdmins } from "./core"
 import { assertOrderAccess, NOT_FOUND } from "./orders"
 import { cleanPhoto } from "./photos"
+import { log } from "../log"
 
 /**
  * Delivery photos and voice notes, stored in MongoDB GridFS so they work with
@@ -121,7 +122,7 @@ async function discard(media: { _id: Types.ObjectId; file: Types.ObjectId }) {
   await Media.deleteOne({ _id: media._id })
   await bucket()
     .delete(media.file)
-    .catch((error: unknown) => console.error("[media] couldn't delete orphaned file", media.file.toString(), error))
+    .catch((error: unknown) => log.error("media", "couldn't delete an orphaned file", { file: media.file.toString(), error }))
 }
 
 /** Steps at which delivery or job photos can be added: from acceptance (or the job starting) onwards. */

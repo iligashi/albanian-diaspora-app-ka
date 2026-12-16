@@ -125,6 +125,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 | `APP_ENV` | no | Where the app runs: `development`, `staging`, `demo` or `production`. Unset, a production build is `production`: card payments need a provider that moves real money there, and no setting allows the test provider. `staging` and `demo` take test payments, say so on every page and ask search engines not to list them. |
 | `TEST_WEBHOOK_SECRET` | no | At least 32 characters; accepts signed test-provider webhooks at `/api/webhooks/test`. Ignored wherever test payments are refused |
 | `MFA_KEY` | recommended | At least 32 characters; encrypts two-step sign-in secrets. Unset, a key derived from `SESSION_SECRET` is used, so rotating that would turn two-step sign-in off for everyone. Never change it once set |
+| `LOG_LEVEL` | no | `debug`, `info` (default), `warn` or `error`: the lowest level written to the logs |
 | `AUDIT_KEY` | recommended | At least 32 characters; keys the admin audit log's hash chain. Unset, a key derived from `SESSION_SECRET` is used, so rotating that would make older entries unverifiable. Never change it once set |
 | `CRON_SECRET` | no | At least 24 characters; enables `/api/cron/daily` |
 | `CRON_INTERVAL_MINUTES` | no | How often the scheduler calls the job (default `60`). `/api/health/jobs` reports it late after two intervals plus 15 minutes without a run |

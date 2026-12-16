@@ -2,6 +2,7 @@ import "server-only"
 import { jobState, stepAlertKey, type JobState, type JobStepOutcome } from "../domain/job-health"
 import { JobRun } from "../models"
 import { notifyAdmins } from "./core"
+import { log } from "../log"
 
 export type JobStep = {
   name: string
@@ -42,7 +43,7 @@ export async function runJob(job: string, steps: JobStep[], now = () => new Date
       records.push({ name: step.name, outcome: "ok", ms: Date.now() - started, result })
       outcomeOf.set(step.name, "ok")
     } catch (error) {
-      console.error(`[jobs] ${job}: step ${step.name} failed`, error)
+      log.error("jobs", "step failed", { job, step: step.name, error })
       records.push({ name: step.name, outcome: "failed", ms: Date.now() - started, error: reason(error) })
       outcomeOf.set(step.name, "failed")
     }
@@ -55,7 +56,7 @@ export async function runJob(job: string, steps: JobStep[], now = () => new Date
       `Scheduled job step failed: ${step.name}`,
       `The ${job} job's "${step.name}" step failed: ${step.error}. Steps that depend on it were skipped. It's retried on the next run; see Operations for the latest runs.`,
       stepAlertKey(job, step.name, now()),
-    ).catch((error: unknown) => console.error(`[jobs] couldn't alert support about ${job}/${step.name}`, error))
+    ).catch((error: unknown) => log.error("jobs", "couldn't alert support about a failed step", { job, step: step.name, error }))
   }
   return { ok: failed.length === 0, steps: records }
 }

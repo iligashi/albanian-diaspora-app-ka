@@ -12,7 +12,8 @@ Last reviewed: 2026-12-15 (DC-012).
 | Scheduled job late or failing | Uptime monitor on `GET /api/health/jobs` (`503`); the "Scheduled jobs" panel on the admin home page; an admin notice "Scheduled job step failed: …" (once a day per step); a red run of the **Scheduled jobs** workflow on GitHub (GitHub emails its owner) |
 | Bad deploy | A red run of the **Deploy check** workflow after a production deploy |
 | Payments, refunds, outbox | Admin notices for dead-lettered provider or outbox events, unknown payments, failed refunds |
-| Errors | Vercel → Project → Logs (runtime logs; the free plan keeps them only briefly, so copy what you need) |
+| Errors | Vercel → Project → Logs (runtime logs; the free plan keeps them only briefly, so copy what you need). Each line is JSON: filter by `"level":"error"` or a `scope` (`outbox`, `webhooks`, `jobs`…). |
+| Someone reports an error | They were shown a reference: search the logs for it. A 10-character one (from a form or button) is the `ref` on every line of that action; a numeric one (from an error page) is the `digest` of the `request` line. Each line also has Vercel's `vercelId`, which finds the request in Vercel's own request log |
 
 Uptime monitoring is not set up yet: point any external monitor (UptimeRobot, Better Stack, Checkly) at both health URLs every 5 minutes, alerting by email and phone.
 
@@ -50,7 +51,7 @@ The scheduler stopped calling it. Check the **Scheduled jobs** workflow on GitHu
 
 ### Scheduled job step failing
 
-The admin home page shows the failed step and its error; skipped steps depend on it and will run once it succeeds. Find the full error in Vercel's runtime logs (`[jobs] daily: step <name> failed`). Fix the cause, then run the workflow by hand and check the panel shows "Running on schedule".
+The admin home page shows the failed step and its error; skipped steps depend on it and will run once it succeeds. Find the full error in Vercel's runtime logs: the line with `"scope":"jobs"` and `"step":"<name>"`; every line of that run shares its `ref`. Fix the cause, then run the workflow by hand and check the panel shows "Running on schedule".
 
 ### Payment taken, no order (or the reverse)
 

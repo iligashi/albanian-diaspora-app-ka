@@ -9,6 +9,7 @@ import {
   type Role,
 } from "@/lib/models"
 import { AppError, StepUpRequired } from "./core"
+import { log } from "../log"
 
 /**
  * The admin audit log (DC-013). Entries are only ever added, numbered 1, 2, 3… and each
@@ -132,7 +133,7 @@ export async function audited<T>(entry: AuditEntry, work: () => Promise<T>, summ
   const outcome = (outcome: AuditOutcome, details?: Record<string, unknown>) =>
     recordAudit({ actor: entry.actor, action: entry.action, target: entry.target, ip: entry.ip, outcome, of: requested, details }).catch((error: unknown) => {
       // The change itself stands; the "requested" entry shows it was attempted.
-      console.error("audit: couldn't record an outcome", { seq: requested, outcome, error })
+      log.error("audit", "couldn't record an outcome", { seq: requested, outcome, error })
     })
   let result: T
   try {
@@ -151,7 +152,7 @@ export async function recordView(entry: AuditEntry) {
   try {
     await recordAudit({ ...entry, outcome: "viewed" })
   } catch (error) {
-    console.error("audit: couldn't record a view", { action: entry.action, error })
+    log.error("audit", "couldn't record a view", { action: entry.action, error })
   }
 }
 

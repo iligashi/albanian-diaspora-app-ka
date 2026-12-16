@@ -1,6 +1,7 @@
 import "server-only"
 import mongoose from "mongoose"
 import { env } from "./env"
+import { log } from "./log"
 
 type Cache = { conn: typeof mongoose | null; promise: Promise<typeof mongoose> | null }
 
@@ -26,7 +27,7 @@ export async function connectDB() {
       if (MONGODB_URI === "memory") {
         const { seedDemoData } = await import("./seed")
         await seedDemoData()
-        console.info("[db] In-memory database ready with demo data.")
+        log.info("db", "In-memory database ready with demo data")
       }
       return conn
     })()

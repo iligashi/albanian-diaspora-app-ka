@@ -9,6 +9,7 @@ import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftP
 import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
 import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
+import { log } from "../log"
 
 /**
  * Consumers of outbox events (task 23; roadmap §6.1, stage 1). Each event is handled
@@ -230,7 +231,7 @@ async function handleClaimed(held: OutboxEventDoc, clock: Clock, leaseMs: number
   if (errors.length) outcome = await failTry(held, errors.join("; "), clock(), { wakeAt })
   else if (wakeAt) outcome = (await release(held, { $set: { status: "pending", nextAttemptAt: wakeAt } })) ? "waiting" : null
   else outcome = (await release(held, { $set: { status: "done", completedAt: clock() }, $unset: { lastError: 1 } })) ? "done" : null
-  if (!outcome) console.warn(`[outbox] event ${held._id}: this try ran past its lease and was given up as stopped, so its outcome isn't recorded`)
+  if (!outcome) log.warn("outbox", "a try ran past its lease and was given up as stopped, so its outcome isn't recorded", { event: held._id })
   return outcome
 }
 
@@ -286,7 +287,7 @@ export async function runOutbox(now = new Date(), limit = 200) {
       const outcome = await handleClaimed(held, clock, OUTBOX_LEASE_MS)
       if (outcome) summary[outcome]++
     } catch (error) {
-      console.error(`[outbox] handling event ${held._id} stopped part way; once its lease runs out, a later run counts the try and retries it`, error)
+      log.error("outbox", "handling an event stopped part way; once its lease runs out, a later run counts the try and retries it", { event: held._id, error })
     }
   }
 
@@ -309,5 +310,5 @@ async function alertFailed(event: FailedEvent) {
 
 /** The same, best effort: an alert that fails to send is left to the scheduled job, so it can't change the outcome. */
 async function alertFailedOrLeave(event: FailedEvent) {
-  await alertFailed(event).catch((error: unknown) => console.error(`[outbox] couldn't alert support about event ${event._id}; the scheduled job will`, error))
+  await alertFailed(event).catch((error: unknown) => log.error("outbox", "couldn't alert support about a failed event; the scheduled job will", { event: event._id, error }))
 }
