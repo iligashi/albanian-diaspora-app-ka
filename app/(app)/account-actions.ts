@@ -6,6 +6,7 @@ import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { hashPassword, verifyPassword } from "@/lib/auth/password"
 import { safeRedirectPath } from "@/lib/auth/redirect"
 import { requireUser } from "@/lib/auth/session"
+import { enforceRateLimit } from "@/lib/rate-limit"
 import { Notification, User } from "@/lib/models"
 import { AppError } from "@/lib/services/core"
 import { beginMfaSetup, confirmIdentity, confirmMfaSetup, disableMfa, regenerateRecoveryCodes } from "@/lib/services/mfa"
@@ -27,6 +28,8 @@ export async function changePasswordAction(_: ActionState, formData: FormData): 
   return runAction(async () => {
     const user = await requireUser()
     const input = parseForm(changePasswordSchema, formData)
+    // Someone holding a signed-in browser mustn't be able to guess the password from here.
+    await enforceRateLimit(`password-change:${user.id}`, 5, 15 * 60 * 1000, (minutes) => `Too many tries. Wait ${minutes} minutes and try again.`)
     const record = await User.findById(user.id).select("+passwordHash")
     if (!record || !(await verifyPassword(input.currentPassword, record.passwordHash))) {
       throw new AppError("Your current password is incorrect.")

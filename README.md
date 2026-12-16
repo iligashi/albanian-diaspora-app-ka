@@ -275,14 +275,14 @@ The app is a standard Next.js server and runs anywhere Node.js 20+ does (Vercel,
 
 Give the app its own database user with `readWrite` on its database only. The seed does not promote an account that already exists, so create the admin with an email nobody has signed up with. The live pilot's setup and open items are in [production deployment](docs/operations/production-deployment.md).
 
-The built-in rate limiter is in memory, which is fine for one instance. Move it to Redis before running several.
+Rate limits (sign-in, sign-up, two-step codes, password changes) are kept in MongoDB, so every instance counts the same attempts.
 
 ## Security
 
 - Sessions are signed JWTs in an **httpOnly, SameSite=Lax** cookie (secure in production) that name a server-side session, checked on every request: signing out, changing your password ("everywhere else") or an admin ends it at once. Nothing sensitive is kept in browser storage.
 - `middleware.ts` keeps each role in its own area, and every page and action also calls `requireUser()`, which re-reads the user so disabled accounts lose access immediately.
 - All input is validated with zod on the server. Every query is scoped to its owner, vendor or admin; other people's ids return "not found".
-- Passwords use bcrypt (cost 12). Login is rate limited and responds the same way for unknown emails.
+- Passwords use bcrypt (cost 12). Login is rate limited per address and email and per address, and responds the same way for unknown emails.
 - Post-login redirects only go to same-site paths (`//host` and `/\host` tricks are rejected).
 - Uploads are size-limited and type-checked by their bytes, never by file name, and are served with a sandboxing CSP so they can never run as a page.
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.
@@ -308,7 +308,6 @@ Found a vulnerability? Please email the maintainer rather than opening a public 
 - "Family at home" mode for relatives in Kosovo to request things themselves
 - Construction and property management, diaspora-season planning, associations, more countries
 - Product images in object storage
-- Redis-backed rate limiting for multi-instance deployments
 - End-to-end tests (Playwright) for the main flows
 
 ---

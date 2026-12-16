@@ -52,6 +52,7 @@ that module's application contract or react to its events.
 | Credentials | `users.passwordHash`, `SESSION_SECRET`, `CRON_SECRET` | bcrypt hashes; secrets come from env |
 | Two-step sign-in | `users.mfa`: encrypted authenticator secret, hashed recovery codes, last used time step | Never selected unless asked for; encrypted with `MFA_KEY` (AES-256-GCM) |
 | Audit log | `auditevents`: the admin's name, email, session and IP; the record's id; the reason they gave; small facts (new status, counts, error messages) | Admins only (admin → Audit log). Append-only, kept indefinitely as accountability evidence; never holds customers' contact details, only record ids |
+| Rate limits | `ratelimits`: a keyed hash of what was limited (e.g. address and email), a count and when the window ends | No emails or addresses stored; MongoDB deletes each window once it ends (15–60 minutes) |
 | Sessions | `sessions`: user, user agent (200 characters), sign-in and last-activity times, how it ended | Shown to the user in Settings; deleted when they expire (7 days). No IP addresses are stored |
 | Financial identifiers | `bills.accountNumber`, provider references | Stored in plain text and shown to the customer and admins |
 | Personal data, family in Kosovo | recipient name, phone, address, birthday, delivery photos, voice notes | Scoped to the owner, and to the vendor and admins of the order |

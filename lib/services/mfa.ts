@@ -3,7 +3,7 @@ import { decryptSecret, encryptSecret, hashRecoveryCode, newRecoveryCodes, recov
 import { matchTotp, newTotpSecret, otpauthUri } from "../auth/totp"
 import { env } from "../env"
 import { User } from "../models"
-import { rateLimit } from "../rate-limit"
+import { enforceRateLimit } from "../rate-limit"
 import { AppError, notify } from "./core"
 import { endUserSessions, recordCodeEntered } from "./sessions"
 
@@ -48,7 +48,7 @@ export async function beginMfaSetup(userId: string, now = new Date()) {
  * other session ends (they signed in without a code), and this one counts as verified.
  */
 export async function confirmMfaSetup(userId: string, sessionId: string, code: string, now = new Date()) {
-  limitAttempts(userId)
+  await limitAttempts(userId)
   const user = await User.findById(userId).select("+mfa.pendingSecret mfa.pendingAt mfa.enabledAt").lean()
   if (!user) throw new AppError("Account not found.")
   if (user.mfa?.enabledAt) throw new AppError("Two-step sign-in is already on.")
@@ -79,7 +79,7 @@ export async function confirmMfaSetup(userId: string, sessionId: string, code: s
  * too many were wrong.
  */
 export async function spendMfaCode(userId: string, code: string, now = new Date()): Promise<"app" | "recovery"> {
-  limitAttempts(userId)
+  await limitAttempts(userId)
   const user = await User.findById(userId).select("+mfa.secret +mfa.lastStep mfa.enabledAt").lean()
   if (!user?.mfa?.enabledAt || !user.mfa.secret) throw new AppError("Two-step sign-in isn't on for this account.")
   const typed = cleanCode(code)
@@ -150,6 +150,5 @@ export async function resetMfa(adminId: string, userId: string, now = new Date()
 const cleanCode = (code: string) => code.replace(/\s/g, "").slice(0, 20)
 
 function limitAttempts(userId: string) {
-  const limit = rateLimit(`mfa:${userId}`, ATTEMPTS, ATTEMPT_WINDOW_MS)
-  if (!limit.ok) throw new AppError(`Too many codes tried. Wait ${Math.ceil(limit.retryAfterSeconds / 60)} minutes and try again.`)
+  return enforceRateLimit(`mfa:${userId}`, ATTEMPTS, ATTEMPT_WINDOW_MS, (minutes) => `Too many codes tried. Wait ${minutes} minutes and try again.`)
 }

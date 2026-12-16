@@ -51,7 +51,7 @@ Its main gaps against the roadmap:
 | Payments | `lib/payments.ts` interface with one implementation, `test`, which approves everything |
 | Files | MongoDB GridFS bucket `media` |
 | Jobs | `GET /api/cron/daily` (bearer `CRON_SECRET`) runs plans, reminders, deadline alerts and payment/outbox recovery as separate steps (`lib/services/job-runs.ts`). Each run is recorded in `jobruns`; a failed step skips only the steps that depend on it, alerts admins once a day per step, and makes the route answer 500. `.github/workflows/scheduled-jobs.yml` calls it hourly. `/api/health/jobs` and the admin home page say whether it is keeping up. |
-| Rate limiting | In-memory fixed window, per process |
+| Rate limiting | Fixed window in MongoDB (`ratelimits`), shared by every instance |
 | Observability | `console.*` only; `/api/health` pings the DB and reports the deployed commit; `/api/health/jobs` reports the scheduled job; `.github/workflows/deploy-check.yml` smoke-checks every production deploy (`lib/ops/smoke.ts`) |
 | Backups | `npm run db:backup` / `db:restore` (`lib/ops/backup.ts`): logical, checksummed, GridFS included. No managed backups on the free tier; see `docs/operations/backups-and-recovery.md` |
 | CI | GitHub Actions: lint, typecheck, unit tests, integration tests (memory DB), build |
@@ -85,7 +85,7 @@ are enforced.
 ## 4. Authentication and sessions
 
 - **Login** (`app/(auth)/actions.ts`):
-  - Rate limited at 8 attempts per 15 minutes per IP and email.
+  - Rate limited at 8 attempts per 15 minutes per IP and email, and 40 per IP across emails; shared by every instance (DC-013).
   - Unknown emails are checked against a dummy hash, so timing doesn't reveal which emails exist.
   - `next` is validated by `safeRedirectPath`.
 - **Session:**
@@ -297,7 +297,7 @@ Each risk below was confirmed by reading the code. Severity is for a launch with
 | R9 | **Side effects run inline.** Notifications and refunds run inside the request after the state change. A failure surfaces as an error to the user even though the state did change, and nothing retries it. | `notify()` call sites | Medium | 23, 24 |
 | R10 | ~~No audit trail for refunds, settlements and vendor or user status changes~~ — done: admin MFA and step-up, and an append-only, hash-chained audit log (DC-013). Remaining: export to storage outside the database. | `lib/services/audit.ts` | Low | — |
 | R11 | **Indexes are built by Mongoose `autoIndex` at startup.** There is no migration framework. | `lib/models.ts` | Medium | Phase 1 |
-| R12 | **Rate limiting is per process,** so it's ineffective with more than one instance. | `lib/rate-limit.ts` | Medium | Phase 4 |
+| R12 | ~~Rate limiting is per process~~ — done: limits live in MongoDB and are shared by every instance (DC-013). | `lib/rate-limit.ts` | — | — |
 | R13 | **Vendor earnings are computed from mutable order totals,** filtered by `updatedAt`. There is no payable or settlement ledger. | `lib/vendor-queries.ts` | High (before payouts) | §5.6 |
 
 Things that are already in place and should be kept:
