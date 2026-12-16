@@ -70,7 +70,14 @@ export default async function VendorBookingPage({ params }: { params: Promise<{ 
                 ["Home notes", booking.recipient.notes],
                 ["When", `${formatDate(booking.date)}, ${booking.timeSlot}`],
                 ["Customer notes", booking.notes],
-                ["Your payout", <span key="payout" className="tabular font-semibold">{formatMoney(booking.priceCents)}</span>],
+                [
+                  "Your payout",
+                  ["declined", "cancelled", "payment_failed"].includes(booking.status) ? (
+                    "None, the booking didn't go ahead"
+                  ) : (
+                    <span key="payout" className="tabular font-semibold">{formatMoney(booking.priceCents)}</span>
+                  ),
+                ],
               ]}
             />
           </Section>

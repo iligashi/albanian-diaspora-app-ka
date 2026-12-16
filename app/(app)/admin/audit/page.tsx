@@ -3,7 +3,8 @@ import Link from "next/link"
 import { History } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
-import { JobRun, type AuditAction } from "@/lib/models"
+import { isValidObjectId } from "mongoose"
+import { Bill, Booking, GiftOrder, JobRun, User, Vendor, type AuditAction } from "@/lib/models"
 import { AUDIT_PAGE_SIZE, findAuditEvents } from "@/lib/services/audit"
 import { formatDateTime, singleParam } from "@/lib/utils"
 
@@ -46,6 +47,26 @@ async function lastChainCheck() {
  * data, newest first (DC-013). Entries can't be edited or removed, and the daily job checks
  * their hash chain.
  */
+/**
+ * What each entry was about, in words: a shop's name, a person's name, an order's
+ * reference. One query per kind for the whole page, not one per row.
+ */
+async function targetNames(targets: Array<{ kind: string; id?: string | null }>) {
+  const idsOf = (kind: string) => [...new Set(targets.filter((t) => t.kind === kind && t.id && isValidObjectId(t.id)).map((t) => t.id!))]
+  const [vendors, users, gifts, bills, bookings] = await Promise.all([
+    Vendor.find({ _id: { $in: idsOf("vendor") } }).select("businessName").lean(),
+    User.find({ _id: { $in: idsOf("user") } }).select("firstName lastName").lean(),
+    GiftOrder.find({ _id: { $in: idsOf("gift") } }).select("reference").lean(),
+    Bill.find({ _id: { $in: idsOf("bill") } }).select("reference").lean(),
+    Booking.find({ _id: { $in: idsOf("booking") } }).select("reference").lean(),
+  ])
+  return new Map<string | null | undefined, string>([
+    ...vendors.map((v) => [v._id.toString(), v.businessName] as const),
+    ...users.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`] as const),
+    ...[...gifts, ...bills, ...bookings].map((o) => [o._id.toString(), o.reference] as const),
+  ])
+}
+
 export default async function AdminAuditPage({ searchParams }: { searchParams: Promise<{ actor?: string | string[]; target?: string | string[]; before?: string | string[] }> }) {
   await requireUser("admin")
   const params = await searchParams
@@ -54,6 +75,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
   const before = Number(singleParam(params.before)) || undefined
   const [events, check] = await Promise.all([findAuditEvents({ actorId: actor, targetId: target, before }), lastChainCheck()])
   const filtered = Boolean(actor || target)
+  const names = await targetNames(events.map((e) => e.target))
   const older = events.length === AUDIT_PAGE_SIZE ? events[events.length - 1].seq : null
   const keep = new URLSearchParams({ ...(actor ? { actor } : {}), ...(target ? { target } : {}) })
 
@@ -114,6 +136,7 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
                     <td className="px-4 py-2">
                       {e.target.id ? (
                         <span className="flex flex-col">
+                          {names.get(e.target.id) && <span className="text-sm">{names.get(e.target.id)}</span>}
                           {e.target.kind === "gift" ? (
                             <Link href={`/admin/orders/${e.target.id}`} className="font-mono text-xs hover:underline">
                               {e.target.id}

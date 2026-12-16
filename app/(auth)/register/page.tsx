@@ -9,7 +9,9 @@ export default async function RegisterPage({ searchParams }: { searchParams: Pro
   return (
     <>
       <h1 className="text-2xl font-semibold">Create your account</h1>
-      <p className="mt-1 text-sm text-muted-foreground">Free to join. You only pay when you send something.</p>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {as === "vendor" ? "Free to join. You're paid for every order you complete." : "Free to join. You only pay when you send something."}
+      </p>
       {ref && as !== "vendor" ? (
         <p className="mt-4 rounded-lg bg-accent px-3 py-2 text-sm text-accent-foreground">
           You were invited by a friend. You both get €5 wallet credit after your first payment.

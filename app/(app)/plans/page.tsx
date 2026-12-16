@@ -3,8 +3,10 @@ import { CalendarClock, Gift, Receipt, Repeat, Wrench } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
 import { connectDB } from "@/lib/db"
-import { Recipient, Wallet } from "@/lib/models"
-import { formatMoney } from "@/lib/money"
+import { format, money } from "@/lib/domain/money"
+import { quoteBill, quoteBooking, quoteGift } from "@/lib/domain/pricing"
+import { Offering, Product, Recipient, Wallet } from "@/lib/models"
+import { currencyOf } from "@/lib/services/core"
 import { plansFor } from "@/lib/services/plans"
 import { formatDate } from "@/lib/utils"
 import { PlanControls } from "./plan-controls"
@@ -19,10 +21,21 @@ export default async function PlansPage() {
   await connectDB()
   const plans = await plansFor(user.id)
   const walletIds = plans.map((p) => p.payWith).filter((p) => p !== "card")
-  const [wallets, recipients] = await Promise.all([
+  const [wallets, recipients, products, offerings] = await Promise.all([
     Wallet.find({ _id: { $in: walletIds } }).select("name").lean(),
     Recipient.find({ owner: user.id }).select("_id").lean(),
+    Product.find({ _id: { $in: plans.flatMap((p) => p.gift?.productId ?? []) } }).select("name priceCents currency").lean(),
+    Offering.find({ _id: { $in: plans.flatMap((p) => p.booking?.offeringId ?? []) } }).select("title priceCents currency").lean(),
   ])
+  /** What one run costs at today's prices, fee included, as the checkout showed it. */
+  const perRun = (p: (typeof plans)[number]) => {
+    if (p.kind === "bill" && p.bill?.amountCents) return quoteBill(money(p.bill.amountCents, currencyOf(p))).total
+    const product = p.gift && products.find((x) => x._id.equals(p.gift!.productId!))
+    if (product) return quoteGift({ name: product.name, unitPrice: money(product.priceCents, currencyOf(product)) }, p.gift!.quantity ?? 1).total
+    const offering = p.booking && offerings.find((x) => x._id.equals(p.booking!.offeringId!))
+    if (offering) return quoteBooking({ title: offering.title, price: money(offering.priceCents, currencyOf(offering)) }).total
+    return null
+  }
   const walletName = (id: string) => (id === "card" ? "Card" : (wallets.find((w) => w._id.toString() === id)?.name ?? "Wallet"))
 
   return (
@@ -45,7 +58,8 @@ export default async function PlansPage() {
         <ul className="space-y-3">
           {plans.map((p) => {
             const Icon = KIND_ICON[p.kind]
-            const amount = p.kind === "bill" && p.bill?.amountCents ? ` · ${formatMoney(p.bill.amountCents)}` : ""
+            const cost = perRun(p)
+            const amount = cost ? ` · ${format(cost)} each time, fee included` : ""
             return (
               <li key={p._id.toString()} className="rounded-xl border bg-card p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
