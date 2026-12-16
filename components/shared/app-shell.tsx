@@ -4,6 +4,7 @@ import { useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+  History,
   BadgeCheck,
   Bell,
   CalendarDays,
@@ -57,6 +58,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   repeat: Repeat,
   chart: BarChart3,
   card: CreditCard,
+  history: History,
 }
 
 const ROLE_LABEL: Record<Role, string> = { customer: "Family account", vendor: "Vendor", admin: "Operations" }

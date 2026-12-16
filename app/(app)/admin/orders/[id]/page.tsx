@@ -3,12 +3,13 @@ import { notFound } from "next/navigation"
 import { ProofGallery, VoiceNote } from "@/components/shared/proof"
 import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
 import { PHOTO_CONCERN_LABELS } from "@/lib/domain/photo-checks"
 import { availableActions, giftFulfilmentMachine, MAX_REFUND_TRIES, refundMachine, type RefundStatus } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
-import { giftOrderDetail } from "@/lib/services/admin-orders"
+import { viewGiftOrder } from "@/lib/services/admin-orders"
 import { formatDate, formatDateTime, humanize } from "@/lib/utils"
 import { adminGiftAction, retryRefundAction } from "../../actions"
 import { AttentionBadge } from "../attention"
@@ -16,9 +17,9 @@ import { AttentionBadge } from "../attention"
 export const metadata: Metadata = { title: "Gift order" }
 
 export default async function AdminOrderPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const { id } = await params
-  const detail = await giftOrderDetail(id)
+  const detail = await viewGiftOrder(admin, id, await clientIp())
   if (!detail) notFound()
   const { order, customer, vendor, transactions, flaggedPhotos, attention, events } = detail
   const actions = order.fulfilmentStatus ? availableActions(giftFulfilmentMachine, order.fulfilmentStatus, "admin") : []

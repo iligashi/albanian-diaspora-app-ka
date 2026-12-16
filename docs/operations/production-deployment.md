@@ -27,6 +27,7 @@ Last checked: 2026-12-12, deployment of `main` at `4156df1`. Scheduler, deploy c
 | `ALLOW_TEST_PAYMENTS` | yes, `true` | **No longer read** (review finding DC-005): it used to let production take test payments. Delete it |
 | `TEST_WEBHOOK_SECRET` | no | Leave unset in production. Only for exercising the webhook inbox; a real provider will bring its own secret |
 | `MFA_KEY` | **no** | Set it (48 random bytes, base64url) before anyone turns on two-step sign-in, so rotating `SESSION_SECRET` doesn't lock them out. Never change it once set |
+| `AUDIT_KEY` | **no** | Set it (48 random bytes, base64url) so the audit log's chain doesn't depend on `SESSION_SECRET`. Entries made before it was set stay checkable while `SESSION_SECRET` is unchanged. Never change it once set |
 | `CRON_SECRET` | **no** | Needed before scheduling the job; the same value goes in the GitHub secret |
 | `CRON_INTERVAL_MINUTES` | no | Default `60`, matching the hourly workflow. Set `1440` if you use a daily scheduler instead |
 | `FEATURES` | no | Empty means gift delivery only, which is the launch scope |
@@ -52,3 +53,7 @@ The **Deploy check** workflow runs these automatically for every production depl
 - `GET /api/cron/daily` without a token returns `401`. A `500` here means the environment is incomplete; the runtime log names the missing variable.
 - Signing up creates a document in `diaspora-connect.users`.
 - A gift's order form says card payments aren't available yet on production, until a real provider exists. On a demo, every page starts with the "Demo site" banner and the form says "Test mode".
+
+## Audit log
+
+The app only ever adds to `auditevents`, and the daily job checks its hash chain; a broken chain fails the job's `auditLog` step and alerts admins. To stop the app's own database user from editing it directly too, give that user a custom Atlas role instead of `readWrite`: `find` and `insert` on `auditevents`, `readWrite` on every other collection (Atlas → Database Access → Custom Roles). Keep one separate user with full access for backups and incidents. Choosing and applying the role is the owner's call.

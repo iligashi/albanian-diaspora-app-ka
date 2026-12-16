@@ -542,3 +542,95 @@ describe("two-step sign-in", () => {
     assert.match((await auth.verifyLoginCode({}, form)).error ?? "", /timed out/)
   })
 })
+
+// ------------------------------------------------------------------ audit log (DC-013)
+
+describe("admin changes leave an audit trail", () => {
+  before(() => setFeatures(""))
+
+  it("a change is recorded as requested, then succeeded, by that admin", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const target = await M.User.create({ firstName: "Audit", lastName: "Target", email: "audit-target@demo.test", passwordHash: "x".repeat(60), role: "customer" })
+    await signInAs("admin")
+    const admin = (await M.User.findOne({ role: "admin" }).sort({ createdAt: 1 }).lean())!
+    const from = (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
+    assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "disabled")).ok, true)
+    const trail = await M.AuditEvent.find({ seq: { $gt: from } }).sort({ seq: 1 }).lean()
+    assert.deepEqual(
+      trail.map((e) => [e.action, e.outcome, e.target.id, e.actor.id.toString(), e.actor.ip]),
+      [
+        ["user.set_status", "requested", target._id.toString(), admin._id.toString(), "203.0.113.7"],
+        ["user.set_status", "succeeded", target._id.toString(), admin._id.toString(), "203.0.113.7"],
+      ],
+    )
+    assert.deepEqual(trail[0].details, { to: "disabled" })
+  })
+
+  it("a refusal for want of a fresh code is recorded, and nothing changes", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const target = await M.User.create({ firstName: "Audit", lastName: "Denied", email: "audit-denied@demo.test", passwordHash: "x".repeat(60), role: "customer" })
+    const u = await M.User.create({ firstName: "Stale", lastName: "Admin", email: "audit-stale-admin@demo.test", passwordHash: "x".repeat(60), role: "admin" })
+    const sid = await sessions.startSession(u._id.toString(), null)
+    const mfa = await import("./services/mfa")
+    const { secret } = await mfa.beginMfaSetup(u._id.toString())
+    await mfa.confirmMfaSetup(u._id.toString(), sid, hotp(base32Decode(secret), totpStep(new Date())), new Date())
+    await M.Session.updateOne({ _id: sid }, { $set: { stepUpAt: null } })
+    sessionToken = await token.signSession({ sub: u._id.toString(), sid, role: "admin", name: "Stale Admin" })
+    const from = (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
+    assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "disabled")).stepUp, true)
+    const trail = await M.AuditEvent.find({ seq: { $gt: from } }).sort({ seq: 1 }).lean()
+    assert.deepEqual(
+      trail.map((e) => e.outcome),
+      ["requested", "denied"],
+    )
+    assert.equal((await M.User.findById(target._id).lean())!.status, "active")
+  })
+
+  it("someone who isn't an admin is turned away before anything is recorded", async () => {
+    const adminActions = await import("../app/(app)/admin/actions")
+    const count = await M.AuditEvent.countDocuments()
+    for (const actor of ["customer", "vendor"] as const) {
+      await signInAs(actor)
+      assert.match(await outcomeOf(() => adminActions.setUserStatusAction(FAKE_ID, "disabled")), /^redirect:/)
+    }
+    assert.equal(await M.AuditEvent.countDocuments(), count)
+  })
+
+  it("the whole chain still checks out after every test above", async () => {
+    const audit = await import("./services/audit")
+    const check = await audit.verifyAuditChain()
+    assert.equal(check.ok, true, JSON.stringify(check))
+    assert.ok(check.entries > 0)
+  })
+})
+
+describe("admins opening customers' personal data are recorded", () => {
+  const viewer = { id: FAKE_ID, role: "admin" as const, firstName: "View", lastName: "Er" }
+  const since = async () => (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
+
+  it("the users list, with the search", async () => {
+    const { findUsers } = await import("./services/admin")
+    const from = await since()
+    const { users } = await findUsers(viewer, "customer", "  arben ", "203.0.113.9")
+    assert.equal(users.length, 1)
+    const viewed = await M.AuditEvent.find({ seq: { $gt: from } }).lean()
+    assert.deepEqual(
+      viewed.map((e) => [e.action, e.outcome, e.details, e.actor.ip]),
+      [["users.list", "viewed", { role: "customer", q: "arben", shown: 1 }, "203.0.113.9"]],
+    )
+  })
+
+  it("a gift order, which shows the customer's and recipient's contact details", async () => {
+    const { viewGiftOrder } = await import("./services/admin-orders")
+    const order = (await M.GiftOrder.findOne().lean())!
+    const from = await since()
+    assert.ok(await viewGiftOrder(viewer, order._id.toString()))
+    assert.equal(await viewGiftOrder(viewer, FAKE_ID), null)
+    const viewed = await M.AuditEvent.find({ seq: { $gt: from } }).lean()
+    assert.deepEqual(
+      viewed.map((e) => [e.action, e.target.id]),
+      [["gift.view", order._id.toString()]],
+      "a missing order isn't recorded as seen",
+    )
+  })
+})

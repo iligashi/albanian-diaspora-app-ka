@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto"
 import { connectDB } from "@/lib/db"
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
+import { checkAuditChain } from "@/lib/services/audit"
 import { releaseAbandonedBookingHolds } from "@/lib/services/booking-holds"
 import { escalateMissedDeadlines } from "@/lib/services/escalations"
 import { runJob } from "@/lib/services/job-runs"
@@ -55,6 +56,8 @@ export async function GET(request: Request) {
       },
       after: ["walletFundings"],
     },
+    // The admin audit log's hash chain; the head it reports ends up in this response, outside the database.
+    { name: "auditLog", run: () => checkAuditChain() },
   ])
   const body = Object.fromEntries(run.steps.map((s) => [s.name, s.outcome === "ok" ? s.result : { [s.outcome]: s.error }]))
   return Response.json(body, { status: run.ok ? 200 : 500 })

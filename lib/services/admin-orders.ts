@@ -13,6 +13,7 @@ import {
 import type { PhotoConcern } from "../domain/photo-checks"
 import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus } from "../domain/workflow"
 import { GiftOrder, Media, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
+import { recordView, type AuditActor } from "./audit"
 import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
 
@@ -156,6 +157,13 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
     })),
     truncated: matching.length > PAGE_SIZE || (opts.view !== "attention" && orders.length === PAGE_SIZE),
   }
+}
+
+/** The admin order page: the detail, recorded in the audit log as opened by this admin (it shows contact details). */
+export async function viewGiftOrder(viewer: AuditActor, id: string, ip?: string, now = new Date()) {
+  const detail = await giftOrderDetail(id, now)
+  if (detail) await recordView({ actor: viewer, action: "gift.view", target: { kind: "gift", id }, ip })
+  return detail
 }
 
 /** Everything support needs on one order: people, money movements, and who did what. */
