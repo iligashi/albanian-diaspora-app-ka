@@ -102,6 +102,10 @@ export async function saveRecipient(customerId: string, form: z.infer<typeof rec
     if (!(await Recipient.exists({ _id: editing.id, owner: customerId }))) throw new AppError("Family member not found.")
     throw new ConflictError(CHANGED_ELSEWHERE("This family member", "Close this window and open it again"))
   }
+  // A second click or a resent form would otherwise save the same person twice.
+  if (await Recipient.exists({ owner: customerId, fullName: input.fullName, phone: input.phone })) {
+    throw new AppError(`${input.fullName} is already in your family list.`)
+  }
   const count = await Recipient.countDocuments({ owner: customerId })
   if (count >= 25) throw new AppError("You can save up to 25 family members.")
   return Recipient.create({ ...input, owner: customerId })

@@ -107,6 +107,14 @@ describe("forms carry the version they were opened with", () => {
     assert.equal(await winners(["A 1", "B 2"].map((a) => orders.saveRecipient(arbenId, form(a) as never, { id, version: opened + 1 }))), 1)
   })
 
+  it("adding the same family member twice, like a double click, saves them once", async () => {
+    const known = (await M.Recipient.findOne({ owner: arbenId }).lean())!
+    const form = { fullName: "Drita Krasniqi", relationship: known.relationship, phone: "+383 44 111 222", city: known.city, addressLine: "Rr. Agim Ramadani 5", notes: undefined, birthdayMonth: undefined, birthdayDay: undefined }
+    await orders.saveRecipient(arbenId, form as never)
+    await assert.rejects(orders.saveRecipient(arbenId, form as never), /already in your family list/)
+    assert.equal(await M.Recipient.countDocuments({ owner: arbenId, fullName: "Drita Krasniqi" }), 1)
+  })
+
   it("the business profile needs the version once it exists, and refuses an old one", async () => {
     const vendor = (await M.Vendor.findOne({ user: floraUserId }).lean())!
     const form = (description: string) => ({ businessName: vendor.businessName, kind: vendor.kind, phone: vendor.phone, city: vendor.city, serviceCities: vendor.serviceCities, description })

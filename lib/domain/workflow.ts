@@ -386,6 +386,8 @@ export function findTransition<S extends string>(machine: Machine<S>, from: S, t
  */
 export function assertTransition<S extends string>(machine: Machine<S>, from: S, to: S, actor: Actor, note?: string, facts: GuardFacts = {}) {
   const transition = findTransition(machine, from, to, actor)
+  // Usually a second click or an old tab: say so plainly instead of naming the rule.
+  if (!transition && from === to) throw new TransitionError("not_allowed", `This ${machine.name} is already ${from.replace(/_/g, " ")}.`)
   if (!transition) {
     throw new TransitionError("not_allowed", `A ${actor} cannot move a ${machine.name} from "${from}" to "${to}".`)
   }
