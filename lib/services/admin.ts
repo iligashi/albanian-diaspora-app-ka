@@ -1,11 +1,30 @@
 import "server-only"
 import { billProviderName } from "../order-names"
 import { billMachine } from "../domain/workflow"
-import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc } from "../models"
+import { Bill, Booking, GiftOrder, User, Vendor, type BillDoc, type Role } from "../models"
 import { OPEN_BOOKING, OPEN_GIFT } from "../queries"
+import { recordView, type AuditActor } from "./audit"
 import { AppError, ConflictError, notify, notifyAdmins, transition } from "./core"
 import { refundNow } from "./refunds"
 import { endUserSessions } from "./sessions"
+
+/**
+ * The admin users page: up to 100 people with a role, newest first, optionally matching a
+ * name or email. Recorded in the audit log, since it lists names and email addresses.
+ */
+export async function findUsers(viewer: AuditActor, role: Role, q?: string, ip?: string) {
+  const search = q?.trim().slice(0, 60) || undefined
+  const escaped = search?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const users = await User.find({
+    role,
+    ...(escaped ? { $or: [{ email: new RegExp(escaped, "i") }, { firstName: new RegExp(escaped, "i") }, { lastName: new RegExp(escaped, "i") }] } : {}),
+  })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean()
+  await recordView({ actor: viewer, action: "users.list", target: { kind: "list", id: "users" }, details: { role, q: search, shown: users.length }, ip })
+  return { users, search }
+}
 
 export async function settleBill(billId: string, settlementReference: string, by?: string) {
   const bill = await Bill.findById(billId).lean<BillDoc>()

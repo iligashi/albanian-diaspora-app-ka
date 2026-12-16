@@ -1,8 +1,9 @@
 import type { Metadata } from "next"
 import { SubNav } from "@/components/shared/filters"
 import { PageHeader } from "@/components/shared/primitives"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
-import { User } from "@/lib/models"
+import { findUsers } from "@/lib/services/admin"
 import { formatDate, humanize, singleParam } from "@/lib/utils"
 import { ResetMfaButton, SignOutEverywhereButton, UserStatusButton } from "./user-status-button"
 
@@ -16,15 +17,7 @@ export default async function AdminUsersPage({ searchParams }: { searchParams: P
   const raw = singleParam(params.role)
   const q = singleParam(params.q)
   const role = ROLES.includes(raw as (typeof ROLES)[number]) ? (raw as (typeof ROLES)[number]) : "customer"
-  const search = q?.trim().slice(0, 60)
-  const escaped = search?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  const users = await User.find({
-    role,
-    ...(escaped ? { $or: [{ email: new RegExp(escaped, "i") }, { firstName: new RegExp(escaped, "i") }, { lastName: new RegExp(escaped, "i") }] } : {}),
-  })
-    .sort({ createdAt: -1 })
-    .limit(100)
-    .lean()
+  const { users, search } = await findUsers(admin, role, q, await clientIp())
 
   return (
     <>

@@ -1,9 +1,10 @@
 "use server"
 
-import { cookies, headers } from "next/headers"
+import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { hashPassword, verifyAgainstDummy, verifyPassword } from "@/lib/auth/password"
+import { clientIp } from "@/lib/auth/client-ip"
 import { safeRedirectPath } from "@/lib/auth/redirect"
 import { createSession, destroySession } from "@/lib/auth/session"
 import { homeFor, MFA_CHALLENGE_COOKIE, MFA_CHALLENGE_SECONDS, signMfaChallenge, verifyMfaChallenge } from "@/lib/auth/token"
@@ -14,11 +15,6 @@ import { rateLimit } from "@/lib/rate-limit"
 import { AppError } from "@/lib/services/core"
 import { spendMfaCode } from "@/lib/services/mfa"
 import { loginSchema, mfaCodeSchema, registerSchema } from "@/lib/validation"
-
-async function clientIp() {
-  const h = await headers()
-  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "local"
-}
 
 export async function login(_: ActionState, formData: FormData): Promise<ActionState> {
   let destination = "/"

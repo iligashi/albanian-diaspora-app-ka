@@ -26,6 +26,12 @@ const schema = z.object({
    * lock out everyone with two-step sign-in. Secrets made before it was set keep working.
    */
   MFA_KEY: z.string().min(32, "MFA_KEY must be at least 32 characters").optional(),
+  /**
+   * Keys the audit log's hash chain (lib/services/audit.ts), so someone who can write to the
+   * database can't rewrite history without it showing. Unset, a key derived from SESSION_SECRET
+   * is used; set it so rotating SESSION_SECRET doesn't make older entries unverifiable.
+   */
+  AUDIT_KEY: z.string().min(32, "AUDIT_KEY must be at least 32 characters").optional(),
   /** Protects /api/cron/daily (recurring plans, reminders). Leave unset to disable the endpoint. */
   CRON_SECRET: z.string().min(24, "CRON_SECRET must be at least 24 characters").optional(),
   /**

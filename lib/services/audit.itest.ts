@@ -1,0 +1,249 @@
+/**
+ * The admin audit log (DC-013) against a real (in-memory) MongoDB: entries are numbered and
+ * chained, can't be changed through the app, and changes made behind its back (straight to
+ * the collection) are caught by the chain check. Run with `npm run test:integration`.
+ */
+import { after, before, beforeEach, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import mongoose from "mongoose"
+import { MongoMemoryServer } from "mongodb-memory-server"
+
+process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
+process.env.MONGODB_URI ??= "mongodb://unused"
+
+let M: typeof import("../models")
+let audit: typeof import("./audit")
+let core: typeof import("./core")
+let server: MongoMemoryServer
+
+const ADMIN = { id: new mongoose.Types.ObjectId().toString(), role: "admin" as const, firstName: "Ada", lastName: "Admin", email: "ada@demo.test", sessionId: "s-1" }
+const entry = (id = "65f000000000000000000001") => ({ actor: ADMIN, action: "user.set_status" as const, target: { kind: "user" as const, id }, ip: "203.0.113.7" })
+/** Behind the app's back, as someone with database access would. */
+const raw = () => M.AuditEvent.collection
+
+before(async () => {
+  M = await import("../models")
+  audit = await import("./audit")
+  core = await import("./core")
+  server = await MongoMemoryServer.create()
+  await mongoose.connect(server.getUri("audit-tests"))
+  await M.AuditEvent.syncIndexes()
+})
+
+after(async () => {
+  await mongoose.disconnect()
+  await server.stop()
+})
+
+beforeEach(async () => {
+  await raw().deleteMany({})
+})
+
+describe("the audit chain", () => {
+  it("numbers entries from 1 and links each to the one before", async () => {
+    for (let i = 0; i < 3; i++) await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    const all = await M.AuditEvent.find().sort({ seq: 1 }).lean()
+    assert.deepEqual(
+      all.map((e) => e.seq),
+      [1, 2, 3],
+    )
+    assert.equal(all[0].prevHash, "genesis")
+    assert.equal(all[1].prevHash, all[0].hash)
+    assert.equal(all[2].prevHash, all[1].hash)
+    assert.deepEqual(await audit.verifyAuditChain(), { ok: true, entries: 3, head: all[2].hash })
+  })
+
+  it("an empty log checks out", async () => {
+    assert.deepEqual(await audit.verifyAuditChain(), { ok: true, entries: 0, head: null })
+  })
+
+  it("a burst of appends on one server still makes one unbroken chain", async () => {
+    await Promise.all(Array.from({ length: 50 }, () => audit.recordAudit({ ...entry(), outcome: "viewed" })))
+    const seqs = (await M.AuditEvent.find().sort({ seq: 1 }).lean()).map((e) => e.seq)
+    assert.deepEqual(
+      seqs,
+      Array.from({ length: 50 }, (_, i) => i + 1),
+    )
+    assert.equal((await audit.verifyAuditChain()).ok, true)
+  })
+
+  it("appends from several servers at once still make one chain", async () => {
+    // Fresh copies of the module stand in for separate servers: they don't share a queue.
+    const servers = await Promise.all(Array.from({ length: 4 }, (_, i) => import(`./audit?server=${i}`) as Promise<typeof import("./audit")>))
+    assert.notEqual(servers[0].recordAudit, servers[1].recordAudit, "separate module copies")
+    await Promise.all(servers.flatMap((s) => Array.from({ length: 3 }, () => s.recordAudit({ ...entry(), outcome: "viewed" }))))
+    assert.equal(await M.AuditEvent.countDocuments(), 12)
+    assert.equal((await audit.verifyAuditChain()).ok, true)
+  })
+
+  it("the app can't change or remove entries", async () => {
+    await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    const refused = /append-only/
+    await assert.rejects(M.AuditEvent.updateOne({ seq: 1 }, { $set: { reason: "x" } }), refused)
+    await assert.rejects(M.AuditEvent.updateMany({}, { $set: { reason: "x" } }), refused)
+    await assert.rejects(M.AuditEvent.findOneAndUpdate({ seq: 1 }, { $set: { reason: "x" } }), refused)
+    await assert.rejects(M.AuditEvent.replaceOne({ seq: 1 }, {}), refused)
+    await assert.rejects(M.AuditEvent.deleteOne({ seq: 1 }), refused)
+    await assert.rejects(M.AuditEvent.deleteMany({}), refused)
+    await assert.rejects(M.AuditEvent.findOneAndDelete({ seq: 1 }), refused)
+    await assert.rejects(M.AuditEvent.bulkWrite([{ deleteOne: { filter: { seq: 1 } } }]), refused)
+    const doc = (await M.AuditEvent.findOne({ seq: 1 }))!
+    doc.reason = "rewritten"
+    await assert.rejects(doc.save(), refused)
+    await assert.rejects(doc.deleteOne(), refused)
+    assert.equal(await M.AuditEvent.countDocuments(), 1)
+    assert.equal((await M.AuditEvent.findOne({ seq: 1 }).lean())!.reason, undefined)
+  })
+})
+
+describe("changes made straight to the database are caught", () => {
+  beforeEach(async () => {
+    for (let i = 0; i < 4; i++) await audit.recordAudit({ ...entry(), outcome: "viewed", reason: `entry ${i + 1}` })
+  })
+
+  it("an edited entry", async () => {
+    await raw().updateOne({ seq: 2 }, { $set: { reason: "nothing to see" } })
+    const check = await audit.verifyAuditChain()
+    assert.equal(check.ok, false)
+    assert.ok(!check.ok && check.brokenAt === 2 && /changed after it was written/.test(check.problem), JSON.stringify(check))
+  })
+
+  it("an edited actor, deep inside the entry", async () => {
+    await raw().updateOne({ seq: 3 }, { $set: { "actor.email": "someone-else@demo.test" } })
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 3, JSON.stringify(check))
+  })
+
+  it("a removed entry", async () => {
+    await raw().deleteOne({ seq: 2 })
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 3 && /missing/.test(check.problem), JSON.stringify(check))
+  })
+
+  it("a removed entry, renumbered to hide the gap", async () => {
+    await raw().deleteOne({ seq: 2 })
+    await raw().updateOne({ seq: 3 }, { $set: { seq: 2 } })
+    await raw().updateOne({ seq: 4 }, { $set: { seq: 3 } })
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 2, JSON.stringify(check))
+  })
+
+  it("an entry with its hash recomputed without the key", async () => {
+    const { createHash } = await import("node:crypto")
+    await raw().updateOne({ seq: 4 }, { $set: { reason: "forged", hash: createHash("sha256").update("forged").digest("base64url") } })
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 4, JSON.stringify(check))
+  })
+
+  it("an entry copied in from another copy of the log made with the same key", async () => {
+    const copied = (await raw().findOne({ seq: 2 }))!
+    await raw().deleteMany({})
+    for (let i = 0; i < 4; i++) await audit.recordAudit({ ...entry(), outcome: "viewed", reason: `other ${i + 1}` })
+    await raw().deleteOne({ seq: 2 })
+    await raw().insertOne(copied)
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 2 && /doesn't follow on/.test(check.problem), JSON.stringify(check))
+  })
+
+  it("the daily job's step fails, so support is alerted", async () => {
+    await assert.doesNotReject(audit.checkAuditChain())
+    await raw().updateOne({ seq: 1 }, { $set: { outcome: "succeeded" } })
+    await assert.rejects(audit.checkAuditChain(), /Audit log broken at entry 1/)
+  })
+})
+
+describe("keys", () => {
+  it("entries made before AUDIT_KEY was set still check out after", async () => {
+    await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    process.env.AUDIT_KEY = "audit-key-for-tests-audit-key-for-tests"
+    try {
+      await audit.recordAudit({ ...entry(), outcome: "viewed" })
+      const keys = (await M.AuditEvent.find().sort({ seq: 1 }).lean()).map((e) => e.keyId)
+      assert.deepEqual(keys, ["s", "a"])
+      assert.equal((await audit.verifyAuditChain()).ok, true)
+    } finally {
+      delete process.env.AUDIT_KEY
+    }
+    // Without AUDIT_KEY its entries can't be checked, which is reported, not passed.
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok && check.brokenAt === 2 && /AUDIT_KEY is needed/.test(check.problem), JSON.stringify(check))
+  })
+})
+
+describe("audited admin changes", () => {
+  it("records the request, then the outcome pointing back at it", async () => {
+    const result = await audit.audited({ ...entry(), reason: "  fraud report " }, async () => 3, (n) => ({ sessionsEnded: n }))
+    assert.equal(result, 3)
+    const [requested, succeeded] = await M.AuditEvent.find().sort({ seq: 1 }).lean()
+    assert.equal(requested.outcome, "requested")
+    assert.equal(requested.reason, "  fraud report ")
+    assert.equal(requested.actor.email, "ada@demo.test")
+    assert.equal(requested.actor.ip, "203.0.113.7")
+    assert.equal(succeeded.outcome, "succeeded")
+    assert.equal(succeeded.of, 1)
+    assert.deepEqual(succeeded.details, { sessionsEnded: 3 })
+  })
+
+  it("a refusal for want of a fresh code is recorded as denied", async () => {
+    await assert.rejects(
+      audit.audited(entry(), async () => {
+        throw new core.StepUpRequired()
+      }),
+      core.StepUpRequired,
+    )
+    const outcomes = (await M.AuditEvent.find().sort({ seq: 1 }).lean()).map((e) => [e.outcome, e.details])
+    assert.deepEqual(outcomes, [
+      ["requested", undefined],
+      ["denied", { reason: "step_up_required" }],
+    ])
+  })
+
+  it("a failure is recorded with what the admin was told, not internals", async () => {
+    await assert.rejects(
+      audit.audited(entry(), async () => {
+        throw new core.AppError("That order can't be cancelled now.")
+      }),
+    )
+    await assert.rejects(
+      audit.audited(entry(), async () => {
+        throw new Error("connection string mongodb://user:secret@host")
+      }),
+    )
+    const failed = await M.AuditEvent.find({ outcome: "failed" }).sort({ seq: 1 }).lean()
+    assert.deepEqual(
+      failed.map((e) => e.details),
+      [{ error: "That order can't be cancelled now." }, { error: "Unexpected error" }],
+    )
+  })
+
+  it("nothing happens if the request can't be recorded", async () => {
+    let ran = false
+    await assert.rejects(
+      audit.audited({ ...entry(), actor: { ...ADMIN, id: "not-an-id" } }, async () => {
+        ran = true
+      }),
+    )
+    assert.equal(ran, false)
+    assert.equal(await M.AuditEvent.countDocuments(), 0)
+  })
+
+  it("a view that can't be recorded doesn't break the page", async () => {
+    await assert.doesNotReject(audit.recordView({ ...entry(), actor: { ...ADMIN, id: "not-an-id" } }))
+  })
+
+  it("long input is clipped, and the page filters by admin and record", async () => {
+    await audit.recordAudit({ ...entry("x".repeat(500)), outcome: "viewed", reason: "r".repeat(1000) })
+    await audit.recordAudit({ ...entry("65f000000000000000000002"), outcome: "viewed" })
+    const [clipped] = await M.AuditEvent.find({ seq: 1 }).lean()
+    assert.equal(clipped.target.id!.length, 64)
+    assert.equal(clipped.reason!.length, 300)
+    assert.equal((await audit.findAuditEvents({ targetId: "65f000000000000000000002" })).length, 1)
+    assert.equal((await audit.findAuditEvents({ actorId: ADMIN.id })).length, 2)
+    assert.equal((await audit.findAuditEvents({ actorId: new mongoose.Types.ObjectId().toString() })).length, 0)
+    assert.deepEqual(
+      (await audit.findAuditEvents({ before: 2 })).map((e) => e.seq),
+      [1],
+    )
+    assert.equal((await audit.verifyAuditChain()).ok, true)
+  })
+})

@@ -18,6 +18,7 @@ export type NavIcon =
   | "repeat"
   | "chart"
   | "card"
+  | "history"
 
 export const NAV: Record<Role, NavItem[]> = {
   customer: [
@@ -45,6 +46,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { href: "/admin/refunds", label: "Refunds", icon: "card" },
     { href: "/admin/vendors", label: "Vendors", icon: "store" },
     { href: "/admin/users", label: "Users", icon: "shield" },
+    { href: "/admin/audit", label: "Audit log", icon: "history" },
   ],
 }
 

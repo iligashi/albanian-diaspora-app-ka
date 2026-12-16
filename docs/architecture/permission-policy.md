@@ -49,6 +49,8 @@ Key:
 
 **Admin area and step-up (DC-013).** Outside local development, `requireUser("admin")` also needs two-step sign-in on and a code entered for the session; otherwise it sends the admin to set it up (`/settings#security`). Actions marked *step-up* also need a code entered within the last 15 minutes (`requireStepUp`, at sign-in or at `/confirm`); without one they return `stepUp: true` and change nothing.
 
+**Audit log (DC-013).** Every action in `app/(app)/admin/actions.ts` runs through `audited` (`lib/services/audit.ts`) after `requireUser("admin")`: a "requested" entry first, then how it ended. The step-up check runs inside, so refusals are recorded as "denied"; non-admins are turned away before anything is written. The users list and a gift order's page record that they were opened. Admin → Audit log (`/admin/audit`) shows the entries.
+
 ## Pages
 
 Each area of the app belongs to one role. The middleware sends everyone else to their own home page, and the page calls `requireUser` with the same role.

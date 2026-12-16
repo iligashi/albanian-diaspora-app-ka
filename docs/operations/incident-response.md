@@ -68,6 +68,10 @@ Admin → Users → **Sign out everywhere** ends every session of that person at
 
 The person signs in with one of their recovery codes, then in Settings turns two-step sign-in off and on again with the new phone (admins: make new recovery codes too). With no recovery codes left, another admin checks it's really them (a call, not email) and uses **Reset two-step** in admin → Users; they then sign in with their password and set it up again. With a single admin and no codes, it can only be cleared in the database: `db.users.updateOne({ email: "<admin email>" }, { $unset: { mfa: "" } })`.
 
+### The audit log chain is broken
+
+The daily job's `auditLog` step names the first bad entry ("changed after it was written", "missing", "doesn't follow on"). Treat it as a possible intrusion with database access: don't edit the collection, take a backup now (`npm run db:backup`), and compare the entries around that number with the last good backup (`npm run db:restore -- <dir> --to <scratch uri>`, without `--apply` against production). Rotate the database password. The app keeps working: new entries are added on top of the broken one, and the step keeps failing until the cause is understood. Write down what was found in the incident log.
+
 ### A secret leaked
 
 Rotate it immediately, then look for misuse in the logs.
@@ -75,6 +79,7 @@ Rotate it immediately, then look for misuse in the logs.
 | Secret | Rotate in | Effect |
 | --- | --- | --- |
 | `SESSION_SECRET` | Vercel, then redeploy | Everyone is signed out. While `MFA_KEY` isn't set, it also locks out everyone with two-step sign-in: set `MFA_KEY` before anyone sets it up |
+| `AUDIT_KEY` | Not rotatable today | Changing it makes every entry made under it fail the chain check. While it isn't set, rotating `SESSION_SECRET` does the same |
 | `MFA_KEY` | Not rotatable today | Changing it locks out everyone who set up two-step sign-in under it until an admin resets theirs (or a database update clears `mfa`) |
 | `CRON_SECRET` | Vercel (redeploy) and the GitHub `CRON_SECRET` secret | None, once both match |
 | Database password | Atlas → Database Access, then `MONGODB_URI` on Vercel (redeploy) | Brief downtime between the two |

@@ -949,6 +949,131 @@ planRunSchema.index({ status: 1, leaseUntil: 1 })
 export type PlanRunDoc = InferSchemaType<typeof planRunSchema> & { _id: Types.ObjectId }
 export const PlanRun = model("PlanRun", planRunSchema)
 
+// ---------------------------------------------------------------- audit log
+
+/** What an admin did or looked at (DC-013). Names are "subject.verb". */
+export const AUDIT_ACTIONS = [
+  "bill.settle",
+  "bill.refund",
+  "vendor.set_status",
+  "gift.update",
+  "booking.update",
+  "refund.retry",
+  "user.set_status",
+  "user.sign_out_everywhere",
+  "user.reset_mfa",
+  "jobs.run",
+  "gift.view",
+  "users.list",
+] as const;
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+/**
+ * "requested" is written before a change is attempted (if it can't be written, the change
+ * doesn't happen); its outcome follows as a separate entry pointing back at it ("of").
+ */
+export const AUDIT_OUTCOMES = [
+  "requested",
+  "succeeded",
+  "failed",
+  "denied",
+  "viewed",
+] as const;
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
+export const AUDIT_TARGET_KINDS = [
+  "bill",
+  "vendor",
+  "gift",
+  "booking",
+  "user",
+  "job",
+  "list",
+] as const;
+export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number];
+
+/**
+ * The admin audit log: append-only and hash-chained. Each entry carries the keyed hash of
+ * the one before it (lib/services/audit.ts), so editing, removing or reordering entries
+ * directly in the database breaks the chain, which the daily job checks. Through the app,
+ * entries can only be added: every update and delete is refused below. Never expires.
+ */
+const auditEventSchema = new Schema(
+  {
+    seq: { type: Number, required: true, min: 1 },
+    at: { type: Date, required: true },
+    actor: {
+      type: new Schema(
+        {
+          id: { type: Schema.Types.ObjectId, ref: "User", required: true },
+          role: { type: String, enum: ROLES, required: true },
+          /** Name and email when it happened, so the entry still reads right if they change. */
+          name: { type: String, maxlength: 120 },
+          email: { type: String, maxlength: 200 },
+          sessionId: { type: String, maxlength: 64 },
+          ip: { type: String, maxlength: 64 },
+        },
+        { _id: false },
+      ),
+      required: true,
+    },
+    action: { type: String, enum: AUDIT_ACTIONS, required: true },
+    outcome: { type: String, enum: AUDIT_OUTCOMES, required: true },
+    target: {
+      type: new Schema(
+        {
+          kind: { type: String, enum: AUDIT_TARGET_KINDS, required: true },
+          id: { type: String, maxlength: 64 },
+        },
+        { _id: false },
+      ),
+      required: true,
+    },
+    /** For an outcome: the seq of the "requested" entry it answers. */
+    of: Number,
+    /** The reason or note the admin gave. */
+    reason: { type: String, maxlength: 300 },
+    /** Small facts: the new status, a count, an error message. */
+    details: Schema.Types.Mixed,
+    /** Which key made the hash ("a" for AUDIT_KEY, "s" for SESSION_SECRET). */
+    keyId: { type: String, enum: ["a", "s"], required: true },
+    prevHash: { type: String, required: true },
+    hash: { type: String, required: true },
+  },
+  { timestamps: false, versionKey: false, minimize: false },
+);
+auditEventSchema.index({ seq: 1 }, { unique: true });
+auditEventSchema.index({ "actor.id": 1, seq: -1 });
+auditEventSchema.index({ "target.id": 1, seq: -1 });
+
+const AUDIT_IS_APPEND_ONLY =
+  "The audit log is append-only: entries can't be changed or removed.";
+for (const op of [
+  "updateOne",
+  "updateMany",
+  "findOneAndUpdate",
+  "findOneAndReplace",
+  "replaceOne",
+  "deleteOne",
+  "deleteMany",
+  "findOneAndDelete",
+] as const) {
+  auditEventSchema.pre(op, { document: false, query: true }, () => {
+    throw new Error(AUDIT_IS_APPEND_ONLY);
+  });
+}
+auditEventSchema.pre("deleteOne", { document: true, query: false }, () => {
+  throw new Error(AUDIT_IS_APPEND_ONLY);
+});
+auditEventSchema.pre("save", function () {
+  if (!this.isNew) throw new Error(AUDIT_IS_APPEND_ONLY);
+});
+auditEventSchema.pre("bulkWrite", () => {
+  throw new Error(AUDIT_IS_APPEND_ONLY);
+});
+export type AuditEventDoc = InferSchemaType<typeof auditEventSchema> & {
+  _id: Types.ObjectId;
+};
+export const AuditEvent = model("AuditEvent", auditEventSchema);
+
 // ---------------------------------------------------------------- scheduled jobs
 
 /**
