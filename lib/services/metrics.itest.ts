@@ -1,0 +1,156 @@
+/**
+ * The admin metrics page's numbers (DC-014), against a real (in-memory) MongoDB. Orders are
+ * written straight to the collection with known dates and histories, so every expected
+ * number below can be worked out by hand. Run with `npm run test:integration`.
+ */
+import { after, before, describe, it } from "node:test"
+import assert from "node:assert/strict"
+import mongoose, { Types } from "mongoose"
+import { MongoMemoryServer } from "mongodb-memory-server"
+
+process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
+process.env.MONGODB_URI ??= "mongodb://unused"
+
+let M: typeof import("../models")
+let metrics: typeof import("./metrics")
+let server: MongoMemoryServer
+
+const NOW = new Date("2026-12-16T12:00:00Z")
+const daysAgo = (d: number, hours = 0) => new Date(NOW.getTime() - d * 86_400_000 + hours * 3_600_000)
+const hoursAfter = (at: Date, h: number) => new Date(at.getTime() + h * 3_600_000)
+
+const ana = new Types.ObjectId()
+const ben = new Types.ObjectId()
+const cara = new Types.ObjectId()
+const flora = new Types.ObjectId()
+const pasta = new Types.ObjectId()
+
+let n = 0
+function gift(o: { customer: Types.ObjectId; vendor: Types.ObjectId; vendorName: string; at: Date; payment: string; fulfilment?: string; total?: number; fee?: number; acceptedAfter?: number; deliveredAfter?: number; late?: boolean; refund?: string }) {
+  const events: { status: string; actor: string; at: Date }[] = [{ status: "awaiting_payment", actor: "customer", at: o.at }]
+  if (o.payment !== "awaiting_payment" && o.payment !== "payment_failed") events.push({ status: "paid", actor: "system", at: hoursAfter(o.at, 1) })
+  if (o.acceptedAfter !== undefined) events.push({ status: "accepted", actor: "vendor", at: hoursAfter(o.at, 1 + o.acceptedAfter) })
+  if (o.deliveredAfter !== undefined) events.push({ status: "delivered", actor: "vendor", at: hoursAfter(o.at, 1 + o.deliveredAfter) })
+  return {
+    reference: `G-${++n}`,
+    customer: o.customer,
+    vendor: o.vendor,
+    vendorName: o.vendorName,
+    currency: "EUR",
+    totalCents: o.total ?? 5_000,
+    feeCents: o.fee ?? 500,
+    subtotalCents: (o.total ?? 5_000) - (o.fee ?? 500),
+    paymentStatus: o.payment,
+    ...(o.fulfilment && { fulfilmentStatus: o.fulfilment }),
+    ...(o.refund && { refundStatus: o.refund }),
+    escalations: o.late ? [{ deadline: "delivery", at: hoursAfter(o.at, 30) }] : [],
+    events,
+    createdAt: o.at,
+    updatedAt: o.at,
+  }
+}
+
+before(async () => {
+  M = await import("../models")
+  metrics = await import("./metrics")
+  server = await MongoMemoryServer.create()
+  await mongoose.connect(server.getUri("metrics-tests"))
+  // Build the indexes first, so the documents below meet the same unique rules as real ones.
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()))
+
+  await M.GiftOrder.collection.insertMany([
+    // The last 7 days: 5 placed, 4 paid, 2 delivered (one late), 1 refunded.
+    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(1), payment: "paid", fulfilment: "delivered", acceptedAfter: 2, deliveredAfter: 20 }),
+    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(2), payment: "paid", fulfilment: "delivered", acceptedAfter: 4, deliveredAfter: 40, late: true, total: 7_000, fee: 700 }),
+    // 23:30 UTC on 13 Dec is already 14 Dec in Prishtina.
+    gift({ customer: ben, vendor: pasta, vendorName: "Pasta", at: daysAgo(3, 11.5), payment: "paid", fulfilment: "accepted", acceptedAfter: 6 }),
+    gift({ customer: ben, vendor: pasta, vendorName: "Pasta", at: daysAgo(4), payment: "refunded", fulfilment: "rejected", refund: "refund_completed" }),
+    gift({ customer: cara, vendor: flora, vendorName: "Flora", at: daysAgo(5), payment: "awaiting_payment" }),
+    // The 7 days before: 2 placed, 1 paid.
+    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(9), payment: "paid", fulfilment: "delivered", acceptedAfter: 1, deliveredAfter: 10, total: 4_000, fee: 400 }),
+    gift({ customer: cara, vendor: flora, vendorName: "Flora", at: daysAgo(10), payment: "payment_failed" }),
+    // Older, and an open refund that support still has to clear.
+    gift({ customer: cara, vendor: pasta, vendorName: "Pasta", at: daysAgo(60), payment: "paid", fulfilment: "cancelled", refund: "refund_failed" }),
+  ])
+  const attempt = (status: string, at: Date) => ({ type: "charge", status, createdAt: at, updatedAt: at, amountCents: 5_000, currency: "EUR", idempotencyKey: new Types.ObjectId().toString() })
+  await M.PaymentAttempt.collection.insertMany([attempt("succeeded", daysAgo(1)), attempt("succeeded", daysAgo(2)), attempt("succeeded", daysAgo(3)), attempt("failed", daysAgo(3)), attempt("unknown", daysAgo(5)), attempt("failed", daysAgo(9))])
+  await M.Transaction.collection.insertMany([{ type: "refund", status: "succeeded", amountCents: 5_000, currency: "EUR", createdAt: daysAgo(4) }, { type: "refund", status: "succeeded", amountCents: 9_999, currency: "EUR", createdAt: daysAgo(40) }])
+  const user = (role: string, at: Date) => ({ role, email: `${new Types.ObjectId()}@demo.test`, createdAt: at })
+  await M.User.collection.insertMany([user("customer", daysAgo(1)), user("customer", daysAgo(6)), user("vendor", daysAgo(2)), user("customer", daysAgo(8))])
+  await M.Vendor.collection.insertMany(["approved", "approved", "pending"].map((status) => ({ status, user: new Types.ObjectId() })))
+  await M.OutboxEvent.collection.insertMany(["failed", "done"].map((status) => ({ status, eventId: new Types.ObjectId().toString() })))
+  await M.ProviderEvent.collection.insertMany(["dead_letter", "processed"].map((status) => ({ status, provider: "test", eventId: new Types.ObjectId().toString() })))
+})
+
+after(async () => {
+  await mongoose.disconnect()
+  await server.stop()
+})
+
+describe("business metrics", () => {
+  it("counts the period's gift orders and compares with the period before", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.deepEqual(
+      [m.gifts.placed, m.gifts.paid, m.gifts.delivered, m.gifts.rejected, m.gifts.refunded, m.gifts.missedDeadline, m.gifts.deliveredLate],
+      [5, 4, 2, 1, 1, 1, 1],
+    )
+    assert.equal(m.gifts.paymentConversion, 4 / 5)
+    assert.equal(m.gifts.onTime, 1 / 2)
+    assert.equal(m.gifts.change.placed, (5 - 2) / 2)
+    assert.equal(m.gifts.change.paid, (4 - 1) / 1)
+  })
+
+  it("medians from payment to acceptance and to delivery, from the orders' history", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.equal(m.gifts.hoursToAccept, 4) // 2, 4, 6
+    assert.equal(m.gifts.hoursToDeliver, 30) // 20, 40
+  })
+
+  it("money: sales of paid orders, fees kept only on those not refunded", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.deepEqual(m.money.gmv, { EUR: 5_000 + 7_000 + 5_000 + 5_000 })
+    assert.deepEqual(m.money.fees, { EUR: 500 + 700 + 500 })
+    assert.deepEqual(m.money.refunded, { EUR: 5_000 })
+    assert.equal(m.money.gmvChange.EUR, (22_000 - 4_000) / 4_000)
+  })
+
+  it("payments, customers, shops and the backlog", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.deepEqual(m.payments, { succeeded: 3, failed: 1, unknown: 1, pending: 0, failureRate: 1 / 4 })
+    assert.deepEqual(m.customers, { signups: 2, signupsChange: (2 - 1) / 1, active: 3, repeat: 2 })
+    assert.deepEqual(m.vendors, { approved: 2, pending: 1, suspended: 0 })
+    assert.deepEqual(m.backlog, { openRefunds: 1, failedOutbox: 1, providerEvents: 1, unknownPayments: 1, pendingVendors: 1 })
+  })
+
+  it("top shops by paid orders, with their delivery on time", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.deepEqual(
+      m.gifts.topVendors.map((v) => [v.id, v.name, v.orders, v.delivered, v.onTime]),
+      [
+        [flora.toString(), "Flora", 2, 2, 1 / 2],
+        [pasta.toString(), "Pasta", 2, 0, 1],
+      ],
+    )
+  })
+
+  it("one entry per Kosovo day, quiet days included", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.equal(m.gifts.daily.length, 8) // 9 Dec 13:00 to 16 Dec 13:00, Prishtina time
+    assert.equal(m.gifts.daily.reduce((s, d) => s + d.values.placed, 0), 5)
+    assert.deepEqual(m.gifts.daily.find((d) => d.day === "2026-12-15")?.values, { placed: 1, paid: 1 })
+    assert.deepEqual(m.gifts.daily.find((d) => d.day === "2026-12-16")?.values, { placed: 0, paid: 0 })
+    // Both on 14 Dec in Prishtina; in UTC one would fall on 13 Dec.
+    assert.deepEqual(m.gifts.daily.find((d) => d.day === "2026-12-14")?.values, { placed: 2, paid: 2 })
+    assert.deepEqual(m.gifts.daily.find((d) => d.day === "2026-12-13")?.values, { placed: 0, paid: 0 })
+  })
+
+  it("an empty period gives zeros and no rates, not 0%", async () => {
+    const m = await metrics.businessMetrics(7, new Date("2020-01-01T00:00:00Z"))
+    assert.equal(m.gifts.placed, 0)
+    assert.equal(m.gifts.paymentConversion, null)
+    assert.equal(m.gifts.onTime, null)
+    assert.equal(m.gifts.hoursToAccept, null)
+    assert.equal(m.payments.failureRate, null)
+    assert.deepEqual(m.money.gmv, {})
+  })
+})

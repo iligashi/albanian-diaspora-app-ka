@@ -407,6 +407,8 @@ const giftOrderSchema = new Schema(
   },
   { timestamps: true },
 )
+/** The metrics page reads orders by when they were placed (lib/services/metrics.ts). */
+giftOrderSchema.index({ createdAt: 1 })
 oneOrderPerCheckout(giftOrderSchema)
 withOutbox(giftOrderSchema)
 withRefund(giftOrderSchema)
@@ -568,6 +570,7 @@ const paymentAttemptSchema = new Schema(
 )
 paymentAttemptSchema.index({ subjectKind: 1, subjectId: 1, createdAt: 1 })
 paymentAttemptSchema.index({ status: 1, createdAt: 1 })
+paymentAttemptSchema.index({ type: 1, createdAt: 1 })
 export const ONE_REFUND_PER_CHARGE_INDEX = "one_refund_per_charge"
 paymentAttemptSchema.index({ openRefundFor: 1 }, { name: ONE_REFUND_PER_CHARGE_INDEX, unique: true, partialFilterExpression: { openRefundFor: { $type: "objectId" } } })
 paymentAttemptSchema.index({ provider: 1, providerReference: 1 }, { partialFilterExpression: { providerReference: { $exists: true } } })
@@ -965,30 +968,16 @@ export const AUDIT_ACTIONS = [
   "jobs.run",
   "gift.view",
   "users.list",
-] as const;
-export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+] as const
+export type AuditAction = (typeof AUDIT_ACTIONS)[number]
 /**
  * "requested" is written before a change is attempted (if it can't be written, the change
  * doesn't happen); its outcome follows as a separate entry pointing back at it ("of").
  */
-export const AUDIT_OUTCOMES = [
-  "requested",
-  "succeeded",
-  "failed",
-  "denied",
-  "viewed",
-] as const;
-export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];
-export const AUDIT_TARGET_KINDS = [
-  "bill",
-  "vendor",
-  "gift",
-  "booking",
-  "user",
-  "job",
-  "list",
-] as const;
-export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number];
+export const AUDIT_OUTCOMES = ["requested", "succeeded", "failed", "denied", "viewed"] as const
+export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number]
+export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list"] as const
+export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number]
 
 /**
  * The admin audit log: append-only and hash-chained. Each entry carries the keyed hash of
@@ -1039,40 +1028,28 @@ const auditEventSchema = new Schema(
     hash: { type: String, required: true },
   },
   { timestamps: false, versionKey: false, minimize: false },
-);
-auditEventSchema.index({ seq: 1 }, { unique: true });
-auditEventSchema.index({ "actor.id": 1, seq: -1 });
-auditEventSchema.index({ "target.id": 1, seq: -1 });
+)
+auditEventSchema.index({ seq: 1 }, { unique: true })
+auditEventSchema.index({ "actor.id": 1, seq: -1 })
+auditEventSchema.index({ "target.id": 1, seq: -1 })
 
-const AUDIT_IS_APPEND_ONLY =
-  "The audit log is append-only: entries can't be changed or removed.";
-for (const op of [
-  "updateOne",
-  "updateMany",
-  "findOneAndUpdate",
-  "findOneAndReplace",
-  "replaceOne",
-  "deleteOne",
-  "deleteMany",
-  "findOneAndDelete",
-] as const) {
+const AUDIT_IS_APPEND_ONLY = "The audit log is append-only: entries can't be changed or removed."
+for (const op of ["updateOne", "updateMany", "findOneAndUpdate", "findOneAndReplace", "replaceOne", "deleteOne", "deleteMany", "findOneAndDelete"] as const) {
   auditEventSchema.pre(op, { document: false, query: true }, () => {
-    throw new Error(AUDIT_IS_APPEND_ONLY);
-  });
+    throw new Error(AUDIT_IS_APPEND_ONLY)
+  })
 }
 auditEventSchema.pre("deleteOne", { document: true, query: false }, () => {
-  throw new Error(AUDIT_IS_APPEND_ONLY);
-});
+  throw new Error(AUDIT_IS_APPEND_ONLY)
+})
 auditEventSchema.pre("save", function () {
-  if (!this.isNew) throw new Error(AUDIT_IS_APPEND_ONLY);
-});
+  if (!this.isNew) throw new Error(AUDIT_IS_APPEND_ONLY)
+})
 auditEventSchema.pre("bulkWrite", () => {
-  throw new Error(AUDIT_IS_APPEND_ONLY);
-});
-export type AuditEventDoc = InferSchemaType<typeof auditEventSchema> & {
-  _id: Types.ObjectId;
-};
-export const AuditEvent = model("AuditEvent", auditEventSchema);
+  throw new Error(AUDIT_IS_APPEND_ONLY)
+})
+export type AuditEventDoc = InferSchemaType<typeof auditEventSchema> & { _id: Types.ObjectId }
+export const AuditEvent = model("AuditEvent", auditEventSchema)
 
 // ---------------------------------------------------------------- rate limits
 
