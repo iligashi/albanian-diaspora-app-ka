@@ -19,6 +19,10 @@ export type Actor = "customer" | "vendor" | "admin" | "system"
 export const GUARDS = {
   /** Proof is what customers pay for: no photo, no "delivered". */
   delivery_proof: "Add at least one delivery photo before marking the order delivered.",
+  /** A gift goes out on the day the family chose, so "on its way" is true when they read it. */
+  delivery_day: "This gift can go out for delivery on its delivery day, not before.",
+  /** A job starts on the day of the visit, so nobody is paid for a visit that hasn't happened. */
+  visit_day: "You can start this job on the day of the visit, not before.",
 } as const
 export type Guard = keyof typeof GUARDS
 export type GuardFacts = Partial<Record<Guard, boolean>>
@@ -215,7 +219,7 @@ export const giftFulfilmentMachine = defineMachine<FulfilmentStatus>({
     ],
     accepted: [{ to: "preparing", actors: ["vendor"], label: "Start preparing" }, REPORT_PROBLEM, SUPPORT_CANCEL],
     preparing: [{ to: "ready", actors: ["vendor"], label: "Ready for delivery" }, REPORT_PROBLEM, SUPPORT_CANCEL],
-    ready: [{ to: "dispatched", actors: ["vendor"], label: "Out for delivery" }, REPORT_PROBLEM, SUPPORT_CANCEL],
+    ready: [{ to: "dispatched", actors: ["vendor"], label: "Out for delivery", requires: ["delivery_day"] }, REPORT_PROBLEM, SUPPORT_CANCEL],
     dispatched: [{ to: "delivered", actors: ["vendor"], label: "Mark delivered", requires: ["delivery_proof"] }, REPORT_PROBLEM],
     // Only support moves an order out of an exception: back on track, cancelled and
     // refunded, or confirmed delivered without a photo (the authorised exception to
@@ -277,7 +281,7 @@ export const bookingMachine = defineMachine<BookingStatus>({
       { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
     ],
     confirmed: [
-      { to: "in_progress", actors: ["vendor"], label: "Start job" },
+      { to: "in_progress", actors: ["vendor"], label: "Start job", requires: ["visit_day"] },
       { to: "cancelled", actors: ["customer"], label: "Cancel booking", refunds: true },
       { to: "cancelled", actors: ["admin"], label: "Cancel booking", refunds: true, requiresReason: true },
     ],

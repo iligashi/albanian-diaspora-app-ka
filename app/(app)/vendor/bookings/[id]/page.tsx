@@ -7,7 +7,8 @@ import { ProofUpload } from "../../proof-upload"
 import { DetailList, PageHeader, Section, StatusBadge, Timeline } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { requireUser } from "@/lib/auth/session"
-import { availableActions, bookingMachine } from "@/lib/domain/workflow"
+import { dayHasCome } from "@/lib/domain/deadlines"
+import { availableActions, bookingMachine, unmetGuards } from "@/lib/domain/workflow"
 import { formatMoney } from "@/lib/money"
 import { Booking } from "@/lib/models"
 import { getVendorForUser } from "@/lib/services/vendor"
@@ -24,7 +25,10 @@ export default async function VendorBookingPage({ params }: { params: Promise<{ 
   if (!isValidObjectId(id)) notFound()
   const booking = await Booking.findOne({ _id: id, vendor: vendor._id }).lean()
   if (!booking) notFound()
-  const actions = vendor.status === "approved" ? availableActions(bookingMachine, booking.status, "vendor") : []
+  // "Start job" waits for the day of the visit; the server checks the same rule.
+  const facts = { visit_day: dayHasCome(booking.date, new Date()) }
+  const actions = vendor.status === "approved" ? availableActions(bookingMachine, booking.status, "vendor", facts) : []
+  const waitsForDay = vendor.status === "approved" && unmetGuards(bookingMachine, booking.status, "vendor", facts).includes("visit_day")
 
   return (
     <>
@@ -36,9 +40,14 @@ export default async function VendorBookingPage({ params }: { params: Promise<{ 
       />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-6">
-          {actions.length > 0 && (
+          {(actions.length > 0 || waitsForDay) && (
             <Section title="Next step">
-              <div className="p-5">
+              <div className="space-y-3 p-5">
+                {waitsForDay && (
+                  <p className="text-sm text-muted-foreground">
+                    Confirmed. You can start the job on {formatDate(booking.date)}, the day of the visit.
+                  </p>
+                )}
                 <TransitionButtons actions={actions} run={vendorBookingAction.bind(null, booking._id.toString())} withNote />
               </div>
             </Section>
@@ -68,7 +77,7 @@ export default async function VendorBookingPage({ params }: { params: Promise<{ 
                 ["Phone", booking.recipient.phone],
                 ["Address", `${booking.recipient.addressLine}, ${booking.recipient.city}`],
                 ["Home notes", booking.recipient.notes],
-                ["When", `${formatDate(booking.date)}, ${booking.timeSlot}`],
+                ["Arrives", `${formatDate(booking.date)}, between ${booking.timeSlot} (Kosovo time)`],
                 ["Customer notes", booking.notes],
                 ["Your payout", <span key="payout" className="tabular font-semibold">{formatMoney(booking.priceCents)}</span>],
               ]}

@@ -61,10 +61,15 @@ after(async () => {
 
 const place = () => orders.placeGiftOrder(customer.id, { productId, quantity: 1, recipientId, deliveryDate: inDays(3), message: undefined })
 const reload = async (id: Types.ObjectId) => (await M.GiftOrder.findById(id).lean())!
-/** Walks a paid order through the shop's steps up to `to`. */
+/** As if the delivery day had come: a gift only goes out for delivery on its day. */
+const deliveryDayComes = (id: Types.ObjectId) => M.GiftOrder.collection.updateOne({ _id: id }, { $set: { deliveryDate: inDays(0) } })
+/** Walks a paid order through the shop's steps up to `to`, going out on the delivery day. */
 async function walk(id: Types.ObjectId, to: "accepted" | "preparing" | "ready" | "dispatched") {
   const steps = ["accepted", "preparing", "ready", "dispatched"] as const
-  for (const step of steps.slice(0, steps.indexOf(to) + 1)) await orders.updateGiftOrder(vendor, id.toString(), step)
+  for (const step of steps.slice(0, steps.indexOf(to) + 1)) {
+    if (step === "dispatched") await deliveryDayComes(id)
+    await orders.updateGiftOrder(vendor, id.toString(), step)
+  }
 }
 const addPhoto = (id: Types.ObjectId) => M.GiftOrder.updateOne({ _id: id }, { $push: { proofPhotos: new Types.ObjectId() } })
 
@@ -140,6 +145,18 @@ describe("payment and fulfilment stay separate", () => {
     // As if the provider had refused the refund: fulfilment ended, money still paid.
     await M.GiftOrder.collection.updateOne({ _id: order._id }, { $set: { paymentStatus: "paid" } })
     assert.equal((await listed())?.attention, "refund_failed")
+  })
+})
+
+describe("a gift goes out on its delivery day", () => {
+  it("won't let the shop send it out early, and says so", async () => {
+    const order = await place()
+    await walk(order._id, "ready")
+    await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "dispatched"), { code: "guard_failed", message: /delivery day/ })
+    assert.equal((await reload(order._id)).fulfilmentStatus, "ready")
+
+    await deliveryDayComes(order._id)
+    assert.equal((await orders.updateGiftOrder(vendor, order._id.toString(), "dispatched")).fulfilmentStatus, "dispatched")
   })
 })
 

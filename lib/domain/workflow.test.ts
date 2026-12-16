@@ -19,7 +19,9 @@ describe("gift order workflow", () => {
     assertTransition(fulfil, "pending_acceptance", "accepted", "vendor")
     assertTransition(fulfil, "accepted", "preparing", "vendor")
     assertTransition(fulfil, "preparing", "ready", "vendor")
-    assertTransition(fulfil, "ready", "dispatched", "vendor")
+    // Out for delivery only once the delivery day has come.
+    assert.throws(() => assertTransition(fulfil, "ready", "dispatched", "vendor"), { code: "guard_failed" })
+    assertTransition(fulfil, "ready", "dispatched", "vendor", undefined, { delivery_day: true })
     assertTransition(fulfil, "dispatched", "delivered", "vendor", undefined, { delivery_proof: true })
   })
 

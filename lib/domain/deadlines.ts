@@ -62,6 +62,11 @@ export function kosovoDay(instant: Date) {
   return new Date(`${kosovoCalendarDate.format(instant)}T12:00:00Z`)
 }
 
+/** Whether the Kosovo calendar day of `day` (a delivery or visit date) has begun at `now`. */
+export function dayHasCome(day: Date, now: Date) {
+  return kosovoDay(now).getTime() >= kosovoDay(day).getTime()
+}
+
 /**
  * The latest delivery date (as stored, 12:00 UTC on the day) whose `hour`:00 Kosovo
  * cut-off has already passed at `now`. Orders delivering on or before it are past

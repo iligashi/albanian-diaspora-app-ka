@@ -5,7 +5,7 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { testPhoto } from "./test-photos"
-import mongoose from "mongoose"
+import mongoose, { type Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
@@ -195,6 +195,9 @@ describe("gift orders", () => {
     await assert.rejects(orders.updateGiftOrder({ id: customerId, role: "customer" }, order._id.toString(), "cancelled"))
     await orders.updateGiftOrder(vendor, order._id.toString(), "preparing")
     await orders.updateGiftOrder(vendor, order._id.toString(), "ready")
+    // It goes out on the delivery day, not before.
+    await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "dispatched"), /delivery day/)
+    await GiftOrder.collection.updateOne({ _id: order._id }, { $set: { deliveryDate: inDays(0) } })
     await orders.updateGiftOrder(vendor, order._id.toString(), "dispatched")
     // No photo yet: the shop can't claim delivery.
     await assert.rejects(orders.updateGiftOrder(vendor, order._id.toString(), "delivered"), /delivery photo/)
@@ -259,12 +262,21 @@ describe("gift orders", () => {
   })
 })
 
+/**
+ * As if the visit day had come: moves the booking to a past day, a different one each
+ * time so two open bookings never share a slot (the slot index would refuse it). The
+ * date is fixed once booked, so the change goes straight to the collection.
+ */
+let pastDays = 0
+const visitDayComes = (id: Types.ObjectId) => Booking.collection.updateOne({ _id: id }, { $set: { date: inDays(-++pastDays) } })
+
 describe("bookings", () => {
   it("lets support cancel and refund a booking a suspended provider can no longer finish", async () => {
     const offering = await Offering.findOne({ vendor: pastrim.id }).lean()
     const booking = await orders.requestBooking(customerId, { offeringId: offering!._id.toString(), recipientId: recipientDrenas, date: inDays(6), timeSlot: "14:00–16:00", notes: undefined })
     const vendor = { id: pastrim.userId, role: "vendor" as const }
     await orders.updateBooking(vendor, booking._id.toString(), "confirmed")
+    await visitDayComes(booking._id)
     await orders.updateBooking(vendor, booking._id.toString(), "in_progress")
 
     assert.ok((await admin.setVendorStatus(adminId, pastrim.id, "suspended", "Under review")) >= 1)
@@ -293,6 +305,10 @@ describe("bookings", () => {
 
     const vendor = { id: pastrim.userId, role: "vendor" as const }
     await orders.updateBooking(vendor, booking._id.toString(), "confirmed")
+    // The job starts on the day of the visit, not before: nobody is paid for a visit that hasn't happened.
+    await assert.rejects(orders.updateBooking(vendor, booking._id.toString(), "in_progress"), /day of the visit/)
+    assert.equal((await Booking.findById(booking._id).lean())?.status, "confirmed")
+    await visitDayComes(booking._id)
     await orders.updateBooking(vendor, booking._id.toString(), "in_progress")
     await orders.updateBooking(vendor, booking._id.toString(), "completed")
     await orders.reviewBooking(customerId, { bookingId: booking._id.toString(), rating: 4, comment: "Shumë mirë" })
