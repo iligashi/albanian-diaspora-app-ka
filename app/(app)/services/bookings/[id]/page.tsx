@@ -85,7 +85,7 @@ export default async function BookingPage({ params, searchParams }: { params: Pr
             <DetailList
               items={[
                 ["Where", `${booking.recipient.fullName}, ${booking.recipient.addressLine}, ${booking.recipient.city}`],
-                ["When", `${formatDate(booking.date)}, ${booking.timeSlot}`],
+                ["Arrives", `${formatDate(booking.date)}, between ${booking.timeSlot} (Kosovo time)`],
                 ["Provider", vendor ? `${providerName} · ${vendor.phone}` : providerName],
                 ["Category", humanize(booking.category)],
                 ["Your notes", booking.notes],

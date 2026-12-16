@@ -83,7 +83,7 @@ stateDiagram-v2
   preparing --> ready: vendor
   preparing --> exception: vendor, admin (reason)
   preparing --> cancelled: admin (reason, refund)
-  ready --> dispatched: vendor
+  ready --> dispatched: vendor (delivery_day)
   ready --> exception: vendor, admin (reason)
   ready --> cancelled: admin (reason, refund)
   dispatched --> delivered: vendor (delivery_proof)
@@ -109,7 +109,7 @@ stateDiagram-v2
 | preparing | ready | vendor | Ready for delivery |  |  |  |
 | preparing | exception | vendor, admin | Report a problem | yes |  |  |
 | preparing | cancelled | admin | Cancel order | yes | yes |  |
-| ready | dispatched | vendor | Out for delivery |  |  |  |
+| ready | dispatched | vendor | Out for delivery |  |  | delivery_day |
 | ready | exception | vendor, admin | Report a problem | yes |  |  |
 | ready | cancelled | admin | Cancel order | yes | yes |  |
 | dispatched | delivered | vendor | Mark delivered |  |  | delivery_proof |
@@ -133,7 +133,7 @@ stateDiagram-v2
   requested --> declined: vendor (reason, refund)
   requested --> cancelled: customer (refund)
   requested --> cancelled: admin (reason, refund)
-  confirmed --> in_progress: vendor
+  confirmed --> in_progress: vendor (visit_day)
   confirmed --> cancelled: customer (refund)
   confirmed --> cancelled: admin (reason, refund)
   in_progress --> completed: vendor
@@ -152,7 +152,7 @@ stateDiagram-v2
 | requested | declined | vendor | Decline | yes | yes |  |
 | requested | cancelled | customer | Cancel booking |  | yes |  |
 | requested | cancelled | admin | Cancel booking | yes | yes |  |
-| confirmed | in_progress | vendor | Start job |  |  |  |
+| confirmed | in_progress | vendor | Start job |  |  | visit_day |
 | confirmed | cancelled | customer | Cancel booking |  | yes |  |
 | confirmed | cancelled | admin | Cancel booking | yes | yes |  |
 | in_progress | completed | vendor | Mark completed |  |  |  |

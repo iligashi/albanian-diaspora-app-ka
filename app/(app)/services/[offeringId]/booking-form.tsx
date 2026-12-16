@@ -68,7 +68,7 @@ export function BookingForm({
           <Field label="Date" name="date" error={e.date}>
             <Input id="date" name="date" type="date" min={isoDate(1)} max={isoDate(120)} defaultValue={v.date ?? isoDate(2)} />
           </Field>
-          <Field label="Time window" name="timeSlot" error={e.timeSlot} hint="The provider confirms the exact time with your family">
+          <Field label="Arrival window (Kosovo time)" name="timeSlot" error={e.timeSlot} hint="When the provider arrives, not how long the job takes. They confirm the exact time with your family">
             <select id="timeSlot" name="timeSlot" defaultValue={v.timeSlot ?? ""} className={selectClass}>
               <option value="" disabled>
                 Choose…

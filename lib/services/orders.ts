@@ -5,7 +5,7 @@ import { getBillProvider } from "../domain/catalog"
 import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, TransitionError, type Actor, type BookingStatus, type FulfilmentStatus } from "../domain/workflow"
 import { DEFAULT_CURRENCY, format, money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
-import { kosovoDay } from "../domain/deadlines"
+import { dayHasCome, kosovoDay } from "../domain/deadlines"
 import { requestHash } from "../domain/idempotency"
 import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, Vendor, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
@@ -366,9 +366,10 @@ export async function updateGiftOrder(user: { id: string; role: Actor }, orderId
     throw new TransitionError("not_allowed", "This order hasn't been paid, so there's nothing to update yet.")
   }
 
-  // The machine requires a delivery photo before "delivered" (lib/domain/workflow.ts).
-  // Photos are only ever added, so reading them before the status update can't be raced.
-  const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0 }
+  // The machine requires a delivery photo before "delivered" and the delivery day before
+  // "out for delivery" (lib/domain/workflow.ts). Photos are only ever added and the date
+  // never changes once paid, so reading them before the status update can't be raced.
+  const facts = { delivery_proof: (order.proofPhotos?.length ?? 0) > 0, delivery_day: dayHasCome(order.deliveryDate, new Date()) }
   const step = await transition({
     model: GiftOrder,
     machine: giftFulfilmentMachine,
@@ -508,7 +509,9 @@ export async function updateBooking(user: { id: string; role: Actor }, bookingId
   if (!booking) throw new AppError(NOT_FOUND)
   await assertOrderAccess(user, booking)
 
-  const step = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note })
+  // A job can only start on the day of the visit (lib/domain/workflow.ts).
+  const facts = { visit_day: dayHasCome(booking.date, new Date()) }
+  const step = await transition({ model: Booking, machine: bookingMachine, doc: booking, to, actor: user.role, by: user.id, note, facts })
   const updated = step.refunds ? await refundNow<BookingDoc>(Booking, booking._id) : step.updated
 
   const message = BOOKING_MESSAGES[to]

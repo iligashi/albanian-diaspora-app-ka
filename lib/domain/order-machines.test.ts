@@ -23,12 +23,17 @@ import {
   TransitionError,
   validateMachine,
   type Actor,
+  type Guard,
+  type GuardFacts,
   type Machine,
 } from "./workflow"
 
 const ACTORS: readonly Actor[] = ["customer", "vendor", "admin", "system"]
 
-/** One line per allowed transition: "from → to: actor [, actor]". `!reason`, `!refund` and `!proof` flag rules. */
+/**
+ * One line per allowed transition: "from → to: actor [, actor]". `!reason` and `!refund` flag rules;
+ * `!proof`, `!deliveryday` and `!visitday` name the guard the rule waits for.
+ */
 const GIFT_PAYMENT_SPEC = `
 awaiting_payment → paid: system
 awaiting_payment → payment_failed: system
@@ -47,7 +52,7 @@ accepted → cancelled: admin !reason !refund
 preparing → ready: vendor
 preparing → exception: vendor, admin !reason
 preparing → cancelled: admin !reason !refund
-ready → dispatched: vendor
+ready → dispatched: vendor !deliveryday
 ready → exception: vendor, admin !reason
 ready → cancelled: admin !reason !refund
 dispatched → delivered: vendor !proof
@@ -66,7 +71,7 @@ requested → confirmed: vendor
 requested → declined: vendor !reason !refund
 requested → cancelled: customer !refund
 requested → cancelled: admin !reason !refund
-confirmed → in_progress: vendor
+confirmed → in_progress: vendor !visitday
 confirmed → cancelled: customer !refund
 confirmed → cancelled: admin !reason !refund
 in_progress → completed: vendor
@@ -87,7 +92,11 @@ refund_pending → refund_failed: system
 refund_failed → refund_pending: admin !reason
 `
 
-type Rule = { reason: boolean; refund: boolean; proof: boolean }
+type Rule = { reason: boolean; refund: boolean; guard?: Guard }
+
+const GUARD_FLAGS: Record<string, Guard> = { "!proof": "delivery_proof", "!deliveryday": "delivery_day", "!visitday": "visit_day" }
+/** Every guard met, so a test can take one away at a time. */
+const ALL_FACTS: GuardFacts = { delivery_proof: true, delivery_day: true, visit_day: true }
 
 function parseSpec(spec: string) {
   const rules = new Map<string, Rule>()
@@ -96,7 +105,7 @@ function parseSpec(spec: string) {
     const flags = rest.split(" ").filter((w) => w.startsWith("!"))
     const actors = rest.replace(/!\w+/g, "").split(",").map((a) => a.trim()).filter(Boolean)
     for (const actor of actors) {
-      rules.set(`${from}|${to}|${actor}`, { reason: flags.includes("!reason"), refund: flags.includes("!refund"), proof: flags.includes("!proof") })
+      rules.set(`${from}|${to}|${actor}`, { reason: flags.includes("!reason"), refund: flags.includes("!refund"), guard: flags.map((f) => GUARD_FLAGS[f]).find(Boolean) })
     }
   }
   return rules
@@ -112,16 +121,18 @@ function checkAgainstSpec<S extends string>(machine: Machine<S>, states: readonl
         const where = `${machine.name}: ${actor} ${from} → ${to}`
         if (!rule) {
           // Refused whatever the caller supplies.
-          assert.throws(() => assertTransition(machine, from, to, actor, "A long enough reason", { delivery_proof: true }), { name: "TransitionError", code: "not_allowed" }, where)
+          assert.throws(() => assertTransition(machine, from, to, actor, "A long enough reason", { ...ALL_FACTS }), { name: "TransitionError", code: "not_allowed" }, where)
           continue
         }
         allowed++
-        const t = assertTransition(machine, from, to, actor, "A long enough reason", { delivery_proof: true })
+        const t = assertTransition(machine, from, to, actor, "A long enough reason", { ...ALL_FACTS })
         assert.equal(Boolean(t.refunds), rule.refund, `${where}: refunds`)
-        if (rule.reason) assert.throws(() => assertTransition(machine, from, to, actor, undefined, { delivery_proof: true }), { code: "reason_required" }, `${where}: reason`)
-        else assert.doesNotThrow(() => assertTransition(machine, from, to, actor, undefined, { delivery_proof: true }), `${where}: no reason needed`)
-        if (rule.proof) assert.throws(() => assertTransition(machine, from, to, actor, "A long enough reason", {}), { code: "guard_failed" }, `${where}: proof`)
-        else assert.doesNotThrow(() => assertTransition(machine, from, to, actor, "A long enough reason", {}), `${where}: no proof needed`)
+        if (rule.reason) assert.throws(() => assertTransition(machine, from, to, actor, undefined, { ...ALL_FACTS }), { code: "reason_required" }, `${where}: reason`)
+        else assert.doesNotThrow(() => assertTransition(machine, from, to, actor, undefined, { ...ALL_FACTS }), `${where}: no reason needed`)
+        if (rule.guard) {
+          const missing = { ...ALL_FACTS, [rule.guard]: false }
+          assert.throws(() => assertTransition(machine, from, to, actor, "A long enough reason", missing), { code: "guard_failed" }, `${where}: ${rule.guard}`)
+        } else assert.doesNotThrow(() => assertTransition(machine, from, to, actor, "A long enough reason", {}), `${where}: no guard`)
       }
     }
   }
@@ -217,10 +228,10 @@ describe("the UI asks the machine which steps are possible", () => {
     )
     assert.deepEqual(unmetGuards(giftFulfilmentMachine, "dispatched", "vendor", {}), ["delivery_proof"])
     assert.deepEqual(
-      availableActions(giftFulfilmentMachine, "dispatched", "vendor", { delivery_proof: true }).map((a) => a.to),
+      availableActions(giftFulfilmentMachine, "dispatched", "vendor", { ...ALL_FACTS }).map((a) => a.to),
       ["delivered", "exception"],
     )
-    assert.deepEqual(unmetGuards(giftFulfilmentMachine, "dispatched", "vendor", { delivery_proof: true }), [])
+    assert.deepEqual(unmetGuards(giftFulfilmentMachine, "dispatched", "vendor", { ...ALL_FACTS }), [])
     assert.deepEqual(unmetGuards(giftFulfilmentMachine, "pending_acceptance", "vendor", {}), [])
   })
 })
