@@ -1,14 +1,16 @@
 import "server-only"
 import { KOSOVO_TIME_ZONE } from "../domain/deadlines"
-import { change, fillDays, median, periods, rate } from "../domain/metrics"
+import { change, fillDays, periods, rate, summarisePaidOrders, type PaidOrderFacts } from "../domain/metrics"
 import type { RefundStatus } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, ProviderEvent, Transaction, User, Vendor } from "../models"
 
 /**
  * Business metrics for the admin metrics page (DC-014), straight from the database: how the
  * gift pilot is doing (orders, conversion, delivery on time, money), payments, customers,
- * shops, and the backlog support has to clear. One aggregation per collection and period;
- * volumes are a pilot's, so medians are worked out from the period's orders in memory.
+ * shops, and the backlog support has to clear. One aggregation per collection and period.
+ * Gift orders count in the period they were placed in. Volumes are a pilot's, so what needs
+ * each paid order (delivery on time, medians, shops, repeat customers) is worked out in
+ * memory from one small row per order (lib/domain/metrics.ts).
  */
 
 type Period = { from: Date; to: Date }
@@ -16,21 +18,20 @@ type ByCurrency = Record<string, number>
 
 const PAID = ["paid", "refunded"]
 const count = (cond: unknown) => ({ $sum: { $cond: [cond, 1, 0] } })
-const missedDeadline = { $gt: [{ $size: { $ifNull: ["$escalations", []] } }, 0] }
+const alerted = { $gt: [{ $size: { $ifNull: ["$escalations", []] } }, 0] }
 /** When the order first reached `status`, from its event history. */
 const firstAt = (status: string) => ({ $min: { $map: { input: { $filter: { input: { $ifNull: ["$events", []] }, cond: { $eq: ["$$this.status", status] } } }, in: "$$this.at" } } })
 
-type GiftCounts = { placed: number; paid: number; delivered: number; rejected: number; cancelled: number; refunded: number; missedDeadline: number; deliveredLate: number }
+type GiftCounts = { placed: number; paid: number; delivered: number; rejected: number; cancelled: number; refunded: number; alerted: number }
+type PaidOrderRow = Omit<PaidOrderFacts, "customer" | "vendor"> & { customer: unknown; vendor: unknown }
 type GiftFacet = {
   counts: GiftCounts[]
   money: { _id: string; gmv: number; fees: number }[]
   daily: { _id: string; placed: number; paid: number }[]
-  timings: { paidAt?: Date; acceptedAt?: Date; deliveredAt?: Date }[]
-  vendors: { _id: unknown; name?: string; orders: number; delivered: number; late: number }[]
-  customers: { active: number; repeat: number }[]
+  paidOrders: PaidOrderRow[]
 }
 
-const ZERO_COUNTS: GiftCounts = { placed: 0, paid: 0, delivered: 0, rejected: 0, cancelled: 0, refunded: 0, missedDeadline: 0, deliveredLate: 0 }
+const ZERO_COUNTS: GiftCounts = { placed: 0, paid: 0, delivered: 0, rejected: 0, cancelled: 0, refunded: 0, alerted: 0 }
 
 async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
   const isPaid = { $in: ["$paymentStatus", PAID] }
@@ -49,8 +50,8 @@ async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
               rejected: count({ $eq: ["$fulfilmentStatus", "rejected"] }),
               cancelled: count({ $eq: ["$fulfilmentStatus", "cancelled"] }),
               refunded: count({ $eq: ["$paymentStatus", "refunded"] }),
-              missedDeadline: count(missedDeadline),
-              deliveredLate: count({ $and: [delivered, missedDeadline] }),
+              // Support was alerted about a missed deadline (lib/services/escalations.ts).
+              alerted: count(alerted),
             },
           },
           { $project: { _id: 0 } },
@@ -64,17 +65,23 @@ async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
           { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: KOSOVO_TIME_ZONE } }, placed: { $sum: 1 }, paid: count(isPaid) } },
           { $sort: { _id: 1 } },
         ],
-        timings: [{ $match: { paymentStatus: { $in: PAID } } }, { $project: { _id: 0, paidAt: firstAt("paid"), acceptedAt: firstAt("accepted"), deliveredAt: firstAt("delivered") } }],
-        vendors: [
+        // Oldest first, so a shop's latest name wins.
+        paidOrders: [
           { $match: { paymentStatus: { $in: PAID } } },
-          { $group: { _id: "$vendor", name: { $last: "$vendorName" }, orders: { $sum: 1 }, delivered: count(delivered), late: count(missedDeadline) } },
-          { $sort: { orders: -1, _id: 1 } },
-          { $limit: 5 },
-        ],
-        customers: [
-          { $group: { _id: "$customer", orders: { $sum: 1 } } },
-          { $group: { _id: null, active: { $sum: 1 }, repeat: count({ $gte: ["$orders", 2] }) } },
-          { $project: { _id: 0 } },
+          { $sort: { createdAt: 1, _id: 1 } },
+          {
+            $project: {
+              _id: 0,
+              customer: 1,
+              vendor: 1,
+              vendorName: 1,
+              deliveryDate: 1,
+              delivered,
+              paidAt: firstAt("paid"),
+              acceptedAt: firstAt("accepted"),
+              deliveredAt: firstAt("delivered"),
+            },
+          },
         ],
       },
     },
@@ -82,15 +89,13 @@ async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
   return row
 }
 
-const hoursBetween = (a?: Date, b?: Date) => (a && b ? (b.getTime() - a.getTime()) / 3_600_000 : NaN)
-
 function byCurrency(rows: { _id: string; [k: string]: unknown }[], field: string): ByCurrency {
   return Object.fromEntries(rows.map((r) => [r._id, r[field] as number]))
 }
 
 async function paymentCounts({ from, to }: Period) {
   const rows = await PaymentAttempt.aggregate<{ _id: string; n: number }>([
-    { $match: { type: "charge", createdAt: { $gte: from, $lt: to } } },
+    { $match: { type: "charge", subjectKind: "gift", createdAt: { $gte: from, $lt: to } } },
     { $group: { _id: "$status", n: { $sum: 1 } } },
   ])
   const n = (status: string) => rows.find((r) => r._id === status)?.n ?? 0
@@ -99,7 +104,7 @@ async function paymentCounts({ from, to }: Period) {
 
 async function refundedMoney({ from, to }: Period): Promise<ByCurrency> {
   const rows = await Transaction.aggregate<{ _id: string; total: number }>([
-    { $match: { type: "refund", status: "succeeded", createdAt: { $gte: from, $lt: to } } },
+    { $match: { type: "refund", subjectKind: "gift", status: "succeeded", createdAt: { $gte: from, $lt: to } } },
     { $group: { _id: "$currency", total: { $sum: "$amountCents" } } },
   ])
   return byCurrency(rows, "total")
@@ -136,7 +141,7 @@ export async function businessMetrics(days: number, now = new Date()) {
   const countsBefore = before.counts[0] ?? ZERO_COUNTS
   const gmv = byCurrency(gifts.money, "gmv")
   const gmvBefore = byCurrency(before.money, "gmv")
-  const customers = gifts.customers[0] ?? { active: 0, repeat: 0 }
+  const paid = summarisePaidOrders(gifts.paidOrders.map((o) => ({ ...o, customer: String(o.customer), vendor: String(o.vendor) })))
   const vendorStatus = (s: string) => vendorRows.find((r) => r._id === s)?.n ?? 0
 
   return {
@@ -147,12 +152,14 @@ export async function businessMetrics(days: number, now = new Date()) {
       change: { placed: change(counts.placed, countsBefore.placed), paid: change(counts.paid, countsBefore.paid) },
       /** Of orders placed, how many were paid for. */
       paymentConversion: rate(counts.paid, counts.placed),
-      /** Of orders delivered, how many without missing a deadline. */
-      onTime: rate(counts.delivered - counts.deliveredLate, counts.delivered),
-      hoursToAccept: median(gifts.timings.map((t) => hoursBetween(t.paidAt, t.acceptedAt))),
-      hoursToDeliver: median(gifts.timings.map((t) => hoursBetween(t.paidAt, t.deliveredAt))),
+      /** Of orders delivered (with a known delivery time), how many by 20:00 Kosovo time on the delivery day. */
+      onTime: paid.onTime,
+      deliveredTimed: paid.deliveredTimed,
+      deliveredOnTime: paid.deliveredOnTime,
+      hoursToAccept: paid.hoursToAccept,
+      hoursToDeliver: paid.hoursToDeliver,
       daily: fillDays(current.from, current.to, KOSOVO_TIME_ZONE, new Map(gifts.daily.map((d) => [d._id, { placed: d.placed, paid: d.paid }])), { placed: 0, paid: 0 }),
-      topVendors: gifts.vendors.map((v) => ({ id: String(v._id), name: v.name ?? "Unnamed shop", orders: v.orders, delivered: v.delivered, onTime: rate(v.orders - v.late, v.orders) })),
+      topVendors: paid.topShops,
     },
     money: {
       gmv,
@@ -161,7 +168,7 @@ export async function businessMetrics(days: number, now = new Date()) {
       refunded,
     },
     payments: { ...payments, failureRate: rate(payments.failed, payments.succeeded + payments.failed) },
-    customers: { signups, signupsChange: change(signups, signupsBefore), active: customers.active, repeat: customers.repeat },
+    customers: { signups, signupsChange: change(signups, signupsBefore), active: paid.customers.active, repeat: paid.customers.repeat },
     vendors: { approved: vendorStatus("approved"), pending: vendorStatus("pending"), suspended: vendorStatus("suspended") },
     backlog: queue,
   }

@@ -26,7 +26,7 @@ const flora = new Types.ObjectId()
 const pasta = new Types.ObjectId()
 
 let n = 0
-function gift(o: { customer: Types.ObjectId; vendor: Types.ObjectId; vendorName: string; at: Date; payment: string; fulfilment?: string; total?: number; fee?: number; acceptedAfter?: number; deliveredAfter?: number; late?: boolean; refund?: string }) {
+function gift(o: { customer: Types.ObjectId; vendor: Types.ObjectId; vendorName: string; at: Date; payment: string; fulfilment?: string; total?: number; fee?: number; acceptedAfter?: number; deliveredAfter?: number; alerted?: "acceptance" | "delivery"; deliveryDate?: string; refund?: string }) {
   const events: { status: string; actor: string; at: Date }[] = [{ status: "awaiting_payment", actor: "customer", at: o.at }]
   if (o.payment !== "awaiting_payment" && o.payment !== "payment_failed") events.push({ status: "paid", actor: "system", at: hoursAfter(o.at, 1) })
   if (o.acceptedAfter !== undefined) events.push({ status: "accepted", actor: "vendor", at: hoursAfter(o.at, 1 + o.acceptedAfter) })
@@ -43,7 +43,9 @@ function gift(o: { customer: Types.ObjectId; vendor: Types.ObjectId; vendorName:
     paymentStatus: o.payment,
     ...(o.fulfilment && { fulfilmentStatus: o.fulfilment }),
     ...(o.refund && { refundStatus: o.refund }),
-    escalations: o.late ? [{ deadline: "delivery", at: hoursAfter(o.at, 30) }] : [],
+    escalations: o.alerted ? [{ deadline: o.alerted, at: hoursAfter(o.at, 12) }] : [],
+    // Stored at 12:00 UTC on the day; defaults to two days after the order.
+    deliveryDate: o.deliveryDate ? new Date(`${o.deliveryDate}T12:00:00Z`) : new Date(Date.UTC(o.at.getUTCFullYear(), o.at.getUTCMonth(), o.at.getUTCDate() + 2, 12)),
     events,
     createdAt: o.at,
     updatedAt: o.at,
@@ -59,9 +61,11 @@ before(async () => {
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()))
 
   await M.GiftOrder.collection.insertMany([
-    // The last 7 days: 5 placed, 4 paid, 2 delivered (one late), 1 refunded.
-    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(1), payment: "paid", fulfilment: "delivered", acceptedAfter: 2, deliveredAfter: 20 }),
-    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(2), payment: "paid", fulfilment: "delivered", acceptedAfter: 4, deliveredAfter: 40, late: true, total: 7_000, fee: 700 }),
+    // The last 7 days: 5 placed, 4 paid, 2 delivered, 1 refunded.
+    // On time: delivered 16 Dec 09:00 UTC, due 16 Dec 20:00 Prishtina. Support was alerted about a slow acceptance, which doesn't make the delivery late.
+    gift({ customer: ana, vendor: flora, vendorName: "Flora", at: daysAgo(1), payment: "paid", fulfilment: "delivered", acceptedAfter: 2, deliveredAfter: 20, deliveryDate: "2026-12-16", alerted: "acceptance" }),
+    // Late: delivered 16 Dec 05:00 UTC, due 15 Dec 20:00 Prishtina, though no alert went out. Placed under the shop's old name.
+    gift({ customer: ana, vendor: flora, vendorName: "Flora (old name)", at: daysAgo(2), payment: "paid", fulfilment: "delivered", acceptedAfter: 4, deliveredAfter: 40, deliveryDate: "2026-12-15", total: 7_000, fee: 700 }),
     // 23:30 UTC on 13 Dec is already 14 Dec in Prishtina.
     gift({ customer: ben, vendor: pasta, vendorName: "Pasta", at: daysAgo(3, 11.5), payment: "paid", fulfilment: "accepted", acceptedAfter: 6 }),
     gift({ customer: ben, vendor: pasta, vendorName: "Pasta", at: daysAgo(4), payment: "refunded", fulfilment: "rejected", refund: "refund_completed" }),
@@ -72,9 +76,19 @@ before(async () => {
     // Older, and an open refund that support still has to clear.
     gift({ customer: cara, vendor: pasta, vendorName: "Pasta", at: daysAgo(60), payment: "paid", fulfilment: "cancelled", refund: "refund_failed" }),
   ])
-  const attempt = (status: string, at: Date) => ({ type: "charge", status, createdAt: at, updatedAt: at, amountCents: 5_000, currency: "EUR", idempotencyKey: new Types.ObjectId().toString() })
-  await M.PaymentAttempt.collection.insertMany([attempt("succeeded", daysAgo(1)), attempt("succeeded", daysAgo(2)), attempt("succeeded", daysAgo(3)), attempt("failed", daysAgo(3)), attempt("unknown", daysAgo(5)), attempt("failed", daysAgo(9))])
-  await M.Transaction.collection.insertMany([{ type: "refund", status: "succeeded", amountCents: 5_000, currency: "EUR", createdAt: daysAgo(4) }, { type: "refund", status: "succeeded", amountCents: 9_999, currency: "EUR", createdAt: daysAgo(40) }])
+  const attempt = (status: string, at: Date, subjectKind = "gift") => ({ type: "charge", subjectKind, status, createdAt: at, updatedAt: at, amountCents: 5_000, currency: "EUR", idempotencyKey: new Types.ObjectId().toString() })
+  await M.PaymentAttempt.collection.insertMany([
+    attempt("succeeded", daysAgo(1)),
+    attempt("succeeded", daysAgo(2)),
+    attempt("succeeded", daysAgo(3)),
+    attempt("failed", daysAgo(3)),
+    attempt("unknown", daysAgo(5)),
+    attempt("failed", daysAgo(9)),
+    // A bill's charge isn't a gift's.
+    attempt("failed", daysAgo(2), "bill"),
+  ])
+  const refund = (amountCents: number, at: Date, subjectKind = "gift") => ({ type: "refund", subjectKind, status: "succeeded", amountCents, currency: "EUR", createdAt: at })
+  await M.Transaction.collection.insertMany([refund(5_000, daysAgo(4)), refund(9_999, daysAgo(40)), refund(1_234, daysAgo(2), "bill")])
   const user = (role: string, at: Date) => ({ role, email: `${new Types.ObjectId()}@demo.test`, createdAt: at })
   await M.User.collection.insertMany([user("customer", daysAgo(1)), user("customer", daysAgo(6)), user("vendor", daysAgo(2)), user("customer", daysAgo(8))])
   await M.Vendor.collection.insertMany(["approved", "approved", "pending"].map((status) => ({ status, user: new Types.ObjectId() })))
@@ -91,11 +105,19 @@ describe("business metrics", () => {
   it("counts the period's gift orders and compares with the period before", async () => {
     const m = await metrics.businessMetrics(7, NOW)
     assert.deepEqual(
-      [m.gifts.placed, m.gifts.paid, m.gifts.delivered, m.gifts.rejected, m.gifts.refunded, m.gifts.missedDeadline, m.gifts.deliveredLate],
-      [5, 4, 2, 1, 1, 1, 1],
+      [m.gifts.placed, m.gifts.paid, m.gifts.delivered, m.gifts.rejected, m.gifts.refunded, m.gifts.alerted],
+      [5, 4, 2, 1, 1, 1],
     )
     assert.equal(m.gifts.paymentConversion, 4 / 5)
-    assert.equal(m.gifts.onTime, 1 / 2)
+  })
+
+  it("on time means delivered by 20:00 Kosovo time on the delivery day, whatever support was alerted about", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
+    assert.deepEqual([m.gifts.deliveredOnTime, m.gifts.deliveredTimed, m.gifts.onTime], [1, 2, 1 / 2])
+  })
+
+  it("compares with the period before", async () => {
+    const m = await metrics.businessMetrics(7, NOW)
     assert.equal(m.gifts.change.placed, (5 - 2) / 2)
     assert.equal(m.gifts.change.paid, (4 - 1) / 1)
   })
@@ -117,18 +139,19 @@ describe("business metrics", () => {
   it("payments, customers, shops and the backlog", async () => {
     const m = await metrics.businessMetrics(7, NOW)
     assert.deepEqual(m.payments, { succeeded: 3, failed: 1, unknown: 1, pending: 0, failureRate: 1 / 4 })
-    assert.deepEqual(m.customers, { signups: 2, signupsChange: (2 - 1) / 1, active: 3, repeat: 2 })
+    // Cara only has an unpaid order: not a customer who paid.
+    assert.deepEqual(m.customers, { signups: 2, signupsChange: (2 - 1) / 1, active: 2, repeat: 2 })
     assert.deepEqual(m.vendors, { approved: 2, pending: 1, suspended: 0 })
     assert.deepEqual(m.backlog, { openRefunds: 1, failedOutbox: 1, providerEvents: 1, unknownPayments: 1, pendingVendors: 1 })
   })
 
-  it("top shops by paid orders, with their delivery on time", async () => {
+  it("top shops by paid orders, under their latest name, with delivery on time among their deliveries", async () => {
     const m = await metrics.businessMetrics(7, NOW)
     assert.deepEqual(
       m.gifts.topVendors.map((v) => [v.id, v.name, v.orders, v.delivered, v.onTime]),
       [
         [flora.toString(), "Flora", 2, 2, 1 / 2],
-        [pasta.toString(), "Pasta", 2, 0, 1],
+        [pasta.toString(), "Pasta", 2, 0, null],
       ],
     )
   })

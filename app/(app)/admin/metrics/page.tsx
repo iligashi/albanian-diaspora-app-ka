@@ -90,7 +90,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard label="Gift orders placed" value={g.placed} hint={versus(g.change.placed, days)} icon={Gift} href="/admin/orders" />
         <StatCard label="Paid" value={`${g.paid} · ${percent(g.paymentConversion)}`} hint={`of orders placed · ${versus(g.change.paid, days)}`} icon={CreditCard} />
-        <StatCard label="Delivered on time" value={percent(g.onTime)} hint={`${g.delivered - g.deliveredLate} of ${g.delivered} delivered without a missed deadline`} icon={Timer} />
+        <StatCard label="Delivered on time" value={percent(g.onTime)} hint={`${g.deliveredOnTime} of ${g.deliveredTimed} delivered by 20:00 on the delivery day`} icon={Timer} />
         <StatCard label="Gift sales" value={amounts(m.money.gmv)} hint={`paid orders · fees kept ${amounts(m.money.fees)}`} icon={Store} />
       </div>
 
@@ -105,8 +105,8 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
             <dd className="tabular text-right font-medium">{hours(g.hoursToAccept)}</dd>
             <dt className="text-muted-foreground">Payment to delivered (median)</dt>
             <dd className="tabular text-right font-medium">{hours(g.hoursToDeliver)}</dd>
-            <dt className="text-muted-foreground">Orders that missed a deadline</dt>
-            <dd className="tabular text-right font-medium">{g.missedDeadline}</dd>
+            <dt className="text-muted-foreground">Support alerted about a missed deadline</dt>
+            <dd className="tabular text-right font-medium">{g.alerted}</dd>
             <dt className="text-muted-foreground">Rejected by the shop</dt>
             <dd className="tabular text-right font-medium">{g.rejected}</dd>
             <dt className="text-muted-foreground">Cancelled</dt>
@@ -120,7 +120,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
 
         <Section title="Payments and customers">
           <dl className="grid grid-cols-2 gap-x-6 gap-y-3 rounded-xl border bg-card p-5 text-sm">
-            <dt className="text-muted-foreground">Charges that went through</dt>
+            <dt className="text-muted-foreground">Gift charges that went through</dt>
             <dd className="tabular text-right font-medium">{m.payments.succeeded}</dd>
             <dt className="text-muted-foreground">Charges declined or failed</dt>
             <dd className="tabular text-right font-medium">
@@ -132,7 +132,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
             <dd className="tabular text-right font-medium">
               {m.customers.signups} <span className="font-normal text-muted-foreground">({versus(m.customers.signupsChange, days)})</span>
             </dd>
-            <dt className="text-muted-foreground">Customers who ordered</dt>
+            <dt className="text-muted-foreground">Customers who paid for a gift</dt>
             <dd className="tabular text-right font-medium">{m.customers.active}</dd>
             <dt className="text-muted-foreground">…of them more than once</dt>
             <dd className="tabular text-right font-medium">{m.customers.repeat}</dd>
@@ -149,7 +149,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
                   <th className="p-3 font-normal">Shop</th>
                   <th className="p-3 text-right font-normal">Paid orders</th>
                   <th className="p-3 text-right font-normal">Delivered</th>
-                  <th className="p-3 text-right font-normal">No missed deadline</th>
+                  <th className="p-3 text-right font-normal">Delivered on time</th>
                 </tr>
               </thead>
               <tbody>
@@ -187,7 +187,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
       </div>
 
       <p className="mt-8 text-xs text-muted-foreground">
-        Sales are what customers paid for gift orders, fees included; refunded orders count in sales but not in fees kept. Bills and bookings aren&apos;t counted here yet.
+        Orders count in the period they were placed in. Sales are what customers paid for gift orders, fees included; refunded orders count in sales but not in fees kept. Money refunded is what was refunded during the period. Charge attempts count each try, so one order paid on the second try has one failure. Bills and bookings aren&apos;t counted here yet.
       </p>
     </>
   )
