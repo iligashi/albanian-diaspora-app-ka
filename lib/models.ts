@@ -880,7 +880,7 @@ const planSchema = new Schema(
     /** When the runner creates the next order (the occurrence minus a lead time). */
     nextRunAt: { type: Date, required: true },
     status: { type: String, enum: ["active", "paused", "cancelled"], default: "active", required: true },
-    bill: { provider: String, accountNumber: String, amountCents: Number },
+    bill: { provider: String, providerName: String, accountNumber: String, amountCents: Number },
     /** Currency of the amounts this plan pays; every order it places is in it. */
     currency: currencyField,
     gift: { productId: Schema.Types.ObjectId, quantity: Number, message: String },

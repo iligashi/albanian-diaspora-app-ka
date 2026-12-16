@@ -5,7 +5,7 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { testPhoto } from "./test-photos"
-import mongoose from "mongoose"
+import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 import { money } from "../domain/money"
 
@@ -94,9 +94,24 @@ describe("family wallet", () => {
     assert.equal(refund?.amountCents, order.totalCents)
   })
 
-  it("fails the payment cleanly when the balance is too low", async () => {
+  it("says the balance is too low before placing anything, and moves no money", async () => {
     const before = await balance()
-    const failed = await orders.payBill(arben.id, bill(400_000), { source: { type: "wallet", walletId: familyWallet } })
+    const bills = await M.Bill.countDocuments()
+    await assert.rejects(orders.payBill(arben.id, bill(400_000), { source: { type: "wallet", walletId: familyWallet } }), /Top it up or pay by card/)
+    assert.equal(await M.Bill.countDocuments(), bills, "no failed bill left behind")
+    assert.equal(await balance(), before, "no money moved")
+  })
+
+  it("a bill to a provider that isn't listed carries the name the customer gave", async () => {
+    const paid = await orders.payBill(arben.id, { ...bill(1000), provider: "other", otherProvider: "Ujësjellësi Hidrodrini" }, { source: { type: "wallet", walletId: familyWallet } })
+    assert.equal(paid.providerName, "Ujësjellësi Hidrodrini")
+    const listed = await orders.payBill(arben.id, { ...bill(1000), otherProvider: "ignored for a listed provider" }, { source: { type: "wallet", walletId: familyWallet } })
+    assert.equal(listed.providerName, "KESCO")
+  })
+
+  it("a plan's run on a short wallet still records the failed try", async () => {
+    const before = await balance()
+    const failed = await orders.payBill(arben.id, bill(400_000), { source: { type: "wallet", walletId: familyWallet }, planId: new Types.ObjectId() })
     assert.equal(failed.status, "payment_failed")
     assert.equal(await balance(), before, "no money moved")
   })

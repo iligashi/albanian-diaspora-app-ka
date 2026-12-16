@@ -3,7 +3,7 @@
 import { useActionState, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Gift, Wrench } from "lucide-react"
-import { Field, FormError, SubmitButton, selectClass, useActionFeedback } from "@/components/shared/form"
+import { Field, FormError, keepValuesAfterSubmit, SubmitButton, selectClass, useActionFeedback } from "@/components/shared/form"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { CITIES } from "@/lib/domain/catalog"
@@ -42,7 +42,7 @@ export function VendorProfileForm({ existing, allowServices }: { existing: Exist
   const [cities, setCities] = useState<string[]>(existing?.serviceCities ?? [])
 
   return (
-    <form action={action} className="max-w-3xl space-y-6 rounded-xl border bg-card p-5 sm:p-6" noValidate>
+    <form action={action} onReset={keepValuesAfterSubmit} className="max-w-3xl space-y-6 rounded-xl border bg-card p-5 sm:p-6" noValidate>
       <FormError state={state} />
       {/* Outside the fieldset: a disabled fieldset doesn't submit its inputs, hidden ones included. */}
       {existing && <input type="hidden" name="kind" value={existing.kind} />}

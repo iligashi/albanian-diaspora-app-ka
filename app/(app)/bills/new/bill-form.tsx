@@ -55,6 +55,11 @@ export function BillForm({ recipients, checkout }: { recipients: RecipientOption
             ))}
           </select>
         </Field>
+        {provider === "other" && (
+          <Field label="Provider name" name="otherProvider" error={e.otherProvider} hint="Who the bill is from, so we know whom to pay">
+            <Input id="otherProvider" name="otherProvider" defaultValue={v.otherProvider} maxLength={80} autoComplete="off" />
+          </Field>
+        )}
         <div className="grid gap-5 sm:grid-cols-2">
           <Field label={accountLabel} name="accountNumber" error={e.accountNumber} hint="Exactly as it appears on the bill">
             <Input id="accountNumber" name="accountNumber" defaultValue={v.accountNumber} autoComplete="off" />

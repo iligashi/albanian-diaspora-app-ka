@@ -3,11 +3,11 @@ import { Types, type Model } from "mongoose"
 import type { z } from "zod"
 import { getBillProvider } from "../domain/catalog"
 import { billMachine, bookingMachine, giftFulfilmentMachine, giftPaymentMachine, TransitionError, type Actor, type BookingStatus, type FulfilmentStatus } from "../domain/workflow"
-import { DEFAULT_CURRENCY, format, money } from "../domain/money"
+import { DEFAULT_CURRENCY, format, money, type Money } from "../domain/money"
 import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/pricing"
 import { kosovoDay } from "../domain/deadlines"
 import { requestHash } from "../domain/idempotency"
-import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, Vendor, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
+import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, Vendor, Wallet, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
 import {
@@ -37,6 +37,19 @@ import { refundNow } from "./refunds"
 export type OrderOptions = { source?: PaymentSource; planId?: Types.ObjectId; idempotencyKey?: string }
 
 const oid = (id: string) => new Types.ObjectId(id)
+
+/**
+ * A customer paying from a wallet that holds too little is told so before anything is
+ * placed, instead of getting a failed order. A plan's scheduled run skips this: its
+ * failed try is recorded, and the family is told about it.
+ */
+async function assertWalletCovers(customerId: string, opts: OrderOptions, total: Money) {
+  if (opts.planId || opts.source?.type !== "wallet") return
+  const wallet = await Wallet.findOne({ _id: opts.source.walletId, "members.user": customerId }).select("name balanceCents").lean()
+  if (wallet && wallet.balanceCents < total.amount) {
+    throw new AppError(`${wallet.name} has ${format(money(wallet.balanceCents, total.currency))}, and this costs ${format(total)}. Top it up or pay by card.`)
+  }
+}
 
 /** A checkout's key and the fingerprint of what it asked for, stored on the order it places. */
 type Checkout = { idempotencyKey: string; requestHash: string }
@@ -220,10 +233,12 @@ export async function settleBookingPayment(booking: BookingDoc, outcome: Payment
 
 // ------------------------------------------------------------------ bills
 
-export async function payBill(customerId: string, input: Pick<z.infer<typeof billSchema>, "recipientId" | "provider" | "accountNumber" | "period" | "amount">, opts: OrderOptions = {}) {
+export async function payBill(customerId: string, input: Pick<z.infer<typeof billSchema>, "recipientId" | "provider" | "accountNumber" | "period" | "amount"> & { otherProvider?: string }, opts: OrderOptions = {}) {
   assertCanPay(opts.source)
   const { recipientId, provider: providerId, accountNumber, period, amount: amountCents } = input
-  const checkout = checkoutOf("bill", { recipientId, providerId, accountNumber, period, amountCents }, opts)
+  // Only "Other provider" carries a name of its own; a listed provider is known by its id.
+  const otherProvider = providerId === "other" ? input.otherProvider : undefined
+  const checkout = checkoutOf("bill", { recipientId, providerId, otherProvider, accountNumber, period, amountCents }, opts)
   const earlier = await placedBefore<BillDoc>(Bill, customerId, checkout)
   if (earlier) return earlier
   const recipient = await ownedRecipient(customerId, input.recipientId)
@@ -231,6 +246,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   // Utility bills in Kosovo are in euros.
   const amount = money(input.amount, DEFAULT_CURRENCY)
   const price = quoteBill(amount)
+  await assertWalletCovers(customerId, opts, price.total)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   const placed = await createOrReplay(
@@ -239,7 +255,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
       customer: customerId,
       recipient: snapshot(recipient),
       provider: input.provider,
-      providerName: provider.name,
+      providerName: otherProvider ?? provider.name,
       accountNumber: input.accountNumber,
       period: input.period,
       amountCents: amount.amount,
@@ -255,7 +271,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   const bill = placed.created
 
   const result = await charge(
-    { kind: "bill", id: bill._id, reference: bill.reference, customer: bill.customer, description: `${provider.name} bill for ${recipient.fullName}` },
+    { kind: "bill", id: bill._id, reference: bill.reference, customer: bill.customer, description: `${otherProvider ?? provider.name} bill for ${recipient.fullName}` },
     price.total,
     opts.source,
     correlationId,
@@ -286,6 +302,7 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
 
   const unitPrice = money(product.priceCents, currencyOf(product))
   const price = quoteGift({ name: product.name, unitPrice }, input.quantity)
+  await assertWalletCovers(customerId, opts, price.total)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   const placed = await createOrReplay(
@@ -454,6 +471,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
   const date = kosovoDay(input.date)
 
   const price = quoteBooking({ title: offering.title, price: money(offering.priceCents, currencyOf(offering)) })
+  await assertWalletCovers(customerId, opts, price.total)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   // Created before charging, so the slot is held while the payment runs. The unique

@@ -14,6 +14,16 @@ import { MAX_GIFT_QUANTITY } from "./domain/pricing"
 
 /** Input schemas shared by server actions. Form values arrive as strings. */
 
+// Length limits without their own message read as plain words, not zod's
+// "String must contain at most 500 character(s)".
+z.setErrorMap((issue, ctx) => {
+  if (issue.code === z.ZodIssueCode.too_big && issue.type === "string") return { message: `Keep this to ${issue.maximum} characters or fewer` }
+  if (issue.code === z.ZodIssueCode.too_small && issue.type === "string") {
+    return { message: issue.minimum === 1 ? "This is required" : `Use at least ${issue.minimum} characters` }
+  }
+  return { message: ctx.defaultError }
+})
+
 const trimmed = (max: number) => z.string().trim().max(max)
 const required = (label: string, max = 200) => trimmed(max).min(1, `${label} is required`)
 const optional = (max: number) =>
@@ -47,7 +57,7 @@ const futureDate = (label: string, minDaysAhead: number) =>
       earliest.setUTCHours(0, 0, 0, 0)
       earliest.setUTCDate(earliest.getUTCDate() + minDaysAhead)
       return d >= earliest
-    }, minDaysAhead === 0 ? `${label} can't be in the past` : `${label} must be at least ${minDaysAhead} day(s) from today`)
+    }, minDaysAhead === 0 ? `${label} can't be in the past` : `${label} must be at least ${minDaysAhead === 1 ? "1 day" : `${minDaysAhead} days`} from today`)
     .refine((d) => d.getTime() - Date.now() < 1000 * 60 * 60 * 24 * 120, `${label} must be within the next 4 months`)
 
 /** "card" or the id of a wallet; ownership is checked by the service. */
@@ -68,7 +78,7 @@ const birthdayPart = (max: number) =>
 
 const password = z
   .string()
-  .min(10, "Use at least 10 characters")
+  .min(10, "Use at least 10 characters, with both letters and numbers")
   .max(128)
   .refine((v) => /[a-zA-Z]/.test(v) && /\d/.test(v), "Use both letters and numbers")
 
@@ -107,16 +117,22 @@ export const recipientSchema = z.object({
   birthdayDay: birthdayPart(31),
 })
 
-export const billSchema = z.object({
-  recipientId: objectId,
-  provider: z.enum(BILL_PROVIDER_IDS, { message: "Choose a provider" }),
-  accountNumber: required("Account number", 60),
-  period: optional(40),
-  amount: money("Amount"),
-  payWith,
-  repeat,
-  idempotencyKey,
-})
+export const billSchema = z
+  .object({
+    recipientId: objectId,
+    provider: z.enum(BILL_PROVIDER_IDS, { message: "Choose a provider" }),
+    /** The provider's name when it isn't in the list ("Other provider"), so support knows whom to pay. */
+    otherProvider: optional(80),
+    accountNumber: required("Account number", 60),
+    period: optional(40),
+    amount: money("Amount"),
+    payWith,
+    repeat,
+    idempotencyKey,
+  })
+  .superRefine((bill, ctx) => {
+    if (bill.provider === "other" && !bill.otherProvider) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["otherProvider"], message: "Enter the provider's name" })
+  })
 
 export const giftOrderSchema = z.object({
   productId: objectId,

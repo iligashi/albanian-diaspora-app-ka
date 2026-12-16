@@ -3,7 +3,7 @@
 import { useActionState, useState, useTransition } from "react"
 import { Pencil, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
-import { Field, FormError, SubmitButton, selectClass, useActionFeedback } from "@/components/shared/form"
+import { Field, FormError, keepValuesAfterSubmit, SubmitButton, selectClass, useActionFeedback } from "@/components/shared/form"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -64,7 +64,7 @@ function RecipientForm({ recipient, onDone }: { recipient?: RecipientFormValues;
   const e = state.fieldErrors ?? {}
 
   return (
-    <form action={action} className="space-y-4" noValidate>
+    <form action={action} onReset={keepValuesAfterSubmit} className="space-y-4" noValidate>
       <FormError state={state} />
       {version !== undefined && <input type="hidden" name="version" value={version} />}
       <div className="grid gap-4 sm:grid-cols-2">
