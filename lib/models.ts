@@ -1074,6 +1074,24 @@ export type AuditEventDoc = InferSchemaType<typeof auditEventSchema> & {
 };
 export const AuditEvent = model("AuditEvent", auditEventSchema);
 
+// ---------------------------------------------------------------- rate limits
+
+/**
+ * One fixed window of a rate limit (lib/rate-limit.ts), shared by every server. The id is a
+ * keyed hash of the limit's key, so emails and IP addresses aren't stored. Removed by
+ * MongoDB once the window is over.
+ */
+const rateLimitSchema = new Schema(
+  {
+    _id: { type: String, required: true },
+    count: { type: Number, required: true },
+    resetAt: { type: Date, required: true },
+  },
+  { timestamps: false, versionKey: false },
+)
+rateLimitSchema.index({ resetAt: 1 }, { expireAfterSeconds: 0 })
+export const RateLimit = model("RateLimit", rateLimitSchema)
+
 // ---------------------------------------------------------------- scheduled jobs
 
 /**

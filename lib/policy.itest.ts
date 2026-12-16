@@ -10,7 +10,7 @@
  * Run with `npm run test:integration`. The policy is documented in
  * docs/architecture/permission-policy.md.
  */
-import { after, before, describe, it, mock } from "node:test"
+import { after, afterEach, before, describe, it, mock } from "node:test"
 import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
@@ -632,5 +632,40 @@ describe("admins opening customers' personal data are recorded", () => {
       [["gift.view", order._id.toString()]],
       "a missing order isn't recorded as seen",
     )
+  })
+})
+
+// ------------------------------------------------------------------ rate limits (DC-013)
+
+describe("rate limits shared through the database", () => {
+  afterEach(async () => {
+    await M.RateLimit.deleteMany({})
+  })
+
+  it("one address trying many accounts is stopped, before any password is checked", async () => {
+    const auth = await import("../app/(auth)/actions")
+    const { rateLimit } = await import("./rate-limit")
+    // 40 earlier attempts from this address, on any server.
+    for (let i = 0; i < 40; i++) await rateLimit("login-ip:203.0.113.7", 40, 15 * 60_000)
+    sessionToken = undefined
+    const form = new FormData()
+    form.set("email", "arben@demo.test")
+    form.set("password", "demo-pass-2026")
+    assert.match((await auth.login({}, form)).error ?? "", /Too many attempts/)
+    assert.equal(sessionToken, undefined, "not signed in, even with the right password")
+  })
+
+  it("guessing the current password in Settings is limited", async () => {
+    const account = await import("../app/(app)/account-actions")
+    await signInAs("customer")
+    const form = (current: string) => {
+      const f = new FormData()
+      f.set("currentPassword", current)
+      f.set("newPassword", "a-new-password-2027")
+      f.set("confirmPassword", "a-new-password-2027")
+      return f
+    }
+    for (let i = 0; i < 5; i++) assert.match((await account.changePasswordAction({}, form(`wrong-guess-${i}`))).error ?? "", /incorrect/)
+    assert.match((await account.changePasswordAction({}, form("demo-pass-2026"))).error ?? "", /Too many tries/)
   })
 })

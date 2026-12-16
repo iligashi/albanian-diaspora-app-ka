@@ -11,7 +11,7 @@ import { homeFor, MFA_CHALLENGE_COOKIE, MFA_CHALLENGE_SECONDS, signMfaChallenge,
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
-import { rateLimit } from "@/lib/rate-limit"
+import { enforceRateLimit } from "@/lib/rate-limit"
 import { AppError } from "@/lib/services/core"
 import { spendMfaCode } from "@/lib/services/mfa"
 import { loginSchema, mfaCodeSchema, registerSchema } from "@/lib/validation"
@@ -21,8 +21,10 @@ export async function login(_: ActionState, formData: FormData): Promise<ActionS
   const result = await runAction(async () => {
     const input = parseForm(loginSchema, formData)
     const ip = await clientIp()
-    const limit = rateLimit(`login:${ip}:${input.email}`, 8, 15 * 60 * 1000)
-    if (!limit.ok) throw new AppError(`Too many attempts. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minutes.`)
+    const tooMany = (minutes: number) => `Too many attempts. Try again in ${minutes} minutes.`
+    // One account from one address, and one address trying many accounts (credential stuffing).
+    await enforceRateLimit(`login:${ip}:${input.email}`, 8, 15 * 60 * 1000, tooMany)
+    await enforceRateLimit(`login-ip:${ip}`, 40, 15 * 60 * 1000, tooMany)
 
     const user = await User.findOne({ email: input.email }).select("+passwordHash")
     const valid = user ? await verifyPassword(input.password, user.passwordHash) : await verifyAgainstDummy(input.password)
@@ -77,8 +79,7 @@ export async function register(_: ActionState, formData: FormData): Promise<Acti
   let destination = "/"
   const result = await runAction(async () => {
     const input = parseForm(registerSchema, formData)
-    const limit = rateLimit(`register:${await clientIp()}`, 5, 60 * 60 * 1000)
-    if (!limit.ok) throw new AppError("Too many sign-ups from this network. Try again later.")
+    await enforceRateLimit(`register:${await clientIp()}`, 5, 60 * 60 * 1000, () => "Too many sign-ups from this network. Try again later.")
 
     if (await User.exists({ email: input.email })) {
       throw new AppError("An account with this email already exists. Try signing in.")
