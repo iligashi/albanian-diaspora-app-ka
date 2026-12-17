@@ -73,8 +73,9 @@ describe("setting up two-step sign-in", () => {
     const id = await newUser()
     const here = await sessions.startSession(id, null, now)
     const elsewhere = await sessions.startSession(id, null, now)
-    const { secret, uri } = await mfa.beginMfaSetup(id, now)
+    const { secret, uri, qr } = await mfa.beginMfaSetup(id, now)
     assert.match(uri, /^otpauth:\/\/totp\/DiasporaConnect%3Amfa-\d+%40demo\.test\?secret=/)
+    assert.ok(qr.size > 0 && qr.path.startsWith("M4 4h7"), "comes with a QR code of the same link")
     assert.equal((await mfa.mfaStatus(id)).enabled, false, "nothing changes before a code confirms it")
 
     await assert.rejects(mfa.confirmMfaSetup(id, here, "000000", now), /didn't match/)

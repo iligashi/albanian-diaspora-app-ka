@@ -74,7 +74,7 @@ export async function markAllNotificationsReadAction(): Promise<ActionState> {
 
 // ---------------------------------------------------------------- two-step sign-in (DC-013)
 
-type SetupState = ActionState & { secret?: string; uri?: string }
+type SetupState = ActionState & { secret?: string; uri?: string; qr?: { size: number; path: string } }
 type CodesState = ActionState & { codes?: string[] }
 
 /** Starts setting up two-step sign-in: the secret to add to an authenticator app. */
