@@ -13,7 +13,7 @@ export default function GlobalError({ error, reset }: { error: Error & { digest?
           <p style={{ color: "#555" }}>Something went wrong on our side. Your data is safe. Try again in a moment.</p>
           {error.digest && (
             <p style={{ color: "#555", fontSize: 13 }}>
-              If it keeps happening, tell support this reference: <code>{error.digest}</code>
+              If it keeps happening, <a href={`/help?ref=${encodeURIComponent(error.digest)}#contact`}>tell support</a> this reference: <code>{error.digest}</code>
             </p>
           )}
           <button type="button" onClick={reset} style={{ marginTop: 16, padding: "8px 16px", borderRadius: 8, border: "1px solid #ccc", background: "#fff", cursor: "pointer" }}>

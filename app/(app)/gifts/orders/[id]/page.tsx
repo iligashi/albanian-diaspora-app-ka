@@ -1,4 +1,5 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { notFound } from "next/navigation"
 import { isValidObjectId } from "mongoose"
 import { CheckCircle2 } from "lucide-react"
@@ -60,7 +61,13 @@ export default async function GiftOrderPage({ params, searchParams }: { params: 
         <div className="mb-6 rounded-xl border bg-card p-5">
           <ProgressSteps steps={GIFT_STEPS} status={ended || step === "exception" ? lastProgress : step} endedAs={ended} />
           {deliveredAt && (
-            <p className="mt-4 text-sm text-muted-foreground">Something not right? Contact support by {formatDateTime(confirmationWindowEnds(deliveredAt))}.</p>
+            <p className="mt-4 text-sm text-muted-foreground">
+              Something not right?{" "}
+              <Link href={`/help?topic=order&ref=${encodeURIComponent(order.reference)}#contact`} className="font-medium text-primary hover:underline">
+                Contact support
+              </Link>{" "}
+              by {formatDateTime(confirmationWindowEnds(deliveredAt))}.
+            </p>
           )}
         </div>
       )}

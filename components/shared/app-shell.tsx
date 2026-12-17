@@ -23,6 +23,8 @@ import {
   type LucideIcon,
   BarChart3,
   CreditCard,
+  Inbox,
+  LifeBuoy,
   Repeat,
 } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -59,6 +61,8 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   chart: BarChart3,
   card: CreditCard,
   history: History,
+  inbox: Inbox,
+  help: LifeBuoy,
 }
 
 const ROLE_LABEL: Record<Role, string> = { customer: "Family account", vendor: "Vendor", admin: "Operations" }

@@ -1,6 +1,7 @@
 "use client"
 
 import { useActionState, useState } from "react"
+import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Gift, Wrench } from "lucide-react"
 import { Field, FormError, keepValuesAfterSubmit, SubmitButton, selectClass, useActionFeedback } from "@/components/shared/form"
@@ -67,7 +68,14 @@ export function VendorProfileForm({ existing, allowServices }: { existing: Exist
             </label>
           ))}
         </div>
-        {existing && <p className="mt-2 text-xs text-muted-foreground">Contact support to change what your business offers.</p>}
+        {existing && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            <Link href="/help?topic=shop#contact" className="font-medium text-primary hover:underline">
+              Contact support
+            </Link>{" "}
+            to change what your business offers.
+          </p>
+        )}
       </fieldset>
 
       <div className="grid gap-5 sm:grid-cols-2">

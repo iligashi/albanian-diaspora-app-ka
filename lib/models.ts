@@ -12,6 +12,7 @@ import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { JOB_RUN_STATUSES, JOB_STEP_OUTCOMES } from "./domain/job-health"
 import { PHOTO_CONCERNS } from "./domain/photo-checks"
 import { PLAN_INTERVALS } from "./domain/plans"
+import { SUPPORT_TOPICS } from "./domain/support"
 import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, REFUND_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
 
 /**
@@ -657,6 +658,34 @@ notificationSchema.index({ dedupeKey: 1 }, { unique: true, partialFilterExpressi
 export type NotificationDoc = InferSchemaType<typeof notificationSchema> & { _id: Types.ObjectId }
 export const Notification = model("Notification", notificationSchema)
 
+// ---------------------------------------------------------------- support messages
+
+/**
+ * A message sent from the help page (/help). Signed-in senders are linked to their account,
+ * and their name and email are taken from it, not from the form. Open until an admin marks
+ * it done; done ones are removed by MongoDB a year later, so personal details aren't kept
+ * for longer than support needs them.
+ */
+const supportMessageSchema = new Schema(
+  {
+    user: { type: Schema.Types.ObjectId, ref: "User" },
+    name: { type: String, required: true, maxlength: 120 },
+    email: { type: String, required: true, maxlength: 200 },
+    topic: { type: String, enum: SUPPORT_TOPICS, required: true },
+    /** An order reference or error reference the sender gave, as typed. */
+    reference: { type: String, maxlength: 64 },
+    message: { type: String, required: true, maxlength: 2000 },
+    status: { type: String, enum: ["open", "done"], default: "open", required: true },
+    doneAt: Date,
+    doneBy: { type: Schema.Types.ObjectId, ref: "User" },
+  },
+  { timestamps: true },
+)
+supportMessageSchema.index({ status: 1, createdAt: 1 })
+supportMessageSchema.index({ doneAt: 1 }, { expireAfterSeconds: 365 * 24 * 60 * 60 })
+export type SupportMessageDoc = InferSchemaType<typeof supportMessageSchema> & { _id: Types.ObjectId }
+export const SupportMessage = model("SupportMessage", supportMessageSchema)
+
 /**
  * - pending: waiting to be handled, from `nextAttemptAt` (a new event, a retry, or a consumer waiting for its time);
  * - processing: a worker holds it under a lease (lib/services/outbox.ts);
@@ -968,6 +997,8 @@ export const AUDIT_ACTIONS = [
   "jobs.run",
   "gift.view",
   "users.list",
+  "support.list",
+  "support.done",
 ] as const
 export type AuditAction = (typeof AUDIT_ACTIONS)[number]
 /**
@@ -976,7 +1007,7 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number]
  */
 export const AUDIT_OUTCOMES = ["requested", "succeeded", "failed", "denied", "viewed"] as const
 export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number]
-export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list"] as const
+export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list", "support"] as const
 export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number]
 
 /**
