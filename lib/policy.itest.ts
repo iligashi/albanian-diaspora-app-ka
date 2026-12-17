@@ -121,7 +121,8 @@ async function outcomeOf(call: () => Promise<unknown>): Promise<Outcome> {
 
 // ------------------------------------------------------------------ the policy
 
-type Gate = { roles: Role[] | "any"; feature?: Feature }
+/** "any": every signed-in role. "public": everyone, signed in or not. */
+type Gate = { roles: Role[] | "any" | "public"; feature?: Feature }
 type Entry = { name: string; gate: Gate; call: () => Promise<unknown> }
 
 const FAKE_ID = new Types.ObjectId().toString()
@@ -136,6 +137,7 @@ async function loadActions(): Promise<Entry[]> {
   const wallet = await import("../app/(app)/wallet/actions")
   const plans = await import("../app/(app)/plans/actions")
   const account = await import("../app/(app)/account-actions")
+  const help = await import("../app/help/actions")
   const C: Role[] = ["customer"]
   const V: Role[] = ["vendor"]
   const A: Role[] = ["admin"]
@@ -173,6 +175,7 @@ async function loadActions(): Promise<Entry[]> {
     // Not behind any switch either: a refund owed for a bill or booking must stay retryable after its feature is turned off.
     { name: "retryRefundAction", gate: { roles: A }, call: () => adminActions.retryRefundAction("gift", FAKE_ID, "refund_pending", "Policy test") },
     { name: "runPlansAction", gate: { roles: A }, call: () => adminActions.runPlansAction() },
+    { name: "markSupportMessageDoneAction", gate: { roles: A }, call: () => adminActions.markSupportMessageDoneAction(FAKE_ID) },
     { name: "settleBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.settleBillAction({}, empty()) },
     { name: "refundBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.refundBillAction(FAKE_ID, "refunded", "Policy test") },
     // every signed-in role
@@ -186,6 +189,8 @@ async function loadActions(): Promise<Entry[]> {
     { name: "regenerateRecoveryCodesAction", gate: { roles: "any" }, call: () => account.regenerateRecoveryCodesAction({}, empty()) },
     { name: "disableMfaAction", gate: { roles: "any" }, call: () => account.disableMfaAction({}, empty()) },
     { name: "confirmIdentityAction", gate: { roles: "any" }, call: () => account.confirmIdentityAction({}, empty()) },
+    // everyone: the help page's contact form works signed out, for people who can't sign in
+    { name: "sendSupportMessageAction", gate: { roles: "public" }, call: () => help.sendSupportMessageAction({}, empty()) },
   ]
 }
 
@@ -193,6 +198,7 @@ async function loadActions(): Promise<Entry[]> {
 function expected(gate: Gate, actor: ActorName, featureOn: boolean): Outcome[] {
   // A switched-off feature refuses everyone; some actions check the switch before the user, some after.
   if (gate.feature && !featureOn) return actor === "anonymous" ? ["feature-off", "redirect:/login"] : ["feature-off", "redirect:/signout", `redirect:${home(actor)}`]
+  if (gate.roles === "public") return ["reached"]
   if (actor === "anonymous") return ["redirect:/login"]
   if (actor === "disabledCustomer" || actor === "disabledAdmin") return ["redirect:/signout"]
   const role = ROLE_OF[actor]!
@@ -271,6 +277,7 @@ it("the policy covers every exported server action", async () => {
     import("../app/(app)/wallet/actions"),
     import("../app/(app)/plans/actions"),
     import("../app/(app)/account-actions"),
+    import("../app/help/actions"),
   ])
   const exported = modules.flatMap((m) => Object.entries(m).filter(([, v]) => typeof v === "function").map(([k]) => k))
   const covered = new Set(ACTIONS.map((a) => a.name))
@@ -490,6 +497,7 @@ describe("two-step sign-in", () => {
         ["signOutEverywhereAction", () => adminActions.signOutEverywhereAction(FAKE_ID)],
         ["resetMfaAction", () => adminActions.resetMfaAction(FAKE_ID)],
         ["runPlansAction", () => adminActions.runPlansAction()],
+        ["markSupportMessageDoneAction", () => adminActions.markSupportMessageDoneAction(FAKE_ID)],
       ]
       // Every action the admin module exports is in the list, so a new one can't skip the code.
       assert.deepEqual(Object.keys(adminActions).sort(), calls.map(([name]) => name).sort())

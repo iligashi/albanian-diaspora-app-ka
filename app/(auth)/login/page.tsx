@@ -18,6 +18,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           Create an account
         </Link>
       </p>
+      <p className="mt-2 text-center text-sm text-muted-foreground">
+        Trouble signing in?{" "}
+        <Link href="/help?topic=account#contact" className="font-medium text-primary hover:underline">
+          Get help
+        </Link>
+      </p>
       {showDemo && (
         <div className="mt-8 rounded-lg border border-dashed p-4 text-xs text-muted-foreground">
           <p className="font-medium text-foreground">Demo accounts (local in-memory database)</p>

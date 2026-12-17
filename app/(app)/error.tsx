@@ -1,5 +1,6 @@
 "use client"
 
+import Link from "next/link"
 import { AlertTriangle } from "lucide-react"
 import { Button } from "@/components/ui/button"
 
@@ -11,7 +12,11 @@ export default function AppError({ error, reset }: { error: Error & { digest?: s
       <p className="mt-1 max-w-sm text-sm text-muted-foreground">Something went wrong on our side. Your data is safe. Try again in a moment.</p>
       {error.digest && (
         <p className="mt-3 text-xs text-muted-foreground">
-          If it keeps happening, tell support this reference: <span className="font-mono select-all">{error.digest}</span>
+          If it keeps happening,{" "}
+          <Link href={`/help?ref=${encodeURIComponent(error.digest)}#contact`} className="font-medium text-primary hover:underline">
+            tell support
+          </Link>{" "}
+          this reference: <span className="font-mono select-all">{error.digest}</span>
         </p>
       )}
       <Button className="mt-6" onClick={reset}>

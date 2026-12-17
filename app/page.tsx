@@ -147,7 +147,12 @@ export default async function LandingPage() {
       <footer className="border-t py-8">
         <div className="container flex flex-col justify-between gap-2 text-sm text-muted-foreground sm:flex-row">
           <span>© {new Date().getFullYear()} DiasporaConnect</span>
-          <span>Made for the Albanian diaspora</span>
+          <span>
+            <Link href="/help" className="hover:text-foreground hover:underline">
+              Help and contact
+            </Link>
+            {" · "}Made for the Albanian diaspora
+          </span>
         </div>
       </footer>
     </div>

@@ -23,6 +23,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "jobs.run": "Run plans and reminders",
   "gift.view": "View gift order",
   "users.list": "View users",
+  "support.list": "View support messages",
+  "support.done": "Mark support message done",
 }
 
 /** Small facts as "key: value", skipping anything that isn't a plain value. */

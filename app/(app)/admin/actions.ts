@@ -14,6 +14,7 @@ import { SUBJECT_KINDS, type AuditAction, type AuditTargetKind } from "@/lib/mod
 import { audited, type AuditEntry } from "@/lib/services/audit"
 import { resetMfa } from "@/lib/services/mfa"
 import { retryRefund } from "@/lib/services/refunds"
+import { markSupportMessageDone } from "@/lib/services/support"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
@@ -178,6 +179,19 @@ export async function resetMfaAction(userId: string): Promise<ActionState> {
     })
     revalidatePath("/admin/users")
     return { ok: true, message: "Two-step sign-in reset. They've been signed out and will set it up again." }
+  })
+}
+
+/** Marks a help-page message as answered. Step-up, like every admin action (policy.itest.ts). */
+export async function markSupportMessageDoneAction(messageId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await audited(await entry(admin, "support.done", "support", messageId), () => {
+      requireStepUp(admin)
+      return markSupportMessageDone(idSchema.parse(messageId), admin.id)
+    })
+    revalidatePath("/admin/support")
+    return { ok: true, message: "Marked as done." }
   })
 }
 

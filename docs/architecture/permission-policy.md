@@ -37,7 +37,7 @@ Key:
 | `saveProductAction`, `vendorGiftAction`, `uploadProofAction` | – | ✓ (approved only) | – | |
 | `saveOfferingAction`, `vendorBookingAction` | – | ✓ (approved only) | – | bookings |
 | `setVendorStatusAction`, `setUserStatusAction`, `adminGiftAction`, `signOutEverywhereAction`, `resetMfaAction` | – | – | ✓ (step-up) | |
-| `runPlansAction` | – | – | ✓ | |
+| `runPlansAction`, `markSupportMessageDoneAction` | – | – | ✓ (step-up) | |
 | `adminBookingAction` | – | – | ✓ (step-up) | none: support can always refund existing bookings |
 | `retryRefundAction` | – | – | ✓ (step-up) | none: support can always retry a refund owed, whatever it was for |
 | `settleBillAction`, `refundBillAction` | – | – | ✓ (step-up) | bills |
@@ -47,9 +47,11 @@ Key:
 
 `login`, `verifyLoginCode` and `register` (`app/(auth)/actions.ts`) are for signed-out visitors. They are rate limited, and registration only creates customer or shop accounts. `verifyLoginCode` only acts on the account named by the short-lived challenge cookie the password step set.
 
+`sendSupportMessageAction` (`app/help/actions.ts`, the help page's contact form) is open to everyone, signed in or not, so people who can't sign in can still reach support. It's limited to 5 messages an hour per address and per account. A signed-in sender's name and email come from their account, never from the form.
+
 **Admin area and step-up (DC-013).** Outside local development, `requireUser("admin")` also needs two-step sign-in on and a code entered for the session; otherwise it sends the admin to set it up (`/settings#security`). Actions marked *step-up* also need a code entered within the last 15 minutes (`requireStepUp`, at sign-in or at `/confirm`); without one they return `stepUp: true` and change nothing.
 
-**Audit log (DC-013).** Every action in `app/(app)/admin/actions.ts` runs through `audited` (`lib/services/audit.ts`) after `requireUser("admin")`: a "requested" entry first, then how it ended. The step-up check runs inside, so refusals are recorded as "denied"; non-admins are turned away before anything is written. The users list and a gift order's page record that they were opened. Admin → Audit log (`/admin/audit`) shows the entries.
+**Audit log (DC-013).** Every action in `app/(app)/admin/actions.ts` runs through `audited` (`lib/services/audit.ts`) after `requireUser("admin")`: a "requested" entry first, then how it ended. The step-up check runs inside, so refusals are recorded as "denied"; non-admins are turned away before anything is written. The users list, the support messages and a gift order's page record that they were opened. Admin → Audit log (`/admin/audit`) shows the entries.
 
 ## Pages
 
@@ -61,6 +63,7 @@ Each area of the app belongs to one role. The middleware sends everyone else to 
 | `/vendor` | shop |
 | `/admin` | admin |
 | `/notifications`, `/settings` | any signed-in role |
+| `/help` | everyone, signed in or not |
 
 ## Tests
 

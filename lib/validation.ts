@@ -11,6 +11,7 @@ import {
 import { parseMoneyToCents } from "./money"
 import { PLAN_INTERVALS } from "./domain/plans"
 import { MAX_GIFT_QUANTITY } from "./domain/pricing"
+import { SUPPORT_TOPICS } from "./domain/support"
 
 /** Input schemas shared by server actions. Form values arrive as strings. */
 
@@ -219,4 +220,26 @@ export const versionSchema = z.string().regex(/^\d{1,9}$/, "Refresh the page and
 export const walletNameSchema = z.object({ name: required("Wallet name", 80) })
 export const walletInviteSchema = z.object({ walletId: objectId, email: z.string().trim().toLowerCase().email("Enter a valid email") })
 export const topUpSchema = z.object({ walletId: objectId, amount: money("Amount").pipe(z.number().min(500, "Top up at least €5")) })
+/** The help page's contact form, signed in: name and email come from the account (lib/services/support.ts). */
+export const supportMessageSchema = z.object({
+  topic: z.enum(SUPPORT_TOPICS, { errorMap: () => ({ message: "Choose what it's about" }) }),
+  reference: optional(64),
+  message: trimmed(2000).min(10, "Tell us a little more, at least 10 characters"),
+  name: optional(120),
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(200)
+    .optional()
+    .transform((v) => (v ? v : undefined))
+    .pipe(z.string().email("Enter a valid email").optional()),
+})
+export type SupportMessageInput = z.infer<typeof supportMessageSchema>
+/** Signed out, we need a name and an email to reply to. */
+export const signedOutSupportMessageSchema = supportMessageSchema.extend({
+  name: required("Your name", 120),
+  email: z.string().trim().toLowerCase().max(200).email("Enter an email we can reply to"),
+})
+
 export const proofSchema = z.object({ kind: z.enum(["gift", "booking"]), orderId: objectId, note: optional(1000) })

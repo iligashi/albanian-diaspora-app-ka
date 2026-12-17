@@ -1,6 +1,6 @@
 import { describe, it } from "node:test"
 import assert from "node:assert/strict"
-import { billSchema, recipientSchema, registerSchema } from "./validation"
+import { billSchema, recipientSchema, registerSchema, signedOutSupportMessageSchema, supportMessageSchema } from "./validation"
 
 const firstMessage = (result: { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } }, field: string) =>
   result.error?.issues.find((i) => i.path[0] === field)?.message
@@ -21,5 +21,22 @@ describe("validation messages", () => {
   it("says a password needs letters and numbers from the first message", () => {
     const result = registerSchema.safeParse({ password: "short" })
     assert.match(firstMessage(result, "password") ?? "", /letters and numbers/)
+  })
+})
+
+describe("support messages", () => {
+  const base = { topic: "order", message: "Where is my gift?" }
+
+  it("signed out, asks for a name and an email in the same pass as everything else", () => {
+    const result = signedOutSupportMessageSchema.safeParse({ topic: "", message: "" })
+    assert.equal(result.success, false)
+    const fields = new Set(result.error!.issues.map((i) => i.path[0]))
+    assert.deepEqual([...fields].sort(), ["email", "message", "name", "topic"])
+  })
+
+  it("signed in, doesn't need them, and a blank reference is dropped", () => {
+    const parsed = supportMessageSchema.parse({ ...base, reference: "  " })
+    assert.equal(parsed.reference, undefined)
+    assert.equal(signedOutSupportMessageSchema.parse({ ...base, name: "Drita", email: " Drita@Example.com " }).email, "drita@example.com")
   })
 })
