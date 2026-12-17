@@ -39,13 +39,13 @@ export function SecuritySection({ status }: { status: Status }) {
 
 function Setup({ required, state, action }: { required: boolean; state: CodeState; action: (formData: FormData) => void }) {
   const [pending, startTransition] = useTransition()
-  const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null)
+  const [setup, setSetup] = useState<{ secret: string; uri: string; qr: QrData } | null>(null)
 
   const begin = () =>
     startTransition(async () => {
       const res = await beginMfaSetupAction()
-      if (res.error || !res.secret || !res.uri) toast.error(res.error ?? "Couldn't start. Try again.")
-      else setSetup({ secret: res.secret, uri: res.uri })
+      if (res.error || !res.secret || !res.uri || !res.qr) toast.error(res.error ?? "Couldn't start. Try again.")
+      else setSetup({ secret: res.secret, uri: res.uri, qr: res.qr })
     })
 
   return (
@@ -66,12 +66,19 @@ function Setup({ required, state, action }: { required: boolean; state: CodeStat
         <form action={action} className="space-y-4" noValidate>
           <ol className="list-decimal space-y-2 pl-5">
             <li>
-              In your authenticator app, add an account and type in this key, or{" "}
-              <a href={setup.uri} className="font-medium text-primary underline">
-                open it in the app
-              </a>{" "}
-              on your phone:
-              <code className="mt-2 block select-all break-all rounded-md bg-muted px-3 py-2 font-mono text-base tracking-wider">{setup.secret.match(/.{1,4}/g)?.join(" ")}</code>
+              In your authenticator app, add an account and scan this code:
+              <QrCode qr={setup.qr} />
+              <details className="mt-1">
+                <summary className="cursor-pointer text-muted-foreground">Can&apos;t scan it?</summary>
+                <p className="mt-2">
+                  Type in this key, or{" "}
+                  <a href={setup.uri} className="font-medium text-primary underline">
+                    open it in the app
+                  </a>{" "}
+                  if you&apos;re on your phone:
+                </p>
+                <code className="mt-2 block select-all break-all rounded-md bg-muted px-3 py-2 font-mono text-base tracking-wider">{setup.secret.match(/.{1,4}/g)?.join(" ")}</code>
+              </details>
             </li>
             <li>Enter the 6-digit code the app shows.</li>
           </ol>
@@ -83,6 +90,23 @@ function Setup({ required, state, action }: { required: boolean; state: CodeStat
         </form>
       )}
     </div>
+  )
+}
+
+type QrData = { size: number; path: string }
+
+/** The setup QR code, drawn from path data made on the server (no outside QR service sees the secret). */
+function QrCode({ qr }: { qr: QrData }) {
+  return (
+    <svg
+      viewBox={`0 0 ${qr.size} ${qr.size}`}
+      role="img"
+      aria-label="QR code for your authenticator app"
+      shapeRendering="crispEdges"
+      className="mt-2 size-48 rounded-md border bg-white"
+    >
+      <path d={qr.path} fill="#000" />
+    </svg>
   )
 }
 

@@ -1,5 +1,6 @@
 import "server-only"
 import { decryptSecret, encryptSecret, hashRecoveryCode, newRecoveryCodes, recoveryCodeCandidates } from "../auth/mfa-crypto"
+import { qrPath } from "../auth/qr"
 import { matchTotp, newTotpSecret, otpauthUri } from "../auth/totp"
 import { env } from "../env"
 import { User } from "../models"
@@ -40,7 +41,8 @@ export async function beginMfaSetup(userId: string, now = new Date()) {
   if (user.mfa?.enabledAt) throw new AppError("Two-step sign-in is already on.")
   const secret = newTotpSecret()
   await User.updateOne({ _id: userId, "mfa.enabledAt": null }, { $set: { "mfa.pendingSecret": encryptSecret(secret), "mfa.pendingAt": now } })
-  return { secret, uri: otpauthUri(ISSUER, user.email, secret) }
+  const uri = otpauthUri(ISSUER, user.email, secret)
+  return { secret, uri, qr: qrPath(uri) }
 }
 
 /**
