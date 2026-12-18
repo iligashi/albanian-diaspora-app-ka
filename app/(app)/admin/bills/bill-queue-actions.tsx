@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react"
 import { Field, FormError, SubmitButton, useActionFeedback } from "@/components/shared/form"
+import { withStepUpForm } from "@/components/shared/step-up"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog"
@@ -11,6 +12,9 @@ import { refundBillAction, settleBillAction } from "../actions"
 
 /** Taken from the workflow so the button carries the same rules the server enforces (refund needs a reason). */
 const REFUND = availableActions(billMachine, "paid", "admin").filter((a) => a.to === "refunded")
+
+/** Asks for a code in place if needed, then records the same receipt number. */
+const settleBill = withStepUpForm(settleBillAction)
 
 export function BillQueueActions({ billId }: { billId: string }) {
   const [open, setOpen] = useState(false)
@@ -34,7 +38,7 @@ export function BillQueueActions({ billId }: { billId: string }) {
 }
 
 function SettleForm({ billId, onDone }: { billId: string; onDone: () => void }) {
-  const [state, action] = useActionState(settleBillAction, {})
+  const [state, action] = useActionState(settleBill, {})
   useActionFeedback(state, onDone)
   return (
     <form action={action} className="space-y-4" noValidate>
