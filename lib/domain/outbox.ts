@@ -13,7 +13,7 @@ export type EventEnvelope = {
   version: number
   occurredAt: Date
   /** The module that produced it. */
-  producer: "orders" | "payments"
+  producer: "orders" | "payments" | "support"
   aggregate: { type: string; id: string }
   correlationId: string
   causationId?: string

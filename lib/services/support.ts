@@ -1,15 +1,20 @@
 import "server-only"
+import { Types } from "mongoose"
+import { newEvent } from "../domain/outbox"
 import { SUPPORT_LIMIT } from "../domain/support"
 import { SupportMessage, User } from "../models"
 import { enforceRateLimit } from "../rate-limit"
 import type { SupportMessageInput } from "../validation"
 import { recordView, type AuditActor } from "./audit"
-import { AppError, notify, notifyAdmins } from "./core"
+import { AppError, newCorrelationId, notify, notifyAdmins } from "./core"
+import { dispatchSoon, relaySoon } from "./outbox-relay"
 
 /**
  * Messages from the help page (/help) to support. Anyone can write, signed in or not;
  * signed-in senders are linked to their account, which gives their name and email, so a
- * message can't claim to be from someone else's account. Every admin is told of each one.
+ * message can't claim to be from someone else's account. Every admin is told of each one,
+ * through the outbox: the message is stored with its event, so once it's stored the
+ * sender is done, and telling admins is retried until it goes through.
  */
 
 const TOO_MANY = (minutes: number) => `You've sent several messages already. We'll reply to those first; you can write again in ${minutes} minutes.`
@@ -27,11 +32,26 @@ export async function sendSupportMessage(input: SupportMessageInput, sender: { u
     from = { name: input.name, email: input.email }
   }
 
-  const message = await SupportMessage.create({ ...from, topic: input.topic, reference: input.reference, message: input.message })
-  const id = message._id.toString()
-  await notifyAdmins("New support message", `${from.name} wrote about ${input.reference ?? input.topic}.`, `support:${id}`, "/admin/support")
-  if (from.user) await notify(from.user, "We got your message", "Support will reply by email.", "/help", `support-received:${id}`)
-  return id
+  const _id = new Types.ObjectId()
+  // No personal details in the event: the consumer reads them from the message.
+  const received = newEvent({ type: "support_message.received", producer: "support", aggregate: { type: "support_message", id: _id.toString() }, correlationId: newCorrelationId(), data: { topic: input.topic } })
+  await SupportMessage.create({ _id, ...from, topic: input.topic, reference: input.reference, message: input.message, outbox: [received] })
+  // Best effort, so admins hear now; whatever fails here, the scheduled job retries. Neither throws.
+  await relaySoon(SupportMessage, _id)
+  await dispatchSoon(SupportMessage, _id)
+  return _id.toString()
+}
+
+/**
+ * Tells every admin about a message, and a signed-in sender that it arrived. Run by the
+ * outbox consumer of `support_message.received`; keyed by message, so a retry can't
+ * repeat a notice. A message already removed has no one left to tell about.
+ */
+export async function announceSupportMessage(id: string) {
+  const message = await SupportMessage.findById(id).select("user name topic reference").lean()
+  if (!message) return
+  await notifyAdmins("New support message", `${message.name} wrote about ${message.reference ?? message.topic}.`, `support:${id}`, "/admin/support")
+  if (message.user) await notify(message.user, "We got your message", "Support will reply by email.", "/help", `support-received:${id}`)
 }
 
 /** Open messages, oldest first, for /admin/support. Looking at them is recorded: they hold personal details. */

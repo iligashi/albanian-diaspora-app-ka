@@ -1,26 +1,29 @@
 /**
  * Messages from the help page against a real (in-memory) MongoDB: who they're from, who's
- * told, the rate limits, marking them done, and the audit trail of reading them.
+ * told (and told again when telling fails), the rate limits, marking them done, how long
+ * they're kept, and the audit trail of reading them.
  * Run with `npm run test:integration`.
  */
 import { randomBytes } from "node:crypto"
-import { after, before, describe, it } from "node:test"
+import { after, before, describe, it, mock } from "node:test"
 import assert from "node:assert/strict"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
-import { SUPPORT_LIMIT } from "../domain/support"
+import { SUPPORT_LIMIT, SUPPORT_RETENTION_MS } from "../domain/support"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
 
 let M: typeof import("../models")
 let support: typeof import("./support")
+let outbox: typeof import("./outbox")
 let server: MongoMemoryServer
 let admin: { id: string; role: "admin" }
 
 before(async () => {
   M = await import("../models")
   support = await import("./support")
+  outbox = await import("./outbox")
   server = await MongoMemoryServer.create()
   await mongoose.connect(server.getUri("support-tests"))
   await (await import("../seed")).seedDemoData()
@@ -65,6 +68,33 @@ describe("sending", () => {
     assert.equal(saved.email, "drita@example.com")
   })
 
+  it("keeps the message when telling admins fails, and tells them on a later try", async () => {
+    const userId = await newCustomer()
+    const failing = mock.method(M.Notification, "create", async () => {
+      throw new Error("notifications are down")
+    })
+    let id: string
+    try {
+      id = await support.sendSupportMessage(base, { userId, ip: ip() })
+    } finally {
+      failing.mock.restore()
+    }
+    assert.equal((await M.SupportMessage.findById(id).lean())?.status, "open", "the message is stored all the same")
+    assert.equal(await M.Notification.countDocuments({ dedupeKey: { $regex: `^support(-received)?:${id}` } }), 0)
+
+    const event = (await M.OutboxEvent.findOne({ "aggregate.id": id }).lean())!
+    assert.equal(event.type, "support_message.received")
+    assert.equal(event.status, "pending", "left to retry")
+    assert.equal(event.attempts, 1)
+    assert.match(event.lastError ?? "", /notifications are down/)
+    assert.deepEqual(event.data, { topic: "order" }, "no personal details in the event")
+
+    assert.equal(await outbox.processOutboxEvent(event._id, { now: new Date(Date.now() + 2 * 60 * 60 * 1000) }), "done")
+    const admins = await M.User.countDocuments({ role: "admin", status: "active" })
+    assert.equal(await M.Notification.countDocuments({ dedupeKey: { $regex: `^support:${id}:` } }), admins)
+    assert.equal(await M.Notification.countDocuments({ user: userId, dedupeKey: `support-received:${id}` }), 1)
+  })
+
   it("stops after the hourly limit per address, and per account from any address", async () => {
     const from = ip()
     for (let i = 0; i < SUPPORT_LIMIT.perIp; i++) await support.sendSupportMessage({ ...base, name: "Flood", email: "flood@example.com" }, { ip: from })
@@ -99,9 +129,15 @@ describe("handling", () => {
     await assert.rejects(support.markSupportMessageDone(id, admin.id), /already done/)
   })
 
-  it("deletes done messages a year after they're done, and never open ones", async () => {
+  it("deletes done messages a year after they're done, and open ones a year after they're sent", async () => {
     const indexes = await M.SupportMessage.collection.indexes()
-    const ttl = indexes.find((i) => i.key.doneAt === 1)
-    assert.equal(ttl?.expireAfterSeconds, 365 * 24 * 60 * 60)
+    const done = indexes.find((i) => i.key.doneAt === 1)
+    assert.equal(done?.expireAfterSeconds, SUPPORT_RETENTION_MS.done / 1000)
+    assert.equal(SUPPORT_RETENTION_MS.done, 365 * 24 * 60 * 60 * 1000)
+
+    const open = indexes.find((i) => i.key.createdAt === 1 && Object.keys(i.key).length === 1)
+    assert.equal(open?.expireAfterSeconds, SUPPORT_RETENTION_MS.open / 1000)
+    assert.equal(SUPPORT_RETENTION_MS.open, 365 * 24 * 60 * 60 * 1000)
+    assert.deepEqual(open?.partialFilterExpression, { status: "open" }, "only open ones: done ones are kept a year from being done")
   })
 })
