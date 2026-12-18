@@ -1,12 +1,12 @@
 import "server-only"
 import type { Model, Types } from "mongoose"
 import { aggregateName, type EventEnvelope } from "../domain/outbox"
-import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt } from "../models"
+import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, SupportMessage } from "../models"
 import { log } from "../log"
 
 /** The models that write events into an embedded outbox. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const OUTBOX_SOURCES: Model<any>[] = [Bill, GiftOrder, Booking, PaymentAttempt]
+export const OUTBOX_SOURCES: Model<any>[] = [Bill, GiftOrder, Booking, PaymentAttempt, SupportMessage]
 
 /**
  * Moves one document's outbox entries into `outboxevents`, then removes them from the

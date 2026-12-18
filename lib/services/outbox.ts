@@ -7,6 +7,7 @@ import { ConflictError, notifyAdmins } from "./core"
 import { announceReleasedHold } from "./booking-holds"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
 import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
+import { announceSupportMessage } from "./support"
 import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
 import { log } from "../log"
@@ -130,7 +131,21 @@ const announceReleasedHolds: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds]
+/**
+ * Tells admins about a message from the help page, and a signed-in sender that it
+ * arrived (lib/services/support.ts). A failed try is retried with backoff, and if every
+ * try fails, support is alerted like for any failed event.
+ */
+const announceSupportMessages: Consumer = {
+  name: "support.announce-message",
+  types: ["support_message.received"],
+  async handle(event) {
+    await announceSupportMessage(event.aggregate!.id)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds, announceSupportMessages]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))

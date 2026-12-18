@@ -12,7 +12,7 @@ import { CURRENCY_CODES, DEFAULT_CURRENCY } from "./domain/money"
 import { JOB_RUN_STATUSES, JOB_STEP_OUTCOMES } from "./domain/job-health"
 import { PHOTO_CONCERNS } from "./domain/photo-checks"
 import { PLAN_INTERVALS } from "./domain/plans"
-import { SUPPORT_TOPICS } from "./domain/support"
+import { SUPPORT_RETENTION_MS, SUPPORT_TOPICS } from "./domain/support"
 import { BILL_STATUSES, BOOKING_STATUSES, FULFILMENT_STATUSES, GIFT_PAYMENT_STATUSES, REFUND_STATUSES, SLOT_HOLDING_BOOKING } from "./domain/workflow"
 
 /**
@@ -663,8 +663,9 @@ export const Notification = model("Notification", notificationSchema)
 /**
  * A message sent from the help page (/help). Signed-in senders are linked to their account,
  * and their name and email are taken from it, not from the form. Open until an admin marks
- * it done; done ones are removed by MongoDB a year later, so personal details aren't kept
- * for longer than support needs them.
+ * it done. MongoDB removes them once SUPPORT_RETENTION_MS has passed (a year after sending
+ * if still open, a year after being marked done), so personal details aren't kept for
+ * longer than support needs them.
  */
 const supportMessageSchema = new Schema(
   {
@@ -678,11 +679,20 @@ const supportMessageSchema = new Schema(
     status: { type: String, enum: ["open", "done"], default: "open", required: true },
     doneAt: Date,
     doneBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /**
+     * Transactional outbox: the `support_message.received` event is written with the
+     * message, so admins are told (and told again on retry) even if telling them fails
+     * at first (lib/services/outbox.ts). Not read with the message.
+     */
+    outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
   },
   { timestamps: true },
 )
+withOutbox(supportMessageSchema)
 supportMessageSchema.index({ status: 1, createdAt: 1 })
-supportMessageSchema.index({ doneAt: 1 }, { expireAfterSeconds: 365 * 24 * 60 * 60 })
+supportMessageSchema.index({ doneAt: 1 }, { expireAfterSeconds: SUPPORT_RETENTION_MS.done / 1000 })
+/** Open messages are bounded too; the filter leaves done ones to the index above. */
+supportMessageSchema.index({ createdAt: 1 }, { expireAfterSeconds: SUPPORT_RETENTION_MS.open / 1000, partialFilterExpression: { status: "open" } })
 export type SupportMessageDoc = InferSchemaType<typeof supportMessageSchema> & { _id: Types.ObjectId }
 export const SupportMessage = model("SupportMessage", supportMessageSchema)
 
