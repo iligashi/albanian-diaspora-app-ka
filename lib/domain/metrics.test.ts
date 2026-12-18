@@ -85,8 +85,8 @@ describe("summarising paid orders", () => {
       s.topShops.map((x) => [x.id, x.name, x.orders, x.delivered, x.onTime]),
       [
         ["v1", "New", 2, 2, 1 / 2],
-        ["v2", "Unnamed shop", 2, 1, null],
-        ["v3", "Unnamed shop", 1, 0, null],
+        ["v2", undefined, 2, 1, null],
+        ["v3", undefined, 1, 0, null],
       ],
     )
     assert.deepEqual(s.customers, { active: 4, repeat: 1 })

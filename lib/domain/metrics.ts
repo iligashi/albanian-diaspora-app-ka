@@ -114,7 +114,7 @@ export function summarisePaidOrders(orders: readonly PaidOrderFacts[], topShops 
     topShops: [...shops.values()]
       .sort((a, b) => b.orders - a.orders || a.id.localeCompare(b.id))
       .slice(0, topShops)
-      .map((s) => ({ id: s.id, name: s.name ?? "Unnamed shop", orders: s.orders, delivered: s.delivered, onTime: rate(s.onTime, s.timed) })),
+      .map((s) => ({ id: s.id, name: s.name, orders: s.orders, delivered: s.delivered, onTime: rate(s.onTime, s.timed) })),
     customers: { active: perCustomer.size, repeat: [...perCustomer.values()].filter((n) => n >= 2).length },
   }
 }
