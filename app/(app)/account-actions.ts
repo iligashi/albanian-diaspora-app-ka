@@ -116,7 +116,11 @@ export async function disableMfaAction(_: ActionState, formData: FormData): Prom
   })
 }
 
-/** Step-up: a code to confirm sensitive actions for the next few minutes, then back to where they were. */
+/**
+ * Step-up: a code to confirm sensitive actions for the next few minutes, then back to where
+ * they were (/confirm). With `stay` set, the prompt on the page itself asked
+ * (components/shared/step-up.tsx): it gets `ok` back and runs the action again.
+ */
 export async function confirmIdentityAction(_: ActionState, formData: FormData): Promise<ActionState> {
   let destination = "/"
   const result = await runAction(async () => {
@@ -125,6 +129,6 @@ export async function confirmIdentityAction(_: ActionState, formData: FormData):
     await confirmIdentity(user.id, user.sessionId, code)
     destination = safeRedirectPath(formData.get("next")) ?? "/"
   })
-  if (result.ok) redirect(destination)
+  if (result.ok && formData.get("stay") !== "1") redirect(destination)
   return result
 }

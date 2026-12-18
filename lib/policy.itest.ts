@@ -475,6 +475,19 @@ describe("two-step sign-in", () => {
       form.set("next", "/admin/users")
       assert.equal(await redirectOf(() => account.confirmIdentityAction({}, form)), "/admin/users")
       assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "active")).ok, true)
+
+      // Asked in place (components/shared/step-up.tsx): no redirect, so the page can run the action again.
+      await M.Session.updateOne({ _id: sid }, { $set: { stepUpAt: new Date(Date.now() - 16 * 60_000) } })
+      assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "disabled")).stepUp, true)
+      const inPlace = new FormData()
+      inPlace.set("code", codes[1])
+      inPlace.set("stay", "1")
+      assert.equal((await account.confirmIdentityAction({}, inPlace)).ok, true)
+      assert.equal((await adminActions.setUserStatusAction(target._id.toString(), "disabled")).ok, true, "the retry goes through")
+      const wrong = new FormData()
+      wrong.set("code", "000000")
+      wrong.set("stay", "1")
+      assert.ok((await account.confirmIdentityAction({}, wrong)).error, "a wrong code is refused in place too")
     })
   })
 

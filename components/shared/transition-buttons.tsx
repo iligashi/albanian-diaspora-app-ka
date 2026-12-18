@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react"
 import { Loader2 } from "lucide-react"
 import { toastResult } from "./action-result"
+import { withStepUp } from "./step-up"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -42,7 +43,7 @@ export function TransitionButtons({
 
   function execute(action: ActionButton, noteValue?: string) {
     startTransition(async () => {
-      const result = await run(action.to, noteValue || undefined)
+      const result = await withStepUp(() => run(action.to, noteValue || undefined))
       toastResult(result)
       setConfirming(null)
       setNote("")

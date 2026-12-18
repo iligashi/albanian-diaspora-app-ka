@@ -2,6 +2,7 @@
 
 import { useTransition } from "react"
 import { toastResult } from "@/components/shared/action-result"
+import { withStepUp } from "@/components/shared/step-up"
 import { Button } from "@/components/ui/button"
 import { resetMfaAction, setUserStatusAction, signOutEverywhereAction } from "../actions"
 
@@ -16,7 +17,7 @@ export function UserStatusButton({ userId, status }: { userId: string; status: "
       className={status === "active" ? "text-muted-foreground hover:text-destructive" : undefined}
       onClick={() =>
         startTransition(async () => {
-          toastResult(await setUserStatusAction(userId, next))
+          toastResult(await withStepUp(() => setUserStatusAction(userId, next)))
         })
       }
     >
@@ -35,7 +36,7 @@ export function SignOutEverywhereButton({ userId }: { userId: string }) {
       className="text-muted-foreground"
       onClick={() =>
         startTransition(async () => {
-          toastResult(await signOutEverywhereAction(userId))
+          toastResult(await withStepUp(() => signOutEverywhereAction(userId)))
         })
       }
     >
@@ -54,7 +55,7 @@ export function ResetMfaButton({ userId }: { userId: string }) {
       className="text-muted-foreground"
       onClick={() => {
         if (!window.confirm("Turn off their two-step sign-in? Only do this after checking it's really them, e.g. on a call.")) return
-        startTransition(async () => toastResult(await resetMfaAction(userId)))
+        startTransition(async () => toastResult(await withStepUp(() => resetMfaAction(userId))))
       }}
     >
       Reset two-step

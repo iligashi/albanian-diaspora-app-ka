@@ -2,7 +2,8 @@
 
 import { useTransition } from "react"
 import { Repeat } from "lucide-react"
-import { toast } from "sonner"
+import { toastResult } from "@/components/shared/action-result"
+import { withStepUp } from "@/components/shared/step-up"
 import { Button } from "@/components/ui/button"
 import { runPlansAction } from "./actions"
 
@@ -16,9 +17,7 @@ export function RunPlansButton() {
       disabled={pending}
       onClick={() =>
         start(async () => {
-          const res = await runPlansAction()
-          if (res.error) toast.error(res.error)
-          else toast.success(res.message)
+          toastResult(await withStepUp(() => runPlansAction()))
         })
       }
     >
