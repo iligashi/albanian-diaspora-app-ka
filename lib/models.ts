@@ -352,6 +352,8 @@ const billSchema = new Schema(
 oneOrderPerCheckout(billSchema)
 withOutbox(billSchema)
 withRefund(billSchema)
+// The reconciliation checks read recent bills and bookings (lib/services/reconciliation.ts).
+billSchema.index({ createdAt: 1 })
 export type BillDoc = InferSchemaType<typeof billSchema> & { _id: Types.ObjectId }
 export const Bill = model("Bill", billSchema)
 
@@ -475,6 +477,7 @@ bookingSchema.index(
 oneOrderPerCheckout(bookingSchema)
 withOutbox(bookingSchema)
 withRefund(bookingSchema)
+bookingSchema.index({ createdAt: 1 })
 export type BookingDoc = InferSchemaType<typeof bookingSchema> & { _id: Types.ObjectId }
 export const Booking = model("Booking", bookingSchema)
 

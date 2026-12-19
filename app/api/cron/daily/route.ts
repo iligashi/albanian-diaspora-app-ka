@@ -9,6 +9,7 @@ import { escalateMissedDeadlines } from "@/lib/services/escalations"
 import { runJob } from "@/lib/services/job-runs"
 import { retryProviderEvents, settlePaymentAttempts } from "@/lib/services/payment-records"
 import { runOutbox } from "@/lib/services/outbox"
+import { reconcileOrders } from "@/lib/services/reconciliation"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
 import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
@@ -20,7 +21,9 @@ export const dynamic = "force-dynamic"
  * that missed a fulfilment deadline, and releases booking slots held by bookings
  * whose placement was interrupted (settled from the payment ledger). It also finishes wallet top-ups that
  * stopped part way and checks every wallet balance against its ledger. Provider events are worked through under leases: ones left unhandled are taken over, failed ones retried with backoff, and ones out of tries dead-lettered with one alert to support. Outbox events are relayed and handled under leases too (orders move on from payments their checkout didn't finish), and the tries of workers that stopped part way are counted. Payment attempts with an answer but no
- * ledger entry get one, and attempts that never got an answer are flagged for support. Deadlines fall at any hour, so schedule it at
+ * ledger entry get one, and attempts that never got an answer are flagged for support. Orders whose status disagrees with the
+ * ledger (paid with no charge, charged but never paid, charged twice or the wrong amount, a refund missing, a paid gift never
+ * sent to the shop) are reported to support once each (lib/services/reconciliation.ts). Deadlines fall at any hour, so schedule it at
  * least hourly in production (.github/workflows/scheduled-jobs.yml); a daily run alerts up to a day late. Call it from a scheduler with `Authorization: Bearer $CRON_SECRET`.
  * Running it more often, or twice at once, is safe: plans, provider events and outbox events are claimed atomically, and every
  * reminder and alert is keyed (`dedupeKey`), so it's sent once even when runs overlap or one stops after sending. The one
@@ -52,6 +55,8 @@ async function runDaily() {
     // Then outbox events: orders whose checkout stopped after the payment's answer move on from it.
     { name: "outbox", run: () => runOutbox(), after: ["payments"] },
     { name: "bookingHolds", run: () => releaseAbandonedBookingHolds(), after: ["payments", "outbox"] },
+    // Last of the money steps: orders whose status disagrees with the ledger, once the steps above have had their go.
+    { name: "reconciliation", run: () => reconcileOrders(), after: ["payments", "outbox", "bookingHolds"] },
     { name: "walletFundings", run: () => settleWalletFundings(), after: ["providerEvents"] },
     {
       name: "wallets",
