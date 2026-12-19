@@ -190,7 +190,7 @@ app/
     vendor/               vendor workspace
     admin/                operations
     notifications, settings                                              every role
-  api/cron/daily          the scheduled job: plans, reminders, deadlines, payments, outbox, audit check (Bearer CRON_SECRET)
+  api/cron/daily          the scheduled job: plans, reminders, deadlines, payments, outbox, reconciliation, audit check (Bearer CRON_SECRET)
   api/health              liveness and database check; /jobs reports whether the scheduled job is on time
   api/webhooks/[provider] signed payment provider webhooks
   media/[id]              access-checked photos and voice notes
@@ -208,7 +208,7 @@ middleware.ts             role-based route protection
 
 ### Order workflows
 
-Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules. The machines are checked for structural mistakes when they load, every (from, to, actor) combination is tested, and refused moves return a stable error code. Diagrams and full tables are in [docs/architecture/state-machines.md](docs/architecture/state-machines.md), generated with `npm run docs:state-machines`. A gift order keeps its payment status and its fulfilment status in separate fields. Missed fulfilment deadlines alert support through `/api/cron/daily` and never cancel anything by themselves.
+Every status change goes through [`lib/domain/workflow.ts`](lib/domain/workflow.ts), which defines who may move an order to which status and whether that refunds the customer. The UI renders its action buttons from the same definitions, so the screens can't drift from the rules. The machines are checked for structural mistakes when they load, every (from, to, actor) combination is tested, and refused moves return a stable error code. Diagrams and full tables are in [docs/architecture/state-machines.md](docs/architecture/state-machines.md), generated with `npm run docs:state-machines`. What decides that an order is paid, the payment attempt and provider notification states, and the scheduled order and ledger checks are in [docs/architecture/payment-records.md](docs/architecture/payment-records.md). A gift order keeps its payment status and its fulfilment status in separate fields. Missed fulfilment deadlines alert support through `/api/cron/daily` and never cancel anything by themselves.
 
 ```
 Gift payment:      awaiting_payment → paid → refunded (system, once the refund has gone through)
@@ -257,7 +257,7 @@ Status updates are **atomic compare-and-set** (`findOneAndUpdate` matching the e
 
 Plans are placed ahead of their date (bills on the day, gifts 3 days and services 4 days before). `runDuePlans` records each occurrence (a `PlanRun`) before moving the plan on and places its order under a lease, with the run's key as the order's idempotency key. Overlapping runners never place the same order twice, and a run that stops part way is finished by the next one instead of being skipped. After 3 failures in a row a plan pauses and the customer is told why.
 
-`GET /api/cron/daily` with `Authorization: Bearer $CRON_SECRET` runs every background step in dependency order: due plans, birthday reminders, missed-deadline alerts, provider webhook retries, interrupted payments and wallet top-ups, the outbox, abandoned booking holds, wallet reconciliation and the audit log's chain check. Each run is recorded, and a failed step doesn't stop the ones that don't depend on it. It's safe to call more often than daily. Admins can also run plans and reminders with **Run due plans**, which asks for a fresh two-step code.
+`GET /api/cron/daily` with `Authorization: Bearer $CRON_SECRET` runs every background step in dependency order: due plans, birthday reminders, missed-deadline alerts, provider webhook retries, interrupted payments and wallet top-ups, the outbox, abandoned booking holds, order and ledger reconciliation, wallet reconciliation and the audit log's chain check. Each run is recorded, and a failed step doesn't stop the ones that don't depend on it. It's safe to call more often than daily. Admins can also run plans and reminders with **Run due plans**, which asks for a fresh two-step code.
 
 ### Payments
 

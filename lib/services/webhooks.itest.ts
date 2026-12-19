@@ -259,6 +259,27 @@ describe("the inbox", () => {
     assert.equal(await M.Notification.countDocuments({ title: `Check test event ${e.eventId}` }), await M.User.countDocuments({ role: "admin", status: "active" }))
   })
 
+  it("a late 'failed' notice for a paid order leaves the order paid and with the shop", async () => {
+    const orders = await import("./orders")
+    const owner = (await M.User.findById(arben).lean())!
+    const recipient = (await M.Recipient.findOne({ owner: owner._id }).lean())!
+    const flora = (await M.Vendor.findOne({ businessName: "Lulishtja Flora" }).lean())!
+    const product = (await M.Product.findOne({ vendor: flora._id }).lean())!
+    const deliveryDate = new Date(Date.now() + 2 * 24 * 60 * 60_000)
+    const order = await orders.placeGiftOrder(arben.toString(), { productId: product._id.toString(), quantity: 1, recipientId: recipient._id.toString(), deliveryDate })
+    const paid = (await M.PaymentAttempt.findOne({ subjectId: order._id, type: "charge" }).lean())!
+    assert.equal(paid.status, "succeeded")
+
+    const body = event("charge.failed", { idempotencyKey: paid.idempotencyKey, amountCents: paid.amountCents, currency: "EUR" })
+    await post(body)
+    assert.equal((await stored(idOf(body)))!.status, "needs_review")
+    const after = (await M.GiftOrder.findById(order._id).lean())!
+    assert.equal(after.paymentStatus, "paid")
+    assert.equal(after.fulfilmentStatus, "pending_acceptance")
+    assert.equal((await M.PaymentAttempt.findById(paid._id).lean())!.status, "succeeded")
+    assert.equal(await M.Transaction.countDocuments({ subjectId: order._id, type: "charge", status: "succeeded" }), 1)
+  })
+
   it("an event for a different amount is never applied", async () => {
     const a = await attempt()
     const body = event("charge.succeeded", { idempotencyKey: a.idempotencyKey, providerReference: "test_ch_amount", amountCents: 1, currency: "EUR" })

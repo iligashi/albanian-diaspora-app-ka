@@ -378,7 +378,7 @@ in the real environment and recorded here:
 |---|---|
 | Reliability | No production metrics are collected. Failed plan runs are visible only through `Plan.lastResult` and customer notifications. |
 | Performance | Not measured. No tracing. |
-| Payments | Test provider only. No reconciliation. Signed webhooks go to a deduplicated inbox (task 22), exercised by the test provider until a real one is chosen. |
+| Payments | Test provider only. Orders are checked against the ledger by the scheduled job, and support is told about each disagreement ([payment-records.md](payment-records.md), DC-01). Signed webhooks go to a deduplicated inbox (task 22), exercised by the test provider until a real one is chosen. |
 | Fulfilment | Order events carry timestamps, so vendor acceptance time could be derived. This isn't reported yet. |
 | Support | No support-case model. Admins act directly on bills, vendors and users. |
 | Security | CI has lint and typecheck but no secret scanning or dependency audit. No authz test suite. |
