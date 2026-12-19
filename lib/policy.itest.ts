@@ -176,6 +176,8 @@ async function loadActions(): Promise<Entry[]> {
     { name: "retryRefundAction", gate: { roles: A }, call: () => adminActions.retryRefundAction("gift", FAKE_ID, "refund_pending", "Policy test") },
     { name: "runPlansAction", gate: { roles: A }, call: () => adminActions.runPlansAction() },
     { name: "markSupportMessageDoneAction", gate: { roles: A }, call: () => adminActions.markSupportMessageDoneAction(FAKE_ID) },
+    { name: "resolveProblemAction", gate: { roles: A }, call: () => adminActions.resolveProblemAction(`payment:${FAKE_ID}`, "Policy test") },
+    { name: "sendGiftToShopAction", gate: { roles: A }, call: () => adminActions.sendGiftToShopAction(FAKE_ID, "Policy test") },
     { name: "settleBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.settleBillAction({}, empty()) },
     { name: "refundBillAction", gate: { roles: A, feature: "bills" }, call: () => adminActions.refundBillAction(FAKE_ID, "refunded", "Policy test") },
     // every signed-in role
@@ -511,6 +513,8 @@ describe("two-step sign-in", () => {
         ["resetMfaAction", () => adminActions.resetMfaAction(FAKE_ID)],
         ["runPlansAction", () => adminActions.runPlansAction()],
         ["markSupportMessageDoneAction", () => adminActions.markSupportMessageDoneAction(FAKE_ID)],
+        ["resolveProblemAction", () => adminActions.resolveProblemAction(`payment:${FAKE_ID}`, "Policy test")],
+        ["sendGiftToShopAction", () => adminActions.sendGiftToShopAction(FAKE_ID, "Policy test")],
       ]
       // Every action the admin module exports is in the list, so a new one can't skip the code.
       assert.deepEqual(Object.keys(adminActions).sort(), calls.map(([name]) => name).sort())

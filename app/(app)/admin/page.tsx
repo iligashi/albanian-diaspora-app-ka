@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import Link from "next/link"
 import { startOfMonth } from "date-fns"
-import { CalendarDays, Gift, Receipt, Store, Users, Wallet } from "lucide-react"
+import { CalendarDays, Gift, Receipt, Store, TriangleAlert, Users, Wallet } from "lucide-react"
 import { RunPlansButton } from "./run-plans-button"
 import { PageHeader, Section, StatCard } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
@@ -14,6 +14,7 @@ import { cardPayments } from "@/lib/payments"
 import { Bill, Booking, GiftOrder, Transaction, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
 import { jobHealth } from "@/lib/services/job-runs"
+import { openProblems } from "@/lib/services/problems"
 import { formatDateTime } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Operations" }
@@ -35,7 +36,8 @@ const JOB_STATE_TEXT: Record<JobState, string> = {
 export default async function AdminHome() {
   await requireUser("admin")
   const monthStart = startOfMonth(new Date())
-  const [billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups, jobs] = await Promise.all([
+  const [problems, billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups, jobs] = await Promise.all([
+    openProblems().then((p) => p.problems.length),
     Bill.countDocuments({ status: "paid" }),
     Vendor.countDocuments({ status: "pending" }),
     User.countDocuments({ role: "customer" }),
@@ -74,6 +76,13 @@ export default async function AdminHome() {
       />
 
       <div className="grid gap-4 md:grid-cols-2">
+        <Link href="/admin/problems" className={`flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40 ${problems > 0 ? "border-amber-300" : ""}`}>
+          <div>
+            <p className="text-sm text-muted-foreground">Problems to check</p>
+            <p className="tabular mt-1 text-3xl font-semibold">{problems}</p>
+          </div>
+          <TriangleAlert className={`size-8 ${problems > 0 ? "text-amber-600" : "text-primary"}`} />
+        </Link>
         {isEnabled("bills") && (
           <Link href="/admin/bills" className="flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40">
             <div>

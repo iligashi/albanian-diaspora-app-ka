@@ -79,4 +79,22 @@ It checks orders created in the last 30 days and more than an hour ago, so check
 | Refund missing from the ledger | `refund_completed`, but the ledger has no successful refund. |
 | Paid but never sent to the shop | A paid gift whose delivery machine never started. |
 
-Each alert's title names the problem and the order reference, and links to the order (gift orders) or the bill queue. Alerts are keyed by problem and order (`reconcile:<problem>:<kind>:<id>`), so a problem that stays unfixed isn't reported again. The next DC-01 step is an admin page that lists open problems and lets support mark them handled.
+Each alert's title names the problem and the order reference, and links to the order (gift orders) or the bill history. Alerts are keyed by problem and order (`reconcile:<problem>:<kind>:<id>`), so a problem that stays unfixed isn't reported again.
+
+## The problems page
+
+`/admin/problems` (`lib/services/problems.ts`) is the queue for everything above that needs a person:
+
+- orders that disagree with the ledger, worked out when the page loads, not only when the job last ran;
+- payment attempts that are `unknown`, with the provider and the key to look up;
+- provider notifications in `needs_review` or `dead_letter`;
+- outbox events that ran out of tries (`failed`).
+
+Refunds that didn't go through keep their own page (`/admin/refunds`); this page shows how many are waiting and links there. The admin overview shows the count of open problems.
+
+Each problem says what to do and links to the order where there is one. Two actions, both behind step-up and written to the audit log:
+
+- **Mark handled**, with a required note. It records who, when and why (`problemresolutions`, keyed by the problem's key) and takes the problem off the list. It changes nothing else: the fix to the order or the money is made where it belongs, for example cancelling with a refund on the order page.
+- **Send to the shop**, for a paid gift whose delivery never started. It starts delivery as paying would have, records the admin and the note in the order's history, and tells the shop. It only applies while the order is still paid with no delivery step, so it can't run twice.
+
+The **Handled** tab lists what was marked handled, newest first, with the note and who did it.

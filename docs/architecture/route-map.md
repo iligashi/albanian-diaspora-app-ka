@@ -96,6 +96,7 @@
 | `/admin/orders` | Gift order search, late/stuck flags, support cancel with refund | all | gift orders |
 | `/admin/orders/[id]` | One gift order: people, money movements, proof, timeline with user names | all | gift orders |
 | `/admin/bills` | Bills to settle, and history | all | *bills (deferred)* |
+| `/admin/problems` | Orders that disagree with the ledger, payments with no answer, provider notices and background tasks to check; mark handled, or send a stuck gift to the shop | all | problems |
 | `/admin/refunds` | Refunds still being tried, and failed ones to retry (every order kind) | all | refunds |
 | `/admin/vendors` | Vendor approvals | all | vendors |
 | `/admin/users` | User enable and disable | all | identity |
