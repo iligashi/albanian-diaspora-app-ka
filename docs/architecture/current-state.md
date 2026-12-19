@@ -147,6 +147,19 @@ The full transition tables and diagrams are generated into [state-machines.md](s
 - Every (from, to, actor) combination is tested against a hand-written spec (`lib/domain/order-machines.test.ts`). Races between two actors are tested against a real database (`lib/services/order-transitions.itest.ts`).
 - Gift orders from before task 16 have a single `status`; `npm run backfill:fulfilment` splits it. Their old events keep the old status names.
 
+### 6.1a How payments work today (roadmap DC-00)
+
+Every way money moves is labelled as one of four capabilities (`paymentCapabilities` in `lib/domain/card-payments.ts`), and the app never shows a payment as live unless it is. Admins see the current list on the admin overview under "Payments on this deployment".
+
+| What | Today | Labelled where |
+|---|---|---|
+| Card payments at checkout | **Simulated** outside production (the test provider approves at once; no money moves). **Unavailable** in production until a real provider exists: checkout refuses card orders. **Live** only in production with a provider that moves real money. | The checkout card option ("Simulated: approved at once, no money moves" / "Not available yet"), the note under it, the banner on staging and demo, the admin overview |
+| Refunds to card | The same as card payments: they reverse the provider's own charges | The admin overview |
+| Wallet top-ups (feature off for the pilot) | The same as card payments | The wallet page note, the admin overview |
+| Paying bills to providers (feature off for the pilot) | **Manual**: support pays each provider by hand and records their receipt; nothing is paid automatically | The admin overview and bill queue |
+
+Charges and refunds by a provider that moves no money (`isSimulatedProvider`) are tagged "Simulated, no money moved" on the customer's Payments page and in an order's money movements for admins, and the admin "Payment volume" says so.
+
 ### 6.2 Order placement (`lib/services/orders.ts`)
 
 Bills, gifts and bookings all follow the same sequence:

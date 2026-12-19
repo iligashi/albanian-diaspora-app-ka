@@ -208,7 +208,7 @@ export function PaymentModeNote({ mode, className }: { mode: CardPayments; class
     <p className={cn("flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-inset ring-amber-200", className)}>
       <FlaskConical className="mt-0.5 size-3.5 shrink-0" />
       <span>
-        <strong>Test mode.</strong> Payments are approved instantly and no real money is charged.
+        <strong>Simulated payments.</strong> Payments are approved instantly and no real money is charged.
       </span>
     </p>
   )

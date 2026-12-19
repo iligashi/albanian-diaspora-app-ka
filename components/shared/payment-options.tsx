@@ -7,6 +7,7 @@ import { REPEAT_OPTIONS } from "@/lib/domain/plans"
 import { formatMoney } from "@/lib/money"
 import { cn } from "@/lib/utils"
 import type { CheckoutOptions } from "@/lib/checkout-options"
+import { CARD_OPTION_DETAIL } from "@/lib/domain/card-payments"
 
 const REPEAT_HINTS = {
   bill: "We'll pay the same amount on the same day each time. Pause or cancel anytime under Plans.",
@@ -23,7 +24,7 @@ const ALLOWED_REPEATS: Record<keyof typeof REPEAT_HINTS, string[]> = {
 
 /** "Pay with" (card or a wallet) and "Repeat" for the bill, gift and booking forms. */
 export function PaymentOptions({
-  checkout: { wallets, allowRepeat },
+  checkout: { wallets, allowRepeat, cardPayments },
   totalCents,
   kind,
   values,
@@ -43,7 +44,7 @@ export function PaymentOptions({
     <div className="space-y-4">
       <fieldset className="space-y-2">
         <legend className="mb-1.5 text-sm font-medium">Pay with</legend>
-        <Option name="payWith" value="card" checked={payWith === "card"} onChange={setPayWith} icon={CreditCard} title="Card" detail="Charged when you confirm" />
+        <Option name="payWith" value="card" checked={payWith === "card"} onChange={setPayWith} icon={CreditCard} title="Card" detail={CARD_OPTION_DETAIL[cardPayments]} />
         {usable.map((w) => {
           const short = totalCents !== null && w.balanceCents < totalCents
           return (
