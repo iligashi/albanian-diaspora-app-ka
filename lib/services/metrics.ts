@@ -1,5 +1,7 @@
 import "server-only"
 import { KOSOVO_TIME_ZONE } from "../domain/deadlines"
+import { LEGACY_GIFT_SPLIT, LEGACY_PAID_EVENT } from "../domain/gift-status-migration"
+import { DEFAULT_CURRENCY } from "../domain/money"
 import { change, fillDays, periods, rate, summarisePaidOrders, type PaidOrderFacts } from "../domain/metrics"
 import type { RefundStatus } from "../domain/workflow"
 import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, ProviderEvent, Transaction, User, Vendor } from "../models"
@@ -11,6 +13,10 @@ import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, ProviderEvent, T
  * Gift orders count in the period they were placed in. Volumes are a pilot's, so what needs
  * each paid order (delivery on time, medians, shops, repeat customers) is worked out in
  * memory from one small row per order (lib/domain/metrics.ts).
+ *
+ * Records from before later changes are read the way their backfills would have written
+ * them, so the numbers don't depend on whether a backfill has run (docs/architecture/
+ * current-state.md, "Metrics and older records"): see LEGACY below.
  */
 
 type Period = { from: Date; to: Date }
@@ -19,8 +25,34 @@ type ByCurrency = Record<string, number>
 const PAID = ["paid", "refunded"]
 const count = (cond: unknown) => ({ $sum: { $cond: [cond, 1, 0] } })
 const alerted = { $gt: [{ $size: { $ifNull: ["$escalations", []] } }, 0] }
-/** When the order first reached `status`, from its event history. */
-const firstAt = (status: string) => ({ $min: { $map: { input: { $filter: { input: { $ifNull: ["$events", []] }, cond: { $eq: ["$$this.status", status] } } }, in: "$$this.at" } } })
+/** When the order first reached any of `statuses`, from its event history. */
+const firstAt = (...statuses: string[]) => ({ $min: { $map: { input: { $filter: { input: { $ifNull: ["$events", []] }, cond: { $in: ["$$this.status", statuses] } } }, in: "$$this.at" } } })
+
+/** A money record's currency; records from before currencies were stored are in the default. */
+const currencyOf = { $ifNull: ["$currency", DEFAULT_CURRENCY] }
+
+/** Today's status for an order still holding an old single `status` (backfill-gift-fulfilment.ts). */
+const legacySplit = (field: "paymentStatus" | "fulfilmentStatus") => ({
+  $switch: {
+    branches: Object.entries(LEGACY_GIFT_SPLIT)
+      .filter(([, split]) => split[field])
+      .map(([old, split]) => ({ case: { $eq: ["$status", old] }, then: split[field] })),
+    default: "$$REMOVE",
+  },
+})
+
+/**
+ * Older gift orders, read as today's (task 16 split payment from fulfilment; task 12 stored
+ * currencies). An old cancelled or rejected order counts as paid, not refunded: only the
+ * ledger can say otherwise, which the backfill asks and the metrics don't.
+ */
+const LEGACY = {
+  $addFields: {
+    paymentStatus: { $ifNull: ["$paymentStatus", legacySplit("paymentStatus")] },
+    fulfilmentStatus: { $ifNull: ["$fulfilmentStatus", legacySplit("fulfilmentStatus")] },
+    currency: currencyOf,
+  },
+}
 
 type GiftCounts = { placed: number; paid: number; delivered: number; rejected: number; cancelled: number; refunded: number; alerted: number }
 type PaidOrderRow = Omit<PaidOrderFacts, "customer" | "vendor"> & { customer: unknown; vendor: unknown }
@@ -38,6 +70,7 @@ async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
   const delivered = { $eq: ["$fulfilmentStatus", "delivered"] }
   const [row] = await GiftOrder.aggregate<GiftFacet>([
     { $match: { createdAt: { $gte: from, $lt: to } } },
+    LEGACY,
     {
       $facet: {
         counts: [
@@ -77,7 +110,8 @@ async function giftFacets({ from, to }: Period): Promise<GiftFacet> {
               vendorName: 1,
               deliveryDate: 1,
               delivered,
-              paidAt: firstAt("paid"),
+              // Older orders' history says "placed" where payment went through.
+              paidAt: firstAt("paid", LEGACY_PAID_EVENT),
               acceptedAt: firstAt("accepted"),
               deliveredAt: firstAt("delivered"),
             },
@@ -105,7 +139,7 @@ async function paymentCounts({ from, to }: Period) {
 async function refundedMoney({ from, to }: Period): Promise<ByCurrency> {
   const rows = await Transaction.aggregate<{ _id: string; total: number }>([
     { $match: { type: "refund", subjectKind: "gift", status: "succeeded", createdAt: { $gte: from, $lt: to } } },
-    { $group: { _id: "$currency", total: { $sum: "$amountCents" } } },
+    { $group: { _id: currencyOf, total: { $sum: "$amountCents" } } },
   ])
   return byCurrency(rows, "total")
 }
@@ -125,6 +159,17 @@ async function backlog() {
   return { openRefunds: giftRefunds + billRefunds + bookingRefunds, failedOutbox, providerEvents, unknownPayments, pendingVendors }
 }
 
+/**
+ * Orders placed before shop names were saved with them (task 14) have none; a shop with
+ * only such orders is named from its profile, as the snapshot backfill would have.
+ */
+async function withShopNames<T extends { id: string; name?: string }>(shops: T[]): Promise<(T & { name: string })[]> {
+  const unnamed = shops.filter((s) => !s.name).map((s) => s.id)
+  const profiles = unnamed.length ? await Vendor.find({ _id: { $in: unnamed } }).select("businessName").lean() : []
+  const names = new Map(profiles.map((v) => [String(v._id), v.businessName]))
+  return shops.map((s) => ({ ...s, name: s.name ?? names.get(s.id) ?? "Unnamed shop" }))
+}
+
 export async function businessMetrics(days: number, now = new Date()) {
   const { current, previous } = periods(days, now)
   const [gifts, before, payments, refunded, signups, signupsBefore, vendorRows, queue] = await Promise.all([
@@ -142,6 +187,7 @@ export async function businessMetrics(days: number, now = new Date()) {
   const gmv = byCurrency(gifts.money, "gmv")
   const gmvBefore = byCurrency(before.money, "gmv")
   const paid = summarisePaidOrders(gifts.paidOrders.map((o) => ({ ...o, customer: String(o.customer), vendor: String(o.vendor) })))
+  const topVendors = await withShopNames(paid.topShops)
   const vendorStatus = (s: string) => vendorRows.find((r) => r._id === s)?.n ?? 0
 
   return {
@@ -159,7 +205,7 @@ export async function businessMetrics(days: number, now = new Date()) {
       hoursToAccept: paid.hoursToAccept,
       hoursToDeliver: paid.hoursToDeliver,
       daily: fillDays(current.from, current.to, KOSOVO_TIME_ZONE, new Map(gifts.daily.map((d) => [d._id, { placed: d.placed, paid: d.paid }])), { placed: 0, paid: 0 }),
-      topVendors: paid.topShops,
+      topVendors,
     },
     money: {
       gmv,

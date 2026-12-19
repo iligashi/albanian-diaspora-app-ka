@@ -176,4 +176,46 @@ describe("business metrics", () => {
     assert.equal(m.payments.failureRate, null)
     assert.deepEqual(m.money.gmv, {})
   })
+
+  it("reads older records as their backfills would have written them", async () => {
+    // A quiet week of its own, long before the orders above.
+    const now = new Date("2025-06-10T12:00:00Z")
+    const at = new Date("2025-06-08T08:00:00Z")
+    const bakery = new Types.ObjectId()
+    await M.Vendor.collection.insertOne({ _id: bakery, businessName: "Old Bakery", status: "approved", user: new Types.ObjectId() })
+    // Before task 16 (one `status`, "placed" when paid, "out_for_delivery"), task 14 (no shop name) and task 12 (no currency).
+    const old = (status: string, events: [string, number][]) => ({
+      reference: `OLD-${++n}`,
+      customer: ana,
+      vendor: bakery,
+      totalCents: 3_000,
+      feeCents: 300,
+      subtotalCents: 2_700,
+      status,
+      deliveryDate: new Date("2025-06-09T12:00:00Z"),
+      events: events.map(([s, h]) => ({ status: s, actor: "system", at: hoursAfter(at, h) })),
+      createdAt: at,
+      updatedAt: at,
+    })
+    await M.GiftOrder.collection.insertMany([
+      old("delivered", [["placed", 1], ["accepted", 3], ["out_for_delivery", 6], ["delivered", 10]]),
+      old("cancelled", [["placed", 1], ["cancelled", 2]]),
+      old("awaiting_payment", []),
+    ])
+    await M.Transaction.collection.insertOne({ type: "refund", subjectKind: "gift", status: "succeeded", amountCents: 3_000, createdAt: at })
+
+    const m = await metrics.businessMetrics(7, now)
+    assert.equal(m.gifts.placed, 3)
+    assert.equal(m.gifts.paid, 2, "delivered and cancelled were paid; awaiting payment wasn't")
+    assert.equal(m.gifts.delivered, 1)
+    assert.equal(m.gifts.cancelled, 1)
+    assert.equal(m.gifts.refunded, 0, "only the ledger can say an old order was refunded")
+    assert.deepEqual(m.money.gmv, { EUR: 6_000 })
+    assert.deepEqual(m.money.fees, { EUR: 600 })
+    assert.deepEqual(m.money.refunded, { EUR: 3_000 })
+    assert.equal(m.gifts.hoursToAccept, 2, "from 'placed', where payment went through")
+    assert.equal(m.gifts.hoursToDeliver, 9)
+    assert.equal(m.gifts.onTime, 1, "delivered 8 Jun 18:00 UTC, due 9 Jun 20:00 Prishtina")
+    assert.deepEqual(m.gifts.topVendors.map((v) => [v.name, v.orders]), [["Old Bakery", 2]])
+  })
 })

@@ -282,6 +282,19 @@ Every write that two people, two tabs or a person and a background job can make 
 
 Left as last-write-wins, on purpose: a person's own account profile and notification read state. Both are edited only by their owner and hold nothing another person depends on.
 
+### 6.9 Metrics and older records (`lib/services/metrics.ts`, roadmap DC-00)
+
+The admin metrics page reads older records the way their backfills would have written them, so its numbers don't depend on whether a backfill has run in production. `metrics.itest.ts` checks each of these with records written in the old shapes.
+
+| Older shape | From before | Read as |
+|---|---|---|
+| Gift order with one `status`, no `paymentStatus` / `fulfilmentStatus` | task 16 (`scripts/backfill-gift-fulfilment.ts`) | The same split as the backfill (`LEGACY_GIFT_SPLIT`, `lib/domain/gift-status-migration.ts`). An old cancelled or rejected order counts as paid, not refunded, because only the ledger can say it was refunded, and the backfill asks it. |
+| Order history with `placed` where payment went through, and `out_for_delivery` | task 16 (events are history and are never rewritten) | `placed` marks payment, for the time to accept and to deliver (`LEGACY_PAID_EVENT`). |
+| Money record with no `currency` | task 12 (`scripts/backfill-currency.ts`) | EUR (`DEFAULT_CURRENCY`), for sales, fees and refunds. |
+| Gift order with no shop name | task 14 (`scripts/backfill-order-snapshots.ts`) | The shop's current name from its profile, in the top shops list. |
+
+Payment success and failure rates count payment attempts, which exist only from task 20, so older orders aren't in them.
+
 ## 7. Verified risks (roadmap §1.3)
 
 Each risk below was confirmed by reading the code. Severity is for a launch with real money.
