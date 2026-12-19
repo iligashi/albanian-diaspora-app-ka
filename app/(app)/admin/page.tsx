@@ -5,16 +5,25 @@ import { CalendarDays, Gift, Receipt, Store, Users, Wallet } from "lucide-react"
 import { RunPlansButton } from "./run-plans-button"
 import { PageHeader, Section, StatCard } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { PAYMENT_CAPABILITY_LABELS, paymentCapabilities, type PaymentCapability } from "@/lib/domain/card-payments"
 import type { JobState } from "@/lib/domain/job-health"
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { formatMoney } from "@/lib/money"
+import { cardPayments } from "@/lib/payments"
 import { Bill, Booking, GiftOrder, Transaction, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
 import { jobHealth } from "@/lib/services/job-runs"
 import { formatDateTime } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Operations" }
+
+const CAPABILITY_STYLE: Record<PaymentCapability, string> = {
+  live: "bg-emerald-50 text-emerald-800 ring-emerald-200",
+  manual: "bg-sky-50 text-sky-800 ring-sky-200",
+  simulated: "bg-amber-50 text-amber-900 ring-amber-200",
+  unavailable: "bg-red-50 text-red-800 ring-red-200",
+}
 
 const JOB_STATE_TEXT: Record<JobState, string> = {
   ok: "Running on schedule",
@@ -51,6 +60,8 @@ export default async function AdminHome() {
     User.countDocuments({ role: "customer", createdAt: { $gte: monthStart } }),
     jobHealth("daily", env().CRON_INTERVAL_MINUTES),
   ])
+  const cardMode = cardPayments()
+  const payments = paymentCapabilities(cardMode, { wallets: isEnabled("wallets"), bills: isEnabled("bills") })
   const charged = volume.find((v) => v._id === "charge")?.total ?? 0
   const refunded = volume.find((v) => v._id === "refund")?.total ?? 0
 
@@ -81,6 +92,18 @@ export default async function AdminHome() {
         </Link>
       </div>
 
+      <Section title="Payments on this deployment" className="mt-6">
+        <ul className="divide-y text-sm">
+          {payments.map((p) => (
+            <li key={p.what} className="flex flex-col gap-1 px-5 py-3 sm:flex-row sm:items-baseline sm:gap-4">
+              <span className="font-medium sm:w-56 sm:shrink-0">{p.what}</span>
+              <span className={`w-fit shrink-0 rounded px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${CAPABILITY_STYLE[p.capability]}`}>{PAYMENT_CAPABILITY_LABELS[p.capability]}</span>
+              <span className="text-muted-foreground">{p.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </Section>
+
       <Section title="Scheduled jobs" className="mt-6">
         <div className="space-y-2 p-5 text-sm">
           <p>
@@ -102,7 +125,7 @@ export default async function AdminHome() {
 
       <Section title="This month" className="mt-6">
         <div className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-3">
-          <StatCard label="Payment volume" value={formatMoney(charged - refunded)} hint={`${formatMoney(refunded)} refunded`} icon={Wallet} />
+          <StatCard label="Payment volume" value={formatMoney(charged - refunded)} hint={`${formatMoney(refunded)} refunded${cardMode === "live" ? "" : " · simulated, no money moved"}`} icon={Wallet} />
           <StatCard label="Service fee revenue" value={formatMoney(fees)} hint="Excludes refunded orders" icon={Wallet} />
           <StatCard label="Customers" value={customers} hint={`${signups} new this month`} icon={Users} href="/admin/users" />
           <StatCard label="Gift orders open" value={openGifts} icon={Gift} href="/admin/orders?view=open" />

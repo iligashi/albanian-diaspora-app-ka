@@ -5,6 +5,7 @@ import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/c
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
+import { isSimulatedProvider } from "@/lib/domain/card-payments"
 import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
 import { PHOTO_CONCERN_LABELS } from "@/lib/domain/photo-checks"
 import { availableActions, giftFulfilmentMachine, MAX_REFUND_TRIES, refundMachine, type RefundStatus } from "@/lib/domain/workflow"
@@ -106,7 +107,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 <span className="tabular">{formatMoney(order.feeCents)}</span>
               </li>
               <li className="flex justify-between px-5 py-3 text-sm font-semibold">
-                <span>Total charged</span>
+                <span>Total</span>
                 <span className="tabular">{formatMoney(order.totalCents)}</span>
               </li>
             </ul>
@@ -120,6 +121,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                     <li key={t._id.toString()} className="flex flex-wrap justify-between gap-2 px-5 py-3 text-sm">
                       <span>
                         {humanize(t.type)} · {t.provider}
+                        {isSimulatedProvider(t.provider) && <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">simulated, no money moved</span>}
                         {t.providerReference && <span className="ml-1 font-mono text-xs text-muted-foreground">{t.providerReference}</span>}
                         <span className="block text-xs text-muted-foreground">
                           {formatDateTime(t.createdAt)}

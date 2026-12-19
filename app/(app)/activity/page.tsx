@@ -3,6 +3,7 @@ import Link from "next/link"
 import { Wallet } from "lucide-react"
 import { EmptyState, PageHeader } from "@/components/shared/primitives"
 import { requireUser } from "@/lib/auth/session"
+import { isSimulatedProvider } from "@/lib/domain/card-payments"
 import { linkIfEnabled } from "@/lib/features"
 import { formatMoney } from "@/lib/money"
 import { Transaction } from "@/lib/models"
@@ -43,6 +44,7 @@ export default async function ActivityPage() {
                     <td className="px-5 py-3">
                       {t.description}
                       {failed && <span className="ml-2 text-xs font-medium text-destructive">Failed</span>}
+                      {isSimulatedProvider(t.provider) && <span className="ml-2 inline-block whitespace-nowrap rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-900">Simulated, no money moved</span>}
                     </td>
                     <td className="px-5 py-3">
                       {href ? (
