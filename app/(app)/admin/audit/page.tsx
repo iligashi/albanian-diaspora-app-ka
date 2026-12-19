@@ -25,6 +25,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "users.list": "View users",
   "support.list": "View support messages",
   "support.done": "Mark support message done",
+  "problem.resolve": "Mark problem handled",
+  "gift.send_to_shop": "Send gift order to the shop",
 }
 
 /** Small facts as "key: value", skipping anything that isn't a plain value. */

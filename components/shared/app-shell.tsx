@@ -25,6 +25,7 @@ import {
   CreditCard,
   Inbox,
   LifeBuoy,
+  TriangleAlert,
   Repeat,
 } from "lucide-react"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
@@ -64,6 +65,7 @@ const ICONS: Record<NavIcon, LucideIcon> = {
   history: History,
   inbox: Inbox,
   help: LifeBuoy,
+  alert: TriangleAlert,
 }
 
 const ROLE_LABEL: Record<Role, string> = { customer: "Family account", vendor: "Vendor", admin: "Operations" }

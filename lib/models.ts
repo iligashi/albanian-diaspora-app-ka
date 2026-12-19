@@ -700,6 +700,27 @@ export type SupportMessageDoc = InferSchemaType<typeof supportMessageSchema> & {
 export const SupportMessage = model("SupportMessage", supportMessageSchema)
 
 /**
+ * A problem on the admin problems page (lib/services/problems.ts) that support has dealt
+ * with, saying how. Keyed by the problem's own key, so it stays hidden however often
+ * it's found again; a different problem on the same order has a different key. Kept for
+ * good: it's the record of who decided what about money that didn't add up.
+ */
+const problemResolutionSchema = new Schema(
+  {
+    key: { type: String, required: true, unique: true, maxlength: 200 },
+    note: { type: String, required: true, maxlength: 500 },
+    by: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    /** What the problem was and who dealt with it, as they read then, so the record stays readable if those change. */
+    title: { type: String, maxlength: 200 },
+    reference: { type: String, maxlength: 40 },
+    byName: { type: String, maxlength: 120 },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } },
+)
+export type ProblemResolutionDoc = InferSchemaType<typeof problemResolutionSchema> & { _id: Types.ObjectId; createdAt: Date }
+export const ProblemResolution = model("ProblemResolution", problemResolutionSchema)
+
+/**
  * - pending: waiting to be handled, from `nextAttemptAt` (a new event, a retry, or a consumer waiting for its time);
  * - processing: a worker holds it under a lease (lib/services/outbox.ts);
  * - done: every consumer has handled it;
@@ -1012,6 +1033,8 @@ export const AUDIT_ACTIONS = [
   "users.list",
   "support.list",
   "support.done",
+  "problem.resolve",
+  "gift.send_to_shop",
 ] as const
 export type AuditAction = (typeof AUDIT_ACTIONS)[number]
 /**
@@ -1020,7 +1043,7 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number]
  */
 export const AUDIT_OUTCOMES = ["requested", "succeeded", "failed", "denied", "viewed"] as const
 export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number]
-export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list", "support"] as const
+export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list", "support", "problem"] as const
 export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number]
 
 /**

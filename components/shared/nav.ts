@@ -21,6 +21,7 @@ export type NavIcon =
   | "history"
   | "inbox"
   | "help"
+  | "alert"
 
 export const NAV: Record<Role, NavItem[]> = {
   customer: [
@@ -43,6 +44,7 @@ export const NAV: Record<Role, NavItem[]> = {
   ],
   admin: [
     { href: "/admin", label: "Overview", icon: "home", exact: true },
+    { href: "/admin/problems", label: "Problems", icon: "alert" },
     { href: "/admin/metrics", label: "Metrics", icon: "chart" },
     { href: "/admin/orders", label: "Gift orders", icon: "package" },
     { href: "/admin/bills", label: "Bill queue", icon: "receipt" },

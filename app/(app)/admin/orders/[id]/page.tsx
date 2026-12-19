@@ -1,4 +1,5 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { notFound } from "next/navigation"
 import { ProofGallery, VoiceNote } from "@/components/shared/proof"
 import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/components/shared/primitives"
@@ -54,6 +55,17 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
               </div>
             </Section>
           )}
+          {!order.fulfilmentStatus && order.paymentStatus === "paid" && (
+            <Section title="Not sent to the shop">
+              <p className="p-5 text-sm text-muted-foreground">
+                This order is paid but its delivery never started, so the shop can&apos;t see it. Check the charge, then send it to the shop from{" "}
+                <Link href="/admin/problems" className="font-medium text-primary hover:underline">
+                  Problems
+                </Link>
+                .
+              </p>
+            </Section>
+          )}
           {refundActions.length > 0 && (
             <Section title="Refund failed">
               <div className="space-y-3 p-5">
@@ -69,7 +81,7 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
             <DetailList
               items={[
                 ["Payment", humanize(order.paymentStatus)],
-                ["Delivery step", order.fulfilmentStatus ? humanize(order.fulfilmentStatus) : "Not started (not paid)"],
+                ["Delivery step", order.fulfilmentStatus ? humanize(order.fulfilmentStatus) : order.paymentStatus === "paid" ? "Never started: the shop can't see it" : "Not started (not paid)"],
                 ["Refund", refundSummary(order)],
                 ["Next deadline", deadline ? `${DEADLINE_LABELS[deadline.deadline]} ${formatKosovoTime(deadline.by)}` : "None"],
                 [

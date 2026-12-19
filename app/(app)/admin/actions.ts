@@ -15,6 +15,7 @@ import { audited, type AuditEntry } from "@/lib/services/audit"
 import { resetMfa } from "@/lib/services/mfa"
 import { retryRefund } from "@/lib/services/refunds"
 import { markSupportMessageDone } from "@/lib/services/support"
+import { resolveProblem, sendGiftToShop } from "@/lib/services/problems"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
 
@@ -192,6 +193,34 @@ export async function markSupportMessageDoneAction(messageId: string): Promise<A
     })
     revalidatePath("/admin/support")
     return { ok: true, message: "Marked as done." }
+  })
+}
+
+const problemKey = z.string().regex(/^[a-z_-]+:[\w:-]{1,180}$/, "Unknown problem.")
+
+/** Support records how they dealt with a problem on the problems page. Changes nothing else. */
+export async function resolveProblemAction(key: string, note?: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await audited(await entry(admin, "problem.resolve", "problem", typeof key === "string" ? key.slice(0, 200) : undefined, note), () => {
+      requireStepUp(admin)
+      return resolveProblem(problemKey.parse(key), reason.parse(note ?? ""), admin.id)
+    })
+    revalidatePath("/admin", "layout")
+    return { ok: true, message: "Marked as handled." }
+  })
+}
+
+/** The repair for a paid gift whose delivery never started: starts it and tells the shop. */
+export async function sendGiftToShopAction(orderId: string, note?: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await audited(await entry(admin, "gift.send_to_shop", "gift", orderId, note), () => {
+      requireStepUp(admin)
+      return sendGiftToShop(idSchema.parse(orderId), reason.parse(note ?? ""), admin.id)
+    })
+    revalidatePath("/admin", "layout")
+    return { ok: true, message: "Sent to the shop. They've been told about the order." }
   })
 }
 
