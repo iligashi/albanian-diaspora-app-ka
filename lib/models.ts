@@ -1030,6 +1030,7 @@ export const AUDIT_ACTIONS = [
   "user.reset_mfa",
   "jobs.run",
   "gift.view",
+  "booking.view",
   "users.list",
   "support.list",
   "support.done",

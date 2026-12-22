@@ -142,8 +142,8 @@ describe("order and ledger reconciliation", () => {
     await M.Transaction.deleteMany({ subjectId: { $in: [booking._id, bill._id] } })
     const old = new Date(Date.now() + 2 * 60 * 60_000)
     const found = await recon.findReconciliationProblems(old)
-    assert.ok(found.some((f) => f.id === booking._id.toString() && f.kind === "booking" && f.problem === "paid_without_charge"))
-    assert.ok(found.some((f) => f.id === bill._id.toString() && f.kind === "bill" && f.problem === "paid_without_charge" && f.href === "/admin/bills"))
+    assert.ok(found.some((f) => f.id === booking._id.toString() && f.kind === "booking" && f.problem === "paid_without_charge" && f.href === `/admin/bookings/${booking._id}`))
+    assert.ok(found.some((f) => f.id === bill._id.toString() && f.kind === "bill" && f.problem === "paid_without_charge" && f.href === (bill.status === "paid" ? "/admin/bills" : "/admin/bills?view=history")))
   })
 })
 

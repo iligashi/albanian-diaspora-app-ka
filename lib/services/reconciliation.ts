@@ -18,13 +18,13 @@ type Source = {
   model: Model<unknown>
   statusField: "paymentStatus" | "status"
   unpaid: readonly string[]
-  href: (id: string) => string
+  href: (id: string, status: string) => string
 }
 
 const SOURCES: Source[] = [
   { kind: "gift", model: GiftOrder as unknown as Model<unknown>, statusField: "paymentStatus", unpaid: giftPaymentMachine.unpaid ?? [], href: (id) => `/admin/orders/${id}` },
-  { kind: "booking", model: Booking as unknown as Model<unknown>, statusField: "status", unpaid: bookingMachine.unpaid ?? [], href: () => "/admin" },
-  { kind: "bill", model: Bill as unknown as Model<unknown>, statusField: "status", unpaid: billMachine.unpaid ?? [], href: () => "/admin/bills" },
+  { kind: "booking", model: Booking as unknown as Model<unknown>, statusField: "status", unpaid: bookingMachine.unpaid ?? [], href: (id) => `/admin/bookings/${id}` },
+  { kind: "bill", model: Bill as unknown as Model<unknown>, statusField: "status", unpaid: billMachine.unpaid ?? [], href: (_, status) => (status === "paid" ? "/admin/bills" : "/admin/bills?view=history") },
 ]
 
 type Row = {
@@ -76,7 +76,7 @@ export async function findReconciliationProblems(now = new Date()): Promise<Reco
         refunds: row.ledger.filter((t) => t.type === "refund"),
       })
       const id = row._id.toString()
-      for (const problem of problems) findings.push({ problem, kind: source.kind, id, reference: row.reference, createdAt: row.createdAt, href: source.href(id) })
+      for (const problem of problems) findings.push({ problem, kind: source.kind, id, reference: row.reference, createdAt: row.createdAt, href: source.href(id, row.status) })
     }
   }
   return findings.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())

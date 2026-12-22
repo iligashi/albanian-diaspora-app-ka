@@ -98,3 +98,15 @@ Each problem says what to do and links to the order where there is one. Two acti
 - **Send to the shop**, for a paid gift whose delivery never started. It starts delivery as paying would have, records the admin and the note in the order's history, and tells the shop. It only applies while the order is still paid with no delivery step, so it can't run twice.
 
 The **Handled** tab lists what was marked handled, newest first, with the note and who did it.
+
+Gift orders and bookings each have an admin page (`/admin/orders/[id]`, `/admin/bookings/[id]`) with their people, ledger entries and timeline. Bills are worked on in the queue (`/admin/bills`).
+
+## Cancelling while a payment is confirmed
+
+An order that is still waiting for its payment can't be cancelled: only the payment's answer moves it. Once paid, cancelling and refunding are compare-and-set like every other change, so:
+
+- a cancellation that arrives before the confirmation is refused, and one that arrives after it refunds the charge once;
+- a confirmation or a failure that comes late or twice, from a slow checkout, the scheduled job or a provider notice, never reopens an order that was cancelled and refunded;
+- a booking whose hold is released at the same moment its charge is confirmed still goes ahead, once.
+
+`lib/services/payment-races.itest.ts` tests this for gifts, bookings and bills, with the two sides started together, a moment apart, and with a late write held back until the order was refunded.

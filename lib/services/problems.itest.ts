@@ -84,6 +84,17 @@ describe("admin problems", () => {
     for (const p of found) assert.ok(p.action.length > 20, p.key)
   })
 
+  it("a booking's problems link to its admin page", async () => {
+    const booking = (await M.Booking.findOne().lean())!._id
+    const attempt = await M.PaymentAttempt.create({
+      type: "charge", customer: arben, subjectKind: "booking", subjectId: booking, subjectReference: "BK-PROB01",
+      description: "Cleaning", amountCents: 3599, method: "card", provider: "test", idempotencyKey: `pa_${randomUUID()}`, status: "unknown",
+    })
+    const outbox = await M.OutboxEvent.create({ _id: randomUUID(), type: "booking.requested", version: 1, occurredAt: new Date(), producer: "orders", aggregate: { type: "booking", id: booking.toString() }, correlationId: randomUUID(), data: {}, status: "failed", lastError: "boom" })
+    const { problems: found } = await problems.openProblems(later())
+    for (const key of [`payment:${attempt._id}`, `outbox:${outbox._id}`]) assert.equal(found.find((p) => p.key === key)?.href, `/admin/bookings/${booking}`, key)
+  })
+
   it("marking a problem handled takes it off the list, keeps who and why, and only once", async () => {
     const attempt = await M.PaymentAttempt.create({
       type: "charge", customer: arben, subjectKind: "gift", subjectId: new Types.ObjectId(), subjectReference: "GF-PROB03",

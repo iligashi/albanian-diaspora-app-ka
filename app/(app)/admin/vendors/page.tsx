@@ -1,4 +1,5 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { Store } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
@@ -43,6 +44,7 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
       key: o._id.toString(),
       vendor: o.vendor.toString(),
       reference: o.reference,
+      href: `/admin/orders/${o._id}`,
       status: giftOrderStatus(o),
       detail: `${o.recipient.fullName} · ${o.recipient.city} · ${formatDate(o.deliveryDate)}`,
       actions: o.fulfilmentStatus ? availableActions(giftFulfilmentMachine, o.fulfilmentStatus, "admin") : [],
@@ -53,6 +55,7 @@ export default async function AdminVendorsPage({ searchParams }: { searchParams:
       key: b._id.toString(),
       vendor: b.vendor.toString(),
       reference: b.reference,
+      href: `/admin/bookings/${b._id}`,
       status: b.status,
       detail: `${b.offeringTitle} · ${b.recipient.fullName} · ${b.recipient.city} · ${formatDate(b.date)}, ${humanize(b.timeSlot)}`,
       actions: availableActions(bookingMachine, b.status, "admin"),
@@ -118,6 +121,7 @@ type OpenItem = {
   key: string
   vendor: string
   reference: string
+  href: string
   status: string
   detail: string
   actions: ActionButton[]
@@ -135,7 +139,9 @@ function OpenOrders({ items }: { items: OpenItem[] }) {
         {items.map((o) => (
           <li key={o.key} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
             <div>
-              <p className="font-mono text-xs">{o.reference}</p>
+              <Link href={o.href} className="font-mono text-xs hover:underline">
+                {o.reference}
+              </Link>
               <p className="text-xs text-muted-foreground">{o.detail}</p>
             </div>
             <div className="flex items-center gap-2">

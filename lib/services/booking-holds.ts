@@ -1,4 +1,5 @@
 import "server-only"
+import { adminOrderHref } from "../admin-links"
 import { bookingMachine } from "../domain/workflow"
 import { Booking, Transaction, type BookingDoc } from "../models"
 import { notify, notifyAdmins, transition } from "./core"
@@ -76,6 +77,7 @@ export async function announceReleasedHold(bookingId: string, paymentUnknown: bo
       `Check payment for ${booking.reference}`,
       "Placing this booking was interrupted before its payment was recorded, so it was released. Check the payment provider for this reference and refund any charge.",
       key,
+      adminOrderHref("booking", booking._id),
     )
   }
 }
