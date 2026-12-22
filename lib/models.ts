@@ -680,12 +680,22 @@ const supportMessageSchema = new Schema(
     reference: { type: String, maxlength: 64 },
     message: { type: String, required: true, maxlength: 2000 },
     status: { type: String, enum: ["open", "done"], default: "open", required: true },
+    /** The admin looking after it; absent until someone takes it. */
+    assignedTo: { type: Schema.Types.ObjectId, ref: "User" },
+    assignedAt: Date,
+    /**
+     * When support first replied. Not a status of its own: an answered message is still
+     * open, and stays under the same retention rule.
+     */
+    respondedAt: Date,
+    respondedBy: { type: Schema.Types.ObjectId, ref: "User" },
     doneAt: Date,
     doneBy: { type: Schema.Types.ObjectId, ref: "User" },
     /**
      * Transactional outbox: the `support_message.received` event is written with the
-     * message, so admins are told (and told again on retry) even if telling them fails
-     * at first (lib/services/outbox.ts). Not read with the message.
+     * message, and `support_message.assigned` with a new owner, so admins are told (and
+     * told again on retry) even if telling them fails at first (lib/services/outbox.ts).
+     * Not read with the message.
      */
     outbox: { type: [Schema.Types.Mixed], default: undefined, select: false },
   },
@@ -1033,7 +1043,10 @@ export const AUDIT_ACTIONS = [
   "booking.view",
   "users.list",
   "support.list",
+  "support.assign",
+  "support.answer",
   "support.done",
+  "support.reopen",
   "problem.resolve",
   "gift.send_to_shop",
 ] as const

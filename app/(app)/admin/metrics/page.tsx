@@ -64,6 +64,7 @@ export default async function MetricsPage({ searchParams }: { searchParams: Prom
   const m = await businessMetrics(days)
   const g = m.gifts
   const backlog = [
+    { label: "Support messages without a reply", n: m.backlog.unansweredMessages, href: "/admin/support" },
     { label: "Open refunds", n: m.backlog.openRefunds, href: "/admin/refunds" },
     { label: "Payments with an unknown result", n: m.backlog.unknownPayments, href: "/admin" },
     { label: "Failed outbox events", n: m.backlog.failedOutbox, href: "/admin" },

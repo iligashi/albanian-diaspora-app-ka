@@ -7,7 +7,7 @@ import { ConflictError, notifyAdmins } from "./core"
 import { announceReleasedHold } from "./booking-holds"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
 import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
-import { announceSupportMessage } from "./support"
+import { announceAssignment, announceSupportMessage } from "./support"
 import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
 import { log } from "../log"
@@ -145,7 +145,18 @@ const announceSupportMessages: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds, announceSupportMessages]
+/** Tells an admin that another one gave them a support message (lib/services/support.ts). */
+const announceAssignments: Consumer = {
+  name: "support.announce-assignment",
+  types: ["support_message.assigned"],
+  async handle(event) {
+    const { to } = event.data as { to: string }
+    await announceAssignment(event.aggregate!.id, to, event._id)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds, announceSupportMessages, announceAssignments]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))
