@@ -163,6 +163,8 @@ Until settlement is built, the "Earned this month" figure on the vendor overview
 2. Check `/admin/vendors` for pending applications; verify with §1.1.
 3. Check notifications for cancellations and new applications.
 
+How fast to act on each problem, and when to pass it on, is in the [escalation plan](escalation-plan.md).
+
 **Gap:** this routine depends on someone opening the page. A scheduled check that alerts support (roadmap §6.4, task 24) replaces step 1's polling.
 
 ---

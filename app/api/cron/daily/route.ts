@@ -12,13 +12,14 @@ import { runOutbox } from "@/lib/services/outbox"
 import { reconcileOrders } from "@/lib/services/reconciliation"
 import { runDuePlans } from "@/lib/services/plans"
 import { sendBirthdayReminders } from "@/lib/services/reminders"
+import { escalateOverdueReplies } from "@/lib/services/support"
 import { reconcileWallets, settleWalletFundings } from "@/lib/services/wallet"
 
 export const dynamic = "force-dynamic"
 
 /**
  * Runs recurring plans and birthday reminders, alerts support about gift orders
- * that missed a fulfilment deadline, and releases booking slots held by bookings
+ * that missed a fulfilment deadline and help-page messages past their reply target, and releases booking slots held by bookings
  * whose placement was interrupted (settled from the payment ledger). It also finishes wallet top-ups that
  * stopped part way and checks every wallet balance against its ledger. Provider events are worked through under leases: ones left unhandled are taken over, failed ones retried with backoff, and ones out of tries dead-lettered with one alert to support. Outbox events are relayed and handled under leases too (orders move on from payments their checkout didn't finish), and the tries of workers that stopped part way are counted. Payment attempts with an answer but no
  * ledger entry get one, and attempts that never got an answer are flagged for support. Orders whose status disagrees with the
@@ -48,6 +49,7 @@ async function runDaily() {
     { name: "plans", run: () => (isEnabled("plans") ? runDuePlans() : Promise.resolve("disabled")) },
     { name: "reminders", run: () => sendBirthdayReminders() },
     { name: "deadlines", run: () => escalateMissedDeadlines() },
+    { name: "supportReplies", run: () => escalateOverdueReplies() },
     // Provider events first, so their answers settle attempts and top-ups before any is given up as unknown;
     // then payments, so bookings below are settled from a complete ledger.
     { name: "providerEvents", run: () => retryProviderEvents() },

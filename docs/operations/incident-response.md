@@ -2,6 +2,8 @@
 
 What to do when production misbehaves. Written for a small team where one person is often both on call and the incident lead. No secret values belong in this file.
 
+For one customer's payment, delivery or privacy problem, and for a possible data breach, see the [escalation plan](escalation-plan.md): who acts, how fast, and when it becomes an incident.
+
 Last reviewed: 2026-12-15 (DC-012).
 
 ## How you find out

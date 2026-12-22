@@ -1,7 +1,8 @@
 import "server-only"
 import { Types } from "mongoose"
 import { newEvent } from "../domain/outbox"
-import { SUPPORT_LIMIT, SUPPORT_RETENTION_MS, type SupportView } from "../domain/support"
+import { describeWait, replyOverdueSince, SUPPORT_LIMIT, SUPPORT_RETENTION_MS, SUPPORT_TOPICS, type SupportView } from "../domain/support"
+import { log } from "../log"
 import { SupportMessage, User } from "../models"
 import { enforceRateLimit } from "../rate-limit"
 import type { SupportMessageInput } from "../validation"
@@ -68,6 +69,37 @@ export async function announceAssignment(id: string, ownerId: string, eventId: s
 }
 
 const LIST_LIMIT = 200
+
+/**
+ * Alerts every admin, once, about each open message past its reply target
+ * (docs/operations/escalation-plan.md). Run by the scheduled job. Marked after sending, and
+ * each notice is keyed by message, so a run that stops part way is finished by the next
+ * without repeating one, and overlapping runs are safe. One that fails doesn't stop the rest.
+ */
+export async function escalateOverdueReplies(now = new Date()) {
+  const overdue = await SupportMessage.find({
+    status: "open",
+    respondedAt: null,
+    overdueAlertedAt: null,
+    $or: SUPPORT_TOPICS.map((topic) => ({ topic, createdAt: { $lte: replyOverdueSince(topic, now) } })),
+  })
+    .select("name topic reference createdAt")
+    .sort({ createdAt: 1 })
+    .limit(LIST_LIMIT)
+    .lean()
+  const summary = { alerted: 0, failed: 0 }
+  for (const m of overdue) {
+    try {
+      await notifyAdmins("Support message without a reply", `${m.name} wrote about ${m.reference ?? m.topic} and has waited ${describeWait(m.createdAt, now)}.`, `support-overdue:${m._id}`, "/admin/support")
+      await SupportMessage.updateOne({ _id: m._id }, { $set: { overdueAlertedAt: now } })
+      summary.alerted++
+    } catch (error) {
+      summary.failed++
+      log.error("support", "couldn't alert admins about an overdue reply; the next run tries again", { message: m._id, error })
+    }
+  }
+  return summary
+}
 
 /** What each queue holds. `null` also matches messages from before the field existed. */
 const queueFilter = (view: SupportView, adminId: string) =>

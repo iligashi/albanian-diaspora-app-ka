@@ -158,7 +158,7 @@ All variables are validated at startup by [`lib/env.ts`](lib/env.ts); a missing 
 
 ## Architecture
 
-Detailed baseline: [current state](docs/architecture/current-state.md), [route map](docs/architecture/route-map.md) and [data ownership](docs/architecture/data-ownership.md). Shops and support work to the [vendor operating procedure](docs/operations/vendor-operating-procedure.md). Outages, backups and restores follow the [incident response](docs/operations/incident-response.md) and [backups and recovery](docs/operations/backups-and-recovery.md) runbooks. Payment provider options are compared in [payment provider feasibility](docs/architecture/payment-provider-feasibility.md).
+Detailed baseline: [current state](docs/architecture/current-state.md), [route map](docs/architecture/route-map.md) and [data ownership](docs/architecture/data-ownership.md). Shops and support work to the [vendor operating procedure](docs/operations/vendor-operating-procedure.md). Outages, backups and restores follow the [incident response](docs/operations/incident-response.md) and [backups and recovery](docs/operations/backups-and-recovery.md) runbooks. Payment, delivery and privacy problems follow the [escalation plan](docs/operations/escalation-plan.md). Payment provider options are compared in [payment provider feasibility](docs/architecture/payment-provider-feasibility.md).
 
 ```mermaid
 flowchart LR
