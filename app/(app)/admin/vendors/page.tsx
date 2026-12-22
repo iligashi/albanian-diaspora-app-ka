@@ -5,11 +5,13 @@ import { SubNav } from "@/components/shared/filters"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { Rating } from "@/components/shared/rating"
 import { TransitionButtons, type ActionButton } from "@/components/shared/transition-buttons"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { availableActions, bookingMachine, giftFulfilmentMachine, giftOrderStatus } from "@/lib/domain/workflow"
 import type { ActionState } from "@/lib/actions"
 import { Booking, GiftOrder, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
+import { recordView } from "@/lib/services/audit"
 import { adminBookingAction, adminGiftAction } from "../actions"
 import { formatDate, humanize } from "@/lib/utils"
 import { VendorStatusButtons } from "./vendor-status-buttons"
@@ -19,10 +21,11 @@ export const metadata: Metadata = { title: "Vendors" }
 const VIEWS = ["pending", "approved", "suspended"] as const
 
 export default async function AdminVendorsPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const { view: raw } = await searchParams
   const view = VIEWS.includes(raw as (typeof VIEWS)[number]) ? (raw as (typeof VIEWS)[number]) : "pending"
   const vendors = await Vendor.find({ status: view }).sort({ createdAt: view === "pending" ? 1 : -1 }).lean()
+  await recordView({ actor: admin, action: "vendors.list", target: { kind: "list", id: "vendors" }, details: { view, shown: vendors.length }, ip: await clientIp() })
   const owners = new Map((await User.find({ _id: { $in: vendors.map((v) => v.user) } }).select("firstName lastName email").lean()).map((u) => [u._id.toString(), u]))
   // Suspended vendors can't act on their open gift orders or bookings, so support decides on each one here.
   const vendorIds = vendors.map((v) => v._id)

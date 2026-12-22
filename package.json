@@ -21,6 +21,7 @@
     "db:booking-slots": "tsx scripts/booking-slot-index.ts",
     "docs:state-machines": "tsx scripts/state-machines-doc.ts",
     "smoke": "tsx scripts/smoke.ts",
+    "audit:verify": "tsx --conditions=react-server scripts/audit-verify.ts",
     "db:backup": "tsx scripts/backup.ts",
     "db:restore": "tsx scripts/restore.ts"
   },

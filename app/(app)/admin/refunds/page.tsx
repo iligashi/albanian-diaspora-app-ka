@@ -4,8 +4,10 @@ import { CheckCircle2 } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { adminOrderHref } from "@/lib/admin-links"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { availableActions, MAX_REFUND_TRIES, refundMachine } from "@/lib/domain/workflow"
+import { recordView } from "@/lib/services/audit"
 import { openRefunds } from "@/lib/services/refunds"
 import { formatDateTime } from "@/lib/utils"
 import { retryRefundAction } from "../actions"
@@ -19,8 +21,9 @@ const KIND_LABELS = { bill: "Bill", gift: "Gift order", booking: "Booking" } as 
  * ones, which wait for support. Failed ones first, oldest first within each.
  */
 export default async function AdminRefundsPage() {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const refunds = await openRefunds()
+  await recordView({ actor: admin, action: "refunds.list", target: { kind: "list", id: "refunds" }, details: { shown: refunds.length }, ip: await clientIp() })
 
   return (
     <>

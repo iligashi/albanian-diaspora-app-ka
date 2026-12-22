@@ -78,7 +78,7 @@ The person signs in with one of their recovery codes, then in Settings turns two
 
 ### The audit log chain is broken
 
-The daily job's `auditLog` step names the first bad entry ("changed after it was written", "missing", "doesn't follow on"). Treat it as a possible intrusion with database access: don't edit the collection, take a backup now (`npm run db:backup`), and compare the entries around that number with the last good backup (`npm run db:restore -- <dir> --to <scratch uri>`, without `--apply` against production). Rotate the database password. The app keeps working: new entries are added on top of the broken one, and the step keeps failing until the cause is understood. Write down what was found in the incident log.
+The daily job's `auditLog` step names the first bad entry ("changed after it was written", "missing", "doesn't follow on", "the newest entries are gone"). Treat it as a possible intrusion with database access. Don't edit the collection, take a backup now (`npm run db:backup`), and follow [checking the audit log](audit-log-verification.md#if-its-broken): it covers the harmless causes, closing the way in and finding what was changed. The app keeps working: new entries are added on top, and the step keeps failing.
 
 ### A secret leaked
 

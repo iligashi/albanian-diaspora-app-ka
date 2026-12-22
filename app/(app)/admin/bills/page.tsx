@@ -2,24 +2,27 @@ import type { Metadata } from "next"
 import { CheckCircle2 } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { getBillProvider } from "@/lib/domain/catalog"
 import { billProviderName } from "@/lib/order-names"
 import { formatMoney } from "@/lib/money"
 import { Bill, User } from "@/lib/models"
+import { recordView } from "@/lib/services/audit"
 import { formatDateTime } from "@/lib/utils"
 import { BillQueueActions } from "./bill-queue-actions"
 
 export const metadata: Metadata = { title: "Bill queue" }
 
 export default async function AdminBillsPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const { view } = await searchParams
   const history = view === "history"
   const bills = await Bill.find(history ? { status: { $in: ["settled", "refunded", "payment_failed"] } } : { status: "paid" })
     .sort(history ? { updatedAt: -1 } : { createdAt: 1 })
     .limit(100)
     .lean()
+  await recordView({ actor: admin, action: "bills.list", target: { kind: "list", id: "bills" }, details: { view: history ? "history" : "to_settle", shown: bills.length }, ip: await clientIp() })
   const customers = new Map(
     (await User.find({ _id: { $in: bills.map((b) => b.customer) } }).select("firstName lastName email").lean()).map((u) => [
       u._id.toString(),

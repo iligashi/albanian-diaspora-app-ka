@@ -1,7 +1,9 @@
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto"
 import { Types } from "mongoose"
 import {
+  AUDIT_TARGET_ID_MAX,
   AuditEvent,
+  JobRun,
   type AuditAction,
   type AuditEventDoc,
   type AuditOutcome,
@@ -16,8 +18,8 @@ import { log } from "../log"
  * carries an HMAC over its own content and the previous entry's hash, keyed from AUDIT_KEY
  * (or SESSION_SECRET until that's set). Someone with database access but not the key can't
  * edit, remove, reorder or insert entries without `verifyAuditChain` noticing. Deleting the
- * newest entries leaves a valid shorter chain; the daily job reports the head so that shows
- * outside the database too.
+ * newest entries leaves a valid shorter chain, so each daily check is also held against the
+ * count and head the last one reported. Checking by hand: docs/operations/audit-log-verification.md.
  */
 
 export type AuditActor = { id: string; role: Role; firstName?: string; lastName?: string; email?: string; sessionId?: string }
@@ -41,7 +43,7 @@ function keyFor(keyId: KeyId) {
 }
 const currentKeyId = (): KeyId => (process.env.AUDIT_KEY ? "a" : "s")
 
-/** JSON with object keys sorted at every level, so the same content always hashes the same. */
+/** JSON with object keys sorted at every level, so the same content always hashes the same. Half an emoji (text cut mid-character) counts as U+FFFD, which is how the database stores it. */
 function canonical(value: unknown): string {
   if (value === null || value === undefined) return "null"
   if (value instanceof Date) return JSON.stringify(value.toISOString())
@@ -52,7 +54,7 @@ function canonical(value: unknown): string {
     entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(",")}}`
   }
-  return JSON.stringify(value)
+  return JSON.stringify(typeof value === "string" ? value.toWellFormed() : value)
 }
 
 /** Everything an entry says, minus its own hash. */
@@ -94,7 +96,7 @@ async function append(entry: AuditEntry & { outcome: AuditOutcome; of?: number }
     sessionId: clip(entry.actor.sessionId, 64),
     ip: clip(entry.ip, 64),
   }
-  const target = { kind: entry.target.kind, id: clip(entry.target.id, 64) }
+  const target = { kind: entry.target.kind, id: clip(entry.target.id, AUDIT_TARGET_ID_MAX) }
   // Two servers appending at once may both pick the next number; the unique index lets one
   // win and the other goes again on top of it, after a short random pause.
   for (let attempt = 0; attempt < 10; attempt++) {
@@ -156,9 +158,15 @@ export async function recordView(entry: AuditEntry) {
   }
 }
 
+/** An entry count and chain head (or its first characters) noted earlier, to hold the log against. */
+export type ChainAnchor = { entries: number; head: string }
+export type ChainProblem = { seq: number; problem: string }
 export type ChainCheck =
   | { ok: true; entries: number; head: string | null }
-  | { ok: false; entries: number; head: string | null; brokenAt: number; problem: string }
+  /** `brokenAt` and `problem` are the first of `problems`, which lists at most MAX_PROBLEMS of the `found`. */
+  | { ok: false; entries: number; head: string | null; brokenAt: number; problem: string; problems: ChainProblem[]; found: number }
+
+const MAX_PROBLEMS = 20
 
 function sameHash(a: string, b: string) {
   const x = Buffer.from(a)
@@ -166,35 +174,73 @@ function sameHash(a: string, b: string) {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-/** Walks the whole log in order and checks numbering, links and hashes. */
-export async function verifyAuditChain(): Promise<ChainCheck> {
-  let expected = 1
-  let prevHash = GENESIS
+/**
+ * Walks the whole log in order and checks numbering, links and hashes, carrying on after a
+ * problem so the extent of the damage shows. The chain alone can't tell that its newest
+ * entries were deleted, or that all of it was replaced by an older copy; `anchor` can.
+ */
+export async function verifyAuditChain(anchor?: ChainAnchor): Promise<ChainCheck> {
+  const problems: ChainProblem[] = []
+  let found = 0
+  const report = (seq: number, problem: string) => {
+    found++
+    if (problems.length < MAX_PROBLEMS) problems.push({ seq, problem })
+  }
+  let entries = 0
+  let lastSeq = 0
   let head: string | null = null
   const cursor = AuditEvent.find().sort({ seq: 1 }).lean().cursor()
   for await (const e of cursor) {
-    const broken = (problem: string): ChainCheck => ({ ok: false, entries: expected - 1, head, brokenAt: e.seq, problem })
-    if (e.seq !== expected) return broken(e.seq > expected ? `Entries ${expected}–${e.seq - 1} are missing` : `Entry ${e.seq} is out of order`)
-    if (e.prevHash !== prevHash) return broken(`Entry ${e.seq} doesn't follow on from entry ${e.seq - 1}`)
-    let hash: string
-    try {
-      hash = hashOf(e)
-    } catch (error) {
-      return broken(error instanceof Error ? error.message : "Can't check this entry")
-    }
-    if (!sameHash(hash, e.hash)) return broken(`Entry ${e.seq} was changed after it was written`)
-    prevHash = e.hash
+    const problem = problemWith(e, lastSeq, head ?? GENESIS)
+    if (problem) report(e.seq, problem)
+    else if (anchor && e.seq === anchor.entries && !e.hash.startsWith(anchor.head)) report(e.seq, `Entry ${e.seq} isn't the one recorded earlier: the log was replaced from here or before`)
+    entries++
+    lastSeq = e.seq
     head = e.hash
-    expected++
   }
-  return { ok: true, entries: expected - 1, head }
+  if (anchor && lastSeq < anchor.entries) report(lastSeq + 1, `The newest entries are gone: the log had ${anchor.entries}, now it ends at ${lastSeq}`)
+  if (found === 0) return { ok: true, entries, head }
+  return { ok: false, entries, head, brokenAt: problems[0].seq, problem: problems[0].problem, problems, found }
 }
 
-/** The daily job's step: throws (so support is alerted) if the chain is broken. */
+/** What's wrong with an entry, given the one before it, or null. Only the first thing: one cause often shows several ways. */
+function problemWith(e: Hashed & { hash: string }, lastSeq: number, prevHash: string) {
+  if (e.seq !== lastSeq + 1) return e.seq > lastSeq ? `Entries ${lastSeq + 1}–${e.seq - 1} are missing` : `Entry ${e.seq} is out of order`
+  if (e.prevHash !== prevHash) return `Entry ${e.seq} doesn't follow on from entry ${e.seq - 1}`
+  try {
+    return sameHash(hashOf(e), e.hash) ? null : `Entry ${e.seq} was changed after it was written`
+  } catch (error) {
+    return error instanceof Error ? error.message : "Can't check this entry"
+  }
+}
+
+/** What the daily job last found the log to be, when it was intact. A failed check never moves it. */
+async function lastIntactCheck(): Promise<ChainAnchor | undefined> {
+  const intact = { name: "auditLog", outcome: "ok", "result.entries": { $gt: 0 } }
+  const run = await JobRun.findOne({ job: "daily", steps: { $elemMatch: intact } }, { steps: 1 }).sort({ startedAt: -1 }).lean()
+  return run?.steps.find((s) => s.name === "auditLog")?.result as ChainAnchor | undefined
+}
+
+/**
+ * The daily job's step: throws (so support is alerted) if the chain is broken, or the log is
+ * no longer the one the last intact check saw. That record is in the same database, so someone
+ * who can edit both can still hide it; the copy to trust is outside
+ * (docs/operations/audit-log-verification.md).
+ */
 export async function checkAuditChain() {
-  const check = await verifyAuditChain()
+  const check = await verifyAuditChain(await lastIntactCheck())
   if (!check.ok) throw new Error(`Audit log broken at entry ${check.brokenAt}: ${check.problem}`)
   return { entries: check.entries, head: check.head?.slice(0, 16) ?? null }
+}
+
+/** Numbers of the "requested" entries that never got an outcome: the server stopped part way, or couldn't write it. */
+export async function changesWithoutOutcome() {
+  const [requested, answered] = await Promise.all([
+    AuditEvent.find({ outcome: "requested" }, { seq: 1 }).sort({ seq: 1 }).lean(),
+    AuditEvent.find({ of: { $exists: true } }, { of: 1 }).lean(),
+  ])
+  const done = new Set(answered.map((e) => e.of))
+  return requested.map((e) => e.seq).filter((seq) => !done.has(seq))
 }
 
 export const AUDIT_PAGE_SIZE = 50
@@ -203,7 +249,7 @@ export const AUDIT_PAGE_SIZE = 50
 export async function findAuditEvents(opts: { actorId?: string; targetId?: string; before?: number } = {}) {
   const filter: Record<string, unknown> = {}
   if (opts.actorId && Types.ObjectId.isValid(opts.actorId)) filter["actor.id"] = new Types.ObjectId(opts.actorId)
-  if (opts.targetId) filter["target.id"] = opts.targetId.slice(0, 64)
+  if (opts.targetId) filter["target.id"] = opts.targetId.slice(0, AUDIT_TARGET_ID_MAX)
   if (opts.before) filter.seq = { $lt: opts.before }
   return AuditEvent.find(filter).sort({ seq: -1 }).limit(AUDIT_PAGE_SIZE).lean()
 }

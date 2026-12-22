@@ -10,7 +10,9 @@ import { endUserSessions } from "./sessions"
 
 /**
  * The admin users page: up to 100 people with a role, newest first, optionally matching a
- * name or email. Recorded in the audit log, since it lists names and email addresses.
+ * name or email. Recorded in the audit log, since it lists names and email addresses: for a
+ * search, that there was one and whom it found, not the text (often a name or email, and
+ * the log is kept for good).
  */
 export async function findUsers(viewer: AuditActor, role: Role, q?: string, ip?: string) {
   const search = q?.trim().slice(0, 60) || undefined
@@ -22,7 +24,8 @@ export async function findUsers(viewer: AuditActor, role: Role, q?: string, ip?:
     .sort({ createdAt: -1 })
     .limit(100)
     .lean()
-  await recordView({ actor: viewer, action: "users.list", target: { kind: "list", id: "users" }, details: { role, q: search, shown: users.length }, ip })
+  const details = { role, shown: users.length, ...(search && { searched: true, found: users.slice(0, 20).map((u) => u._id.toString()) }) }
+  await recordView({ actor: viewer, action: "users.list", target: { kind: "list", id: "users" }, details, ip })
   return { users, search }
 }
 

@@ -5,6 +5,7 @@
  */
 import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
 
@@ -37,6 +38,7 @@ after(async () => {
 
 beforeEach(async () => {
   await raw().deleteMany({})
+  await M.JobRun.deleteMany({})
 })
 
 describe("the audit chain", () => {
@@ -145,10 +147,90 @@ describe("changes made straight to the database are caught", () => {
     assert.ok(!check.ok && check.brokenAt === 2 && /doesn't follow on/.test(check.problem), JSON.stringify(check))
   })
 
+  it("every problem is listed, not just the first", async () => {
+    await raw().updateOne({ seq: 1 }, { $set: { reason: "edited" } })
+    await raw().deleteOne({ seq: 3 })
+    const check = await audit.verifyAuditChain()
+    assert.ok(!check.ok)
+    assert.equal(check.brokenAt, 1)
+    assert.deepEqual(
+      check.problems.map((p) => [p.seq, p.problem]),
+      [
+        [1, "Entry 1 was changed after it was written"],
+        [4, "Entries 3–3 are missing"],
+      ],
+    )
+  })
+
+  it("the newest entries deleted, given the count and head noted before", async () => {
+    const noted = await audit.verifyAuditChain()
+    const anchor = { entries: 4, head: noted.head!.slice(0, 16) }
+    await raw().deleteMany({ seq: { $gt: 2 } })
+    assert.equal((await audit.verifyAuditChain()).ok, true, "the chain alone can't tell")
+    const check = await audit.verifyAuditChain(anchor)
+    assert.ok(!check.ok && check.brokenAt === 3 && /newest entries are gone/.test(check.problem), JSON.stringify(check))
+  })
+
+  it("the newest entries deleted and new ones written in their place", async () => {
+    const noted = await audit.verifyAuditChain()
+    await raw().deleteMany({ seq: { $gt: 2 } })
+    for (let i = 0; i < 3; i++) await audit.recordAudit({ ...entry(), outcome: "viewed", reason: "cover" })
+    assert.equal((await audit.verifyAuditChain()).ok, true, "the chain alone can't tell")
+    const check = await audit.verifyAuditChain({ entries: 4, head: noted.head! })
+    assert.ok(!check.ok && check.brokenAt === 4 && /isn't the one recorded earlier/.test(check.problem), JSON.stringify(check))
+  })
+
+  it("the whole log deleted", async () => {
+    const noted = await audit.verifyAuditChain()
+    await raw().deleteMany({})
+    const check = await audit.verifyAuditChain({ entries: 4, head: noted.head! })
+    assert.ok(!check.ok && check.brokenAt === 1, JSON.stringify(check))
+  })
+
+  it("the daily job holds the log against its last intact check, and keeps failing", async () => {
+    const run = async () => {
+      const step = await audit.checkAuditChain().then(
+        (result) => ({ name: "auditLog", outcome: "ok", result }),
+        (error: Error) => ({ name: "auditLog", outcome: "failed", error: error.message }),
+      )
+      await M.JobRun.create({ job: "daily", status: step.outcome === "ok" ? "ok" : "failed", startedAt: new Date(), steps: [step] })
+      return step.outcome
+    }
+    assert.equal(await run(), "ok")
+    await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    assert.equal(await run(), "ok", "a longer log is fine")
+    await raw().deleteOne({ seq: 5 })
+    assert.equal(await run(), "failed")
+    assert.equal(await run(), "failed", "a failed check doesn't become the new normal")
+    await audit.recordAudit({ ...entry(), outcome: "viewed", reason: "cover" })
+    assert.equal(await run(), "failed", "nor does writing over the gap")
+  })
+
   it("the daily job's step fails, so support is alerted", async () => {
     await assert.doesNotReject(audit.checkAuditChain())
     await raw().updateOne({ seq: 1 }, { $set: { outcome: "succeeded" } })
     await assert.rejects(audit.checkAuditChain(), /Audit log broken at entry 1/)
+  })
+})
+
+describe("npm run audit:verify, as the runbook gives it", () => {
+  const verify = (...args: string[]) =>
+    new Promise<{ code: number; out: string }>((resolve) => {
+      // One command line, since npm is a .cmd file on Windows and needs the shell. Only values made here go in.
+      const command = ["npm run -s audit:verify --", ...args].join(" ")
+      execFile(command, { shell: true, env: { ...process.env, MONGODB_URI: server.getUri("audit-tests") } }, (error, stdout, stderr) => resolve({ code: error ? Number(error.code) : 0, out: stdout + stderr }))
+    })
+
+  it("says intact or broken, fails when broken, and refuses half the numbers", async () => {
+    for (let i = 0; i < 4; i++) await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    const head = (await audit.verifyAuditChain()).head!.slice(0, 16)
+    const [intact, half] = await Promise.all([verify("--entries", "4", "--head", head), verify("--entries", "4")])
+    assert.ok(intact.code === 0 && /INTACT, and it still holds the 4 entries/.test(intact.out), intact.out)
+    assert.ok(half.code === 1 && /Give both/.test(half.out), half.out)
+
+    await raw().deleteOne({ seq: 4 })
+    const broken = await verify("--entries", "4", "--head", head)
+    assert.ok(broken.code === 1 && /BROKEN: 1 problem.*\n.*newest entries are gone/.test(broken.out), broken.out)
   })
 })
 
@@ -170,7 +252,21 @@ describe("keys", () => {
   })
 })
 
+describe("text the database can't store as given", () => {
+  it("a reason cut in the middle of an emoji isn't reported as tampering", async () => {
+    await audit.recordAudit({ ...entry(), outcome: "viewed", reason: "x".repeat(299) + "😀", details: { note: "half \ud83d", nested: { gone: undefined, at: new Date() } } })
+    assert.deepEqual((await audit.verifyAuditChain()).ok, true)
+  })
+})
+
 describe("audited admin changes", () => {
+  it("a change whose outcome was never written is listed", async () => {
+    await audit.audited(entry(), async () => 1)
+    await audit.recordAudit({ ...entry(), outcome: "requested" })
+    await audit.recordAudit({ ...entry(), outcome: "viewed" })
+    assert.deepEqual(await audit.changesWithoutOutcome(), [3])
+  })
+
   it("records the request, then the outcome pointing back at it", async () => {
     const result = await audit.audited({ ...entry(), reason: "  fraud report " }, async () => 3, (n) => ({ sessionsEnded: n }))
     assert.equal(result, 3)
@@ -235,7 +331,7 @@ describe("audited admin changes", () => {
     await audit.recordAudit({ ...entry("x".repeat(500)), outcome: "viewed", reason: "r".repeat(1000) })
     await audit.recordAudit({ ...entry("65f000000000000000000002"), outcome: "viewed" })
     const [clipped] = await M.AuditEvent.find({ seq: 1 }).lean()
-    assert.equal(clipped.target.id!.length, 64)
+    assert.equal(clipped.target.id!.length, 200)
     assert.equal(clipped.reason!.length, 300)
     assert.equal((await audit.findAuditEvents({ targetId: "65f000000000000000000002" })).length, 1)
     assert.equal((await audit.findAuditEvents({ actorId: ADMIN.id })).length, 2)

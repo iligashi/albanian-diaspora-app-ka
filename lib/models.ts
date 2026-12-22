@@ -1044,6 +1044,10 @@ export const AUDIT_ACTIONS = [
   "gift.view",
   "booking.view",
   "users.list",
+  "orders.list",
+  "bills.list",
+  "refunds.list",
+  "vendors.list",
   "support.list",
   "support.assign",
   "support.answer",
@@ -1060,6 +1064,8 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number]
 export const AUDIT_OUTCOMES = ["requested", "succeeded", "failed", "denied", "viewed"] as const
 export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number]
 export const AUDIT_TARGET_KINDS = ["bill", "vendor", "gift", "booking", "user", "job", "list", "support", "problem"] as const
+/** Long enough for a problem's key (kind plus a payment or event id). */
+export const AUDIT_TARGET_ID_MAX = 200
 export type AuditTargetKind = (typeof AUDIT_TARGET_KINDS)[number]
 
 /**
@@ -1093,7 +1099,7 @@ const auditEventSchema = new Schema(
       type: new Schema(
         {
           kind: { type: String, enum: AUDIT_TARGET_KINDS, required: true },
-          id: { type: String, maxlength: 64 },
+          id: { type: String, maxlength: AUDIT_TARGET_ID_MAX },
         },
         { _id: false },
       ),

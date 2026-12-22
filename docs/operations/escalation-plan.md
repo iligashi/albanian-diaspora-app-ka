@@ -87,7 +87,7 @@ It's a SEV1 until shown otherwise. You don't need to be sure to start.
 
 1. **At once, whoever notices:** write down the time you became aware, then call the technical lead and the owner. The clock below starts now, not when it's confirmed.
 2. **Within 1 hour, technical lead:** stop it. Use the playbooks in [incident response](incident-response.md) for a leaked secret, an account in someone else's hands or a broken audit log. Keep evidence: don't delete logs, entries or accounts. Vercel keeps runtime logs only briefly, so save them now.
-3. **Within 24 hours, technical lead:** establish whose data, what kind, how many people and since when. Admin → Audit log shows which customer records an admin opened, though not every page is recorded.
+3. **Within 24 hours, technical lead:** establish whose data, what kind, how many people and since when. Admin → Audit log shows which customer records an admin opened, and which lists they looked at.
 4. **Within 24 hours, owner:** get legal advice on who must be told.
 5. **Within 72 hours of becoming aware, owner:** notify the data protection authority if required, even if details are still missing, and tell the people affected if the risk to them is high.
 6. **Always:** record it in the incident log, including breaches that didn't need reporting and why. Leave out names and other personal details: the log is public.

@@ -71,6 +71,8 @@ async function runDaily() {
     // The admin audit log's hash chain; the head it reports ends up in this response, outside the database.
     { name: "auditLog", run: () => checkAuditChain() },
   ])
-  const body = Object.fromEntries(run.steps.map((s) => [s.name, s.outcome === "ok" ? s.result : { [s.outcome]: s.error }]))
+  // The scheduler prints this in a run log anyone may be able to read: counts, and which step
+  // failed, but never an error's text. That's in Operations, the admins' notice and the server log.
+  const body = Object.fromEntries(run.steps.map((s) => [s.name, s.outcome === "ok" ? s.result : { [s.outcome]: true }]))
   return Response.json(body, { status: run.ok ? 200 : 500 })
 }
