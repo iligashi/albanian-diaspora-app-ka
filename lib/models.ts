@@ -689,6 +689,8 @@ const supportMessageSchema = new Schema(
      */
     respondedAt: Date,
     respondedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    /** When admins were alerted that it was past its reply target (escalateOverdueReplies). */
+    overdueAlertedAt: Date,
     doneAt: Date,
     doneBy: { type: Schema.Types.ObjectId, ref: "User" },
     /**

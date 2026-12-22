@@ -1,7 +1,7 @@
 /**
  * Messages from the help page against a real (in-memory) MongoDB: who they're from, who's
  * told (and told again when telling fails), the rate limits, taking, answering, closing and
- * reopening them, how long they're kept, and the audit trail of reading them.
+ * reopening them, alerts about overdue replies, how long they're kept, and the audit trail.
  * Run with `npm run test:integration`.
  */
 import { randomBytes } from "node:crypto"
@@ -257,5 +257,40 @@ describe("handling", () => {
     assert.equal(open?.expireAfterSeconds, SUPPORT_RETENTION_MS.open / 1000)
     assert.equal(SUPPORT_RETENTION_MS.open, 365 * 24 * 60 * 60 * 1000)
     assert.deepEqual(open?.partialFilterExpression, { status: "open" }, "only open ones: done ones are kept a year from being done")
+  })
+})
+
+describe("overdue replies", () => {
+  const HOUR = 60 * 60 * 1000
+  const noticesAbout = (id: string) => M.Notification.countDocuments({ dedupeKey: { $regex: `^support-overdue:${id}:` } })
+  const admins = () => M.User.countDocuments({ role: "admin", status: "active" })
+  const messageAbout = (topic: "order" | "account") => support.sendSupportMessage({ ...base, topic, name: "Arta", email: "arta@example.com" }, { ip: ip() })
+  const in13Hours = () => new Date(Date.now() + 13 * HOUR)
+
+  it("alerts every admin once, only about messages past their own target and still unanswered", async () => {
+    const [order, account, answered, done] = [await messageAbout("order"), await messageAbout("account"), await messageAbout("order"), await messageAbout("order")]
+    await support.markSupportMessageAnswered(answered, admin.id)
+    await support.markSupportMessageDone(done, admin.id)
+
+    const now = in13Hours()
+    await Promise.all([support.escalateOverdueReplies(now), support.escalateOverdueReplies(now)])
+    assert.deepEqual(await support.escalateOverdueReplies(now), { alerted: 0, failed: 0 }, "nothing left to alert about")
+    assert.equal(await noticesAbout(order), await admins(), "once each, though two runs overlapped")
+    for (const id of [account, answered, done]) assert.equal(await noticesAbout(id), 0)
+  })
+
+  it("tries again on the next run when an alert fails", async () => {
+    const id = await messageAbout("order")
+    const failing = mock.method(M.Notification, "create", async () => {
+      throw new Error("notifications are down")
+    })
+    try {
+      assert.ok((await support.escalateOverdueReplies(in13Hours())).failed >= 1)
+    } finally {
+      failing.mock.restore()
+    }
+    assert.equal((await M.SupportMessage.findById(id).lean())?.overdueAlertedAt, undefined)
+    await support.escalateOverdueReplies(in13Hours())
+    assert.equal(await noticesAbout(id), await admins())
   })
 })

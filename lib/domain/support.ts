@@ -1,11 +1,12 @@
 /** What a help-page message is about (lib/services/support.ts). Pure, so the form can use it too. */
-export const SUPPORT_TOPICS = ["order", "payment", "account", "shop", "other"] as const
+export const SUPPORT_TOPICS = ["order", "payment", "account", "privacy", "shop", "other"] as const
 export type SupportTopic = (typeof SUPPORT_TOPICS)[number]
 
 export const SUPPORT_TOPIC_LABELS: Record<SupportTopic, string> = {
   order: "An order or booking",
   payment: "A payment or refund",
   account: "Signing in or my account",
+  privacy: "My personal data or privacy",
   shop: "Selling on DiasporaConnect",
   other: "Something else",
 }
@@ -15,6 +16,23 @@ export const SUPPORT_LIMIT = { perIp: 5, perAccount: 5, windowMs: 60 * 60 * 1000
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
+
+/**
+ * How soon each kind of message should get its first reply, in clock hours from when it was
+ * sent (docs/operations/escalation-plan.md). Past it, the message is marked on the page and
+ * the scheduled job alerts every admin.
+ */
+export const SUPPORT_REPLY_TARGET_HOURS: Record<SupportTopic, number> = { order: 12, payment: 24, account: 48, privacy: 24, shop: 48, other: 48 }
+
+/** The latest a message about `topic` can have been sent for its reply to be overdue at `now`. */
+export function replyOverdueSince(topic: SupportTopic, now: Date) {
+  return new Date(now.getTime() - SUPPORT_REPLY_TARGET_HOURS[topic] * HOUR_MS)
+}
+
+/** Whether an open message has gone without a first reply for longer than its target. */
+export function isReplyOverdue(message: { status: string; topic: string; createdAt: Date; respondedAt?: Date | null }, now: Date) {
+  return message.status === "open" && !message.respondedAt && message.createdAt <= replyOverdueSince(message.topic as SupportTopic, now)
+}
 
 /** The queues on /admin/support. A message is open until it's done; an open one is answered once someone replied. */
 export const SUPPORT_VIEWS = ["waiting", "answered", "mine", "done"] as const

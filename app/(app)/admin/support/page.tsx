@@ -4,7 +4,7 @@ import { Inbox } from "lucide-react"
 import { EmptyState, PageHeader } from "@/components/shared/primitives"
 import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
-import { describeWait, SUPPORT_TOPIC_LABELS, SUPPORT_VIEWS, type SupportTopic, type SupportView } from "@/lib/domain/support"
+import { describeWait, isReplyOverdue, SUPPORT_REPLY_TARGET_HOURS, SUPPORT_TOPIC_LABELS, SUPPORT_VIEWS, type SupportTopic, type SupportView } from "@/lib/domain/support"
 import { listSupportMessages, supportCounts, supportOwners } from "@/lib/services/support"
 import { cn, formatDateTime, singleParam } from "@/lib/utils"
 import { OpenMessageActions, ReopenButton } from "./message-actions"
@@ -97,6 +97,7 @@ export default async function AdminSupportPage({ searchParams }: { searchParams:
 function Progress({ message: m, me, now }: { message: Message; me: string; now: Date }) {
   const by = (person: Message["owner"]) => (person ? ` by ${person.id === me ? "you" : person.name}` : "")
   const done = m.status === "done"
+  const overdue = isReplyOverdue(m, now)
   return (
     <div className="space-y-0.5 text-xs text-muted-foreground">
       <p className={cn(!done && (!m.owner || !m.owner.active) && "font-medium text-amber-700")}>
@@ -109,7 +110,10 @@ function Progress({ message: m, me, now }: { message: Message; me: string; now: 
           {by(m.responder)}
         </p>
       ) : (
-        <p>{done ? "No reply recorded" : `Waiting ${describeWait(m.createdAt, now)}`}</p>
+        <p className={cn(overdue && "font-medium text-destructive")}>
+          {done ? "No reply recorded" : `Waiting ${describeWait(m.createdAt, now)}`}
+          {overdue && `, past the ${SUPPORT_REPLY_TARGET_HOURS[m.topic as SupportTopic]}-hour reply target`}
+        </p>
       )}
       {done && m.doneAt && (
         <p>
