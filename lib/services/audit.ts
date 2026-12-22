@@ -2,6 +2,7 @@ import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto"
 import { Types } from "mongoose"
 import {
   AUDIT_TARGET_ID_MAX,
+  AuditCheckpoint,
   AuditEvent,
   JobRun,
   type AuditAction,
@@ -18,8 +19,9 @@ import { log } from "../log"
  * carries an HMAC over its own content and the previous entry's hash, keyed from AUDIT_KEY
  * (or SESSION_SECRET until that's set). Someone with database access but not the key can't
  * edit, remove, reorder or insert entries without `verifyAuditChain` noticing. Deleting the
- * newest entries leaves a valid shorter chain, so each daily check is also held against the
- * count and head the last one reported. Checking by hand: docs/operations/audit-log-verification.md.
+ * newest entries leaves a valid shorter chain, so each daily check is also held against a
+ * checkpoint: the highest count found intact so far, and the head at that point. Checking by
+ * hand: docs/operations/audit-log-verification.md.
  */
 
 export type AuditActor = { id: string; role: Role; firstName?: string; lastName?: string; email?: string; sessionId?: string }
@@ -214,23 +216,70 @@ function problemWith(e: Hashed & { hash: string }, lastSeq: number, prevHash: st
   }
 }
 
-/** What the daily job last found the log to be, when it was intact. A failed check never moves it. */
-async function lastIntactCheck(): Promise<ChainAnchor | undefined> {
+const CHECKPOINT_ID = "auditLog"
+
+/**
+ * Moves the checkpoint on from `from` (undefined: there is none yet). False if it's no longer
+ * there, because an overlapping check moved it first: then the log has to be held against the
+ * new one before anything is recorded. So it only ever moves forward.
+ */
+async function moveCheckpoint(from: ChainAnchor | undefined, { entries, head }: ChainAnchor): Promise<boolean> {
+  const to = { entries, head, checkedAt: new Date() }
+  if (from) {
+    const { matchedCount } = await AuditCheckpoint.updateOne({ _id: CHECKPOINT_ID, entries: from.entries, head: from.head }, { $set: to })
+    return matchedCount === 1
+  }
+  try {
+    await AuditCheckpoint.create({ _id: CHECKPOINT_ID, ...to })
+    return true
+  } catch (error) {
+    if (isDuplicateKey(error)) return false
+    throw error
+  }
+}
+
+/** The furthest any recorded daily run found the log intact: where checks were kept before the checkpoint existed. */
+async function furthestJobRun(): Promise<ChainAnchor | undefined> {
   const intact = { name: "auditLog", outcome: "ok", "result.entries": { $gt: 0 } }
-  const run = await JobRun.findOne({ job: "daily", steps: { $elemMatch: intact } }, { steps: 1 }).sort({ startedAt: -1 }).lean()
-  return run?.steps.find((s) => s.name === "auditLog")?.result as ChainAnchor | undefined
+  const [furthest] = await JobRun.aggregate<ChainAnchor>([
+    { $match: { job: "daily", steps: { $elemMatch: intact } } },
+    { $unwind: "$steps" },
+    { $replaceWith: "$steps" },
+    { $match: intact },
+    { $sort: { "result.entries": -1 } },
+    { $limit: 1 },
+    { $project: { entries: "$result.entries", head: "$result.head" } },
+  ])
+  return furthest
 }
 
 /**
- * The daily job's step: throws (so support is alerted) if the chain is broken, or the log is
- * no longer the one the last intact check saw. That record is in the same database, so someone
- * who can edit both can still hide it; the copy to trust is outside
+ * What the log must still hold. On first use it's carried over from the job runs, and saved
+ * before the log is checked: if that check fails, the runs expire but the evidence doesn't.
+ */
+async function checkpoint(): Promise<ChainAnchor | undefined> {
+  const saved = await AuditCheckpoint.findById(CHECKPOINT_ID).lean()
+  if (saved) return saved
+  const earlier = await furthestJobRun()
+  if (earlier && !(await moveCheckpoint(undefined, earlier))) return checkpoint()
+  return earlier
+}
+
+/**
+ * The daily job's step: throws (so support is alerted) if the chain is broken, or the log no
+ * longer holds what the checkpoint says. Only an intact log moves the checkpoint. It's in the
+ * same database, so someone who can edit both can still hide it; the copy to trust is outside
  * (docs/operations/audit-log-verification.md).
  */
 export async function checkAuditChain() {
-  const check = await verifyAuditChain(await lastIntactCheck())
-  if (!check.ok) throw new Error(`Audit log broken at entry ${check.brokenAt}: ${check.problem}`)
-  return { entries: check.entries, head: check.head?.slice(0, 16) ?? null }
+  // Goes round again only when an overlapping check moved the checkpoint meanwhile.
+  for (;;) {
+    const anchor = await checkpoint()
+    const check = await verifyAuditChain(anchor)
+    if (!check.ok) throw new Error(`Audit log broken at entry ${check.brokenAt}: ${check.problem}`)
+    const current = check.head ? await moveCheckpoint(anchor, { entries: check.entries, head: check.head }) : !(await AuditCheckpoint.exists({ _id: CHECKPOINT_ID }))
+    if (current) return { entries: check.entries, head: check.head?.slice(0, 16) ?? null }
+  }
 }
 
 /** Numbers of the "requested" entries that never got an outcome: the server stopped part way, or couldn't write it. */

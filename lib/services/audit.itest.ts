@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
+import { gate, stallFirstQuery } from "./test-gates"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
@@ -39,6 +40,7 @@ after(async () => {
 beforeEach(async () => {
   await raw().deleteMany({})
   await M.JobRun.deleteMany({})
+  await M.AuditCheckpoint.deleteMany({})
 })
 
 describe("the audit chain", () => {
@@ -210,6 +212,141 @@ describe("changes made straight to the database are caught", () => {
     await assert.doesNotReject(audit.checkAuditChain())
     await raw().updateOne({ seq: 1 }, { $set: { outcome: "succeeded" } })
     await assert.rejects(audit.checkAuditChain(), /Audit log broken at entry 1/)
+  })
+})
+
+describe("the checkpoint the daily job holds the log against", () => {
+  const add = async (count: number) => {
+    for (let i = 0; i < count; i++) await audit.recordAudit({ ...entry(), outcome: "viewed" })
+  }
+  const deleteAfter = (seq: number) => raw().deleteMany({ seq: { $gt: seq } })
+  const saved = () => M.AuditCheckpoint.findOne().lean()
+  const headAt = async (seq: number) => (await raw().findOne({ seq }))!.hash as string
+  /** A daily run from before the checkpoint existed, which found `entries` intact. */
+  const recordRun = async (startedAt: string, entries: number) =>
+    M.JobRun.create({ job: "daily", status: "ok", startedAt: new Date(startedAt), steps: [{ name: "auditLog", outcome: "ok", result: { entries, head: (await headAt(entries)).slice(0, 16) } }] })
+
+  /** A run that reads the log at 4 entries, held just before it moves the checkpoint while another finds 5 and `meanwhile` happens. */
+  const overlapped = async (meanwhile: () => Promise<unknown>) => {
+    await add(3)
+    await audit.checkAuditChain()
+    await add(1)
+    const [stalled, release] = [gate(), gate()]
+    const undo = stallFirstQuery(M.AuditCheckpoint, "updateOne", stalled.open, release.passed)
+    try {
+      const slow = audit.checkAuditChain()
+      await Promise.race([stalled.passed, slow]) // if it never moves the checkpoint, fail below rather than hang
+      await add(1)
+      assert.equal((await audit.checkAuditChain()).entries, 5)
+      const five = [5, await headAt(5)]
+      await meanwhile()
+      release.open()
+      const outcome = await slow.then(
+        (result) => result.entries,
+        (error: Error) => error.message,
+      )
+      const checkpoint = await saved()
+      assert.deepEqual([checkpoint?.entries, checkpoint?.head], five, "the checkpoint stays where the furthest run put it")
+      return outcome
+    } finally {
+      release.open()
+      undo()
+    }
+  }
+
+  it("overlapping runs: one that saw fewer entries but finishes last doesn't move it back", async () => {
+    assert.equal(await overlapped(async () => {}), 5, "the slow run checks again, against the newer checkpoint")
+    await deleteAfter(4)
+    await assert.rejects(audit.checkAuditChain(), /newest entries are gone: the log had 5, now it ends at 4/)
+  })
+
+  it("overlapping runs: entries deleted after the other run saw them fail the slow run too", async () => {
+    assert.match(String(await overlapped(() => deleteAfter(4))), /the log had 5, now it ends at 4/)
+  })
+
+  it("overlapping runs: a stale run can't move it past entries that were written over", async () => {
+    await add(3)
+    await audit.checkAuditChain()
+    await add(2)
+    // The first run has read the checkpoint at 3. Before it reads the log, another run moves
+    // the checkpoint to 5, then entry 5 is replaced and a sixth added.
+    const find = M.AuditEvent.find
+    let slowScan = true
+    M.AuditEvent.find = function (this: unknown, ...args: unknown[]) {
+      const query = (find as (...a: unknown[]) => ReturnType<typeof find>).apply(M.AuditEvent, args)
+      if (!slowScan) return query
+      slowScan = false
+      const cursor = async function* () {
+        await audit.checkAuditChain()
+        await deleteAfter(4)
+        await add(2)
+        yield* query.sort({ seq: 1 }).lean().cursor()
+      }
+      return { sort: () => ({ lean: () => ({ cursor }) }) }
+    } as unknown as typeof find
+    try {
+      await assert.rejects(audit.checkAuditChain(), /Entry 5 isn't the one recorded earlier/)
+    } finally {
+      M.AuditEvent.find = find
+    }
+    assert.equal((await saved())?.entries, 5)
+  })
+
+  it("first use by two runs at once: both pass and one checkpoint is kept", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 3)
+    await Promise.all([audit.checkAuditChain(), audit.checkAuditChain()])
+    assert.deepEqual((await M.AuditCheckpoint.find().lean()).map((c) => c.entries), [4])
+  })
+
+  it("first use: carries over the run that saw the most entries, not the one that started last", async () => {
+    await add(5)
+    await recordRun("2026-12-20T10:00:00Z", 5)
+    await recordRun("2026-12-20T10:01:00Z", 4)
+    await deleteAfter(4)
+    await assert.rejects(audit.checkAuditChain(), /the log had 5, now it ends at 4/)
+  })
+
+  it("first use: a carried-over baseline that no longer holds outlives the runs it came from", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 4)
+    await deleteAfter(2)
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+    await M.JobRun.deleteMany({})
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+  })
+
+  it("expired job runs: a shortened log is still caught", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 4)
+    await audit.checkAuditChain()
+    await M.JobRun.deleteMany({}) // as the 90-day TTL index does
+    await deleteAfter(2)
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+    await add(3)
+    await assert.rejects(audit.checkAuditChain(), /Entry 4 isn't the one recorded earlier/, "nor can it be written over")
+  })
+
+  it("a failed check never moves it, even when the log is longer", async () => {
+    await add(4)
+    await audit.checkAuditChain()
+    const before = await saved()
+    await add(2)
+    await raw().updateOne({ seq: 5 }, { $set: { reason: "edited" } })
+    await assert.rejects(audit.checkAuditChain(), /broken at entry 5/)
+    assert.deepEqual(await saved(), before)
+    await deleteAfter(3)
+    await assert.rejects(audit.checkAuditChain(), /broken at entry 4/)
+    assert.deepEqual(await saved(), before)
+  })
+
+  it("an empty log has nothing to record, and passes until there has been one", async () => {
+    assert.deepEqual(await audit.checkAuditChain(), { entries: 0, head: null })
+    assert.equal(await saved(), null)
+    await add(1)
+    await audit.checkAuditChain()
+    await deleteAfter(0)
+    await assert.rejects(audit.checkAuditChain(), /the log had 1, now it ends at 0/)
   })
 })
 
