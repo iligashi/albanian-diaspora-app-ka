@@ -14,7 +14,7 @@ import { SUBJECT_KINDS, type AuditAction, type AuditTargetKind } from "@/lib/mod
 import { audited, type AuditEntry } from "@/lib/services/audit"
 import { resetMfa } from "@/lib/services/mfa"
 import { retryRefund } from "@/lib/services/refunds"
-import { markSupportMessageDone } from "@/lib/services/support"
+import { assignSupportMessage, markSupportMessageAnswered, markSupportMessageDone, reopenSupportMessage } from "@/lib/services/support"
 import { resolveProblem, sendGiftToShop } from "@/lib/services/problems"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
@@ -183,7 +183,51 @@ export async function resetMfaAction(userId: string): Promise<ActionState> {
   })
 }
 
-/** Marks a help-page message as answered. Step-up, like every admin action (policy.itest.ts). */
+const ownerId = idSchema.nullable()
+
+/** Gives a help-page message to an admin, or to nobody (null). `from` is the owner the page showed. */
+export async function assignSupportMessageAction(messageId: string, from: string | null, to: string | null): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    const owner = await audited(
+      await entry(admin, "support.assign", "support", messageId),
+      () => {
+        requireStepUp(admin)
+        return assignSupportMessage(idSchema.parse(messageId), { from: ownerId.parse(from), to: ownerId.parse(to), by: admin.id })
+      },
+      (name) => ({ owner: name ?? "nobody" }),
+    )
+    revalidatePath("/admin/support")
+    return { ok: true, message: owner ? `${owner} has this message now.` : "Nobody has this message now." }
+  })
+}
+
+/** Records that support replied to a help-page message. */
+export async function markSupportMessageAnsweredAction(messageId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await audited(await entry(admin, "support.answer", "support", messageId), () => {
+      requireStepUp(admin)
+      return markSupportMessageAnswered(idSchema.parse(messageId), admin.id)
+    })
+    revalidatePath("/admin/support")
+    return { ok: true, message: "Marked as answered." }
+  })
+}
+
+export async function reopenSupportMessageAction(messageId: string): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    await audited(await entry(admin, "support.reopen", "support", messageId), () => {
+      requireStepUp(admin)
+      return reopenSupportMessage(idSchema.parse(messageId))
+    })
+    revalidatePath("/admin/support")
+    return { ok: true, message: "Message reopened." }
+  })
+}
+
+/** Closes a help-page message. Step-up, like every admin action (policy.itest.ts). */
 export async function markSupportMessageDoneAction(messageId: string): Promise<ActionState> {
   return runAction(async () => {
     const admin = await requireUser("admin")

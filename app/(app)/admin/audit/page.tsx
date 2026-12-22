@@ -26,7 +26,10 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "booking.view": "View booking",
   "users.list": "View users",
   "support.list": "View support messages",
+  "support.assign": "Assign support message",
+  "support.answer": "Mark support message answered",
   "support.done": "Mark support message done",
+  "support.reopen": "Reopen support message",
   "problem.resolve": "Mark problem handled",
   "gift.send_to_shop": "Send gift order to the shop",
 }

@@ -94,6 +94,8 @@ before(async () => {
   await M.Vendor.collection.insertMany(["approved", "approved", "pending"].map((status) => ({ status, user: new Types.ObjectId() })))
   await M.OutboxEvent.collection.insertMany(["failed", "done"].map((status) => ({ status, eventId: new Types.ObjectId().toString() })))
   await M.ProviderEvent.collection.insertMany(["dead_letter", "processed"].map((status) => ({ status, provider: "test", eventId: new Types.ObjectId().toString() })))
+  // Waiting, answered and done: only the first still needs a reply.
+  await M.SupportMessage.collection.insertMany([{ status: "open" }, { status: "open", respondedAt: new Date() }, { status: "done", doneAt: new Date() }].map((m) => ({ ...m, createdAt: new Date() })))
 })
 
 after(async () => {
@@ -142,7 +144,7 @@ describe("business metrics", () => {
     // Cara only has an unpaid order: not a customer who paid.
     assert.deepEqual(m.customers, { signups: 2, signupsChange: (2 - 1) / 1, active: 2, repeat: 2 })
     assert.deepEqual(m.vendors, { approved: 2, pending: 1, suspended: 0 })
-    assert.deepEqual(m.backlog, { openRefunds: 1, failedOutbox: 1, providerEvents: 1, unknownPayments: 1, pendingVendors: 1 })
+    assert.deepEqual(m.backlog, { openRefunds: 1, failedOutbox: 1, providerEvents: 1, unknownPayments: 1, pendingVendors: 1, unansweredMessages: 1 })
   })
 
   it("top shops by paid orders, under their latest name, with delivery on time among their deliveries", async () => {

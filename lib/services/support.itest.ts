@@ -1,7 +1,7 @@
 /**
  * Messages from the help page against a real (in-memory) MongoDB: who they're from, who's
- * told (and told again when telling fails), the rate limits, marking them done, how long
- * they're kept, and the audit trail of reading them.
+ * told (and told again when telling fails), the rate limits, taking, answering, closing and
+ * reopening them, how long they're kept, and the audit trail of reading them.
  * Run with `npm run test:integration`.
  */
 import { randomBytes } from "node:crypto"
@@ -113,7 +113,7 @@ describe("handling", () => {
     const id = await support.sendSupportMessage({ ...base, name: "Arta", email: "arta@example.com" }, { ip: ip() })
     const seqBefore = (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
 
-    const open = await support.openSupportMessages(admin, "198.51.100.1")
+    const open = await support.listSupportMessages(admin, "waiting", "198.51.100.1")
     assert.ok(open.some((m) => m._id.toString() === id))
     const times = open.map((m) => m.createdAt.getTime())
     assert.deepEqual(times, [...times].sort((a, b) => a - b))
@@ -125,8 +125,126 @@ describe("handling", () => {
     assert.equal(done.status, "done")
     assert.ok(done.doneAt)
     assert.equal(done.doneBy?.toString(), admin.id)
-    assert.ok(!(await support.openSupportMessages(admin)).some((m) => m._id.toString() === id))
+    assert.ok(!(await support.listSupportMessages(admin, "waiting")).some((m) => m._id.toString() === id))
+    assert.ok((await support.listSupportMessages(admin, "done")).some((m) => m._id.toString() === id))
     await assert.rejects(support.markSupportMessageDone(id, admin.id), /already done/)
+  })
+
+  const newAdmin = async (status: "active" | "disabled" = "active") =>
+    (await M.User.create({ firstName: "Support", lastName: `Admin ${++n}`, email: `support-${n}@demo.test`, passwordHash: randomBytes(16).toString("hex"), role: "admin", status }))._id.toString()
+  const newMessage = () => support.sendSupportMessage({ ...base, name: "Arta", email: "arta@example.com" }, { ip: ip() })
+  const read = async (id: string) => (await M.SupportMessage.findById(id).lean())!
+  const inView = async (view: "waiting" | "answered" | "mine" | "done", id: string, viewer = admin) => (await support.listSupportMessages(viewer, view)).find((m) => m._id.toString() === id)
+  const noticesTo = (user: string) => M.Notification.countDocuments({ user, dedupeKey: { $regex: "^support-assigned:" } })
+
+  it("goes from waiting to answered to done, stamped with who and when at each step", async () => {
+    const id = await newMessage()
+    const [replied, closed] = [new Date(Date.now() + 60_000), new Date(Date.now() + 120_000)]
+    assert.ok(await inView("waiting", id))
+
+    await support.markSupportMessageAnswered(id, admin.id, replied)
+    const answered = await read(id)
+    assert.equal(answered.status, "open", "still open, so the retention of open messages still covers it")
+    assert.deepEqual(answered.respondedAt, replied)
+    assert.equal(answered.respondedBy?.toString(), admin.id)
+    assert.equal(answered.assignedTo?.toString(), admin.id, "whoever replied has it, when nobody had taken it")
+    assert.equal(await inView("waiting", id), undefined)
+    assert.equal((await inView("answered", id))?.responder?.id, admin.id)
+    assert.ok(await inView("mine", id))
+    await assert.rejects(support.markSupportMessageAnswered(id, admin.id), /already answered/)
+    assert.deepEqual((await read(id)).respondedAt, replied, "the first reply's time stands")
+
+    await support.markSupportMessageDone(id, admin.id, closed)
+    assert.deepEqual((await inView("done", id))?.doneAt, closed)
+    assert.equal(await inView("answered", id), undefined)
+    assert.equal(await inView("mine", id), undefined)
+  })
+
+  it("replying to a message someone else has leaves it theirs", async () => {
+    const [id, owner] = [await newMessage(), await newAdmin()]
+    await support.assignSupportMessage(id, { from: null, to: owner, by: admin.id })
+    await support.markSupportMessageAnswered(id, admin.id)
+    const saved = await read(id)
+    assert.equal(saved.assignedTo?.toString(), owner)
+    assert.equal(saved.respondedBy?.toString(), admin.id)
+  })
+
+  it("of admins taking a message at once, exactly one gets it", async () => {
+    const id = await newMessage()
+    const admins = await Promise.all([newAdmin(), newAdmin(), newAdmin(), newAdmin()])
+    const results = await Promise.allSettled(admins.map((a) => support.assignSupportMessage(id, { from: null, to: a, by: a })))
+    const won = results.flatMap((r, i) => (r.status === "fulfilled" ? [admins[i]] : []))
+    assert.equal(won.length, 1)
+    assert.equal((await read(id)).assignedTo?.toString(), won[0])
+    for (const r of results) if (r.status === "rejected") assert.match(String(r.reason), /changed since/)
+  })
+
+  it("tells a new owner once when someone else gives it to them, not when they take it themselves", async () => {
+    const [id, first, second] = [await newMessage(), await newAdmin(), await newAdmin()]
+    await support.assignSupportMessage(id, { from: null, to: first, by: first })
+    assert.equal(await noticesTo(first), 0)
+    await support.assignSupportMessage(id, { from: first, to: second, by: first })
+    assert.equal(await noticesTo(second), 1)
+    await assert.rejects(support.assignSupportMessage(id, { from: first, to: admin.id, by: admin.id }), /changed since/, "the page was out of date")
+
+    await support.assignSupportMessage(id, { from: second, to: null, by: second })
+    const saved = await read(id)
+    assert.equal(saved.assignedTo, undefined)
+    assert.equal(saved.assignedAt, undefined)
+  })
+
+  it("keeps the new owner when telling them fails, and tells them on a later try unless it moved on", async () => {
+    const [kept, moved, owner] = [await newMessage(), await newMessage(), await newAdmin()]
+    const failing = mock.method(M.Notification, "create", async () => {
+      throw new Error("notifications are down")
+    })
+    try {
+      for (const id of [kept, moved]) await support.assignSupportMessage(id, { from: null, to: owner, by: admin.id })
+    } finally {
+      failing.mock.restore()
+    }
+    assert.equal((await read(kept)).assignedTo?.toString(), owner)
+    assert.equal(await noticesTo(owner), 0)
+    await support.assignSupportMessage(moved, { from: owner, to: null, by: admin.id })
+
+    const later = new Date(Date.now() + 2 * 60 * 60 * 1000)
+    for (const id of [kept, moved]) {
+      const event = (await M.OutboxEvent.findOne({ "aggregate.id": id, type: "support_message.assigned" }).lean())!
+      assert.equal(event.status, "pending", "left to retry")
+      assert.equal(await outbox.processOutboxEvent(event._id, { now: later }), "done")
+    }
+    assert.equal(await noticesTo(owner), 1, "only for the message that's still theirs")
+  })
+
+  it("can only be given to an active admin, and not once it's done", async () => {
+    const id = await newMessage()
+    await assert.rejects(support.assignSupportMessage(id, { from: null, to: await newCustomer(), by: admin.id }), /active account/)
+    await assert.rejects(support.assignSupportMessage(id, { from: null, to: await newAdmin("disabled"), by: admin.id }), /active account/)
+    await support.markSupportMessageDone(id, admin.id)
+    await assert.rejects(support.assignSupportMessage(id, { from: null, to: admin.id, by: admin.id }), /changed since/)
+    await assert.rejects(support.markSupportMessageAnswered(id, admin.id), /answered or done/)
+  })
+
+  it("shows when the owner's account has been disabled", async () => {
+    const [id, owner] = [await newMessage(), await newAdmin()]
+    await support.assignSupportMessage(id, { from: null, to: owner, by: admin.id })
+    assert.equal((await inView("waiting", id))?.owner?.active, true)
+    await M.User.updateOne({ _id: owner }, { $set: { status: "disabled" } })
+    assert.equal((await inView("waiting", id))?.owner?.active, false)
+  })
+
+  it("reopens to where it was, unless it's older than open messages are kept", async () => {
+    const [unanswered, answered, old] = [await newMessage(), await newMessage(), await newMessage()]
+    await support.markSupportMessageAnswered(answered, admin.id)
+    for (const id of [unanswered, answered, old]) await support.markSupportMessageDone(id, admin.id)
+    for (const id of [unanswered, answered]) await support.reopenSupportMessage(id)
+    assert.ok(await inView("waiting", unanswered))
+    assert.ok(await inView("answered", answered))
+    assert.equal((await read(answered)).doneAt, undefined, "or it would be deleted as a done one")
+
+    await assert.rejects(support.reopenSupportMessage(answered), /can't be reopened/)
+    await assert.rejects(support.reopenSupportMessage(old, new Date(Date.now() + SUPPORT_RETENTION_MS.open + 60_000)), /over a year ago/)
+    assert.equal((await read(old)).status, "done")
   })
 
   it("deletes done messages a year after they're done, and open ones a year after they're sent", async () => {

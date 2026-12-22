@@ -4,7 +4,7 @@ import { LEGACY_GIFT_SPLIT, LEGACY_PAID_EVENT } from "../domain/gift-status-migr
 import { DEFAULT_CURRENCY } from "../domain/money"
 import { change, fillDays, periods, rate, summarisePaidOrders, type PaidOrderFacts } from "../domain/metrics"
 import type { RefundStatus } from "../domain/workflow"
-import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, ProviderEvent, Transaction, User, Vendor } from "../models"
+import { Bill, Booking, GiftOrder, OutboxEvent, PaymentAttempt, ProviderEvent, SupportMessage, Transaction, User, Vendor } from "../models"
 
 /**
  * Business metrics for the admin metrics page (DC-014), straight from the database: how the
@@ -147,7 +147,7 @@ async function refundedMoney({ from, to }: Period): Promise<ByCurrency> {
 /** What support has to clear now, whatever the period. */
 async function backlog() {
   const openRefund = { refundStatus: { $in: ["refund_pending", "refund_failed"] satisfies RefundStatus[] } }
-  const [giftRefunds, billRefunds, bookingRefunds, failedOutbox, providerEvents, unknownPayments, pendingVendors] = await Promise.all([
+  const [giftRefunds, billRefunds, bookingRefunds, failedOutbox, providerEvents, unknownPayments, pendingVendors, unansweredMessages] = await Promise.all([
     GiftOrder.countDocuments(openRefund),
     Bill.countDocuments(openRefund),
     Booking.countDocuments(openRefund),
@@ -155,8 +155,9 @@ async function backlog() {
     ProviderEvent.countDocuments({ status: { $in: ["dead_letter", "needs_review"] } }),
     PaymentAttempt.countDocuments({ status: "unknown" }),
     Vendor.countDocuments({ status: "pending" }),
+    SupportMessage.countDocuments({ status: "open", respondedAt: null }),
   ])
-  return { openRefunds: giftRefunds + billRefunds + bookingRefunds, failedOutbox, providerEvents, unknownPayments, pendingVendors }
+  return { openRefunds: giftRefunds + billRefunds + bookingRefunds, failedOutbox, providerEvents, unknownPayments, pendingVendors, unansweredMessages }
 }
 
 /**
