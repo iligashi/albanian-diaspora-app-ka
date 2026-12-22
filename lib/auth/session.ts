@@ -8,11 +8,11 @@ import { User, type Role } from "../models"
 import { StepUpRequired } from "../services/core"
 import { adminMfaRequired } from "../services/mfa"
 import { endSession, getOpenSession, startSession } from "../services/sessions"
-import { homeFor, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, signSession, verifySession } from "./token"
+import { DEVICE_COOKIE, DEVICE_MAX_AGE_SECONDS, homeFor, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS, signDevice, signSession, verifyDevice, verifySession } from "./token"
 
 /** Signs the user in on this browser: records a session and sets the cookie that names it. */
 export async function createSession(user: { _id: { toString(): string }; role: Role; firstName: string; lastName: string }, { mfa = false } = {}) {
-  const sid = await startSession(user._id.toString(), (await headers()).get("user-agent"), new Date(), { mfa })
+  const sid = await startSession(user._id.toString(), (await headers()).get("user-agent"), new Date(), { mfa, role: user.role })
   const token = await signSession({ sub: user._id.toString(), sid, role: user.role, name: `${user.firstName} ${user.lastName}` })
   const jar = await cookies()
   jar.set(SESSION_COOKIE, token, {
@@ -22,6 +22,18 @@ export async function createSession(user: { _id: { toString(): string }; role: R
     path: "/",
     maxAge: SESSION_MAX_AGE_SECONDS,
   })
+  jar.set(DEVICE_COOKIE, await signDevice(user._id.toString()), {
+    httpOnly: true,
+    secure: env().NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/login",
+    maxAge: DEVICE_MAX_AGE_SECONDS,
+  })
+}
+
+/** Whether this browser signed in to the account before. Grants nothing; it only spares the owner a limit others used up. */
+export async function isKnownDevice(userId: string) {
+  return (await verifyDevice((await cookies()).get(DEVICE_COOKIE)?.value)) === userId
 }
 
 /** Signs out this browser: ends its session, so the cookie can't be used again even if copied, and clears it. */

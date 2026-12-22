@@ -4,7 +4,7 @@
  * order on when its checkout didn't; one worker at a time handles an event, under a
  * lease. Run with `npm run test:integration`.
  */
-import { after, afterEach, before, describe, it } from "node:test"
+import { after, afterEach, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
@@ -50,6 +50,11 @@ before(async () => {
   floraProduct = (await M.Product.findOne({ vendor: flora._id }).lean())!._id.toString()
   const providers = await M.Vendor.find({ kind: "services", status: "approved", serviceCities: "Prishtinë" }).lean()
   offeringId = (await M.Offering.findOne({ active: true, vendor: { $in: providers.map((v) => v._id) } }).lean())!._id.toString()
+})
+
+// One customer places every order here, more than an hour allows.
+beforeEach(async () => {
+  await M.RateLimit.deleteMany({})
 })
 
 after(async () => {

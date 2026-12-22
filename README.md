@@ -288,14 +288,14 @@ The app is a standard Next.js server and runs anywhere Node.js 20.19+ does (Verc
 
 Give the app its own database user with `readWrite` on its database only. The seed does not promote an account that already exists, so create the admin with an email nobody has signed up with. The live pilot's setup and open items are in [production deployment](docs/operations/production-deployment.md).
 
-Rate limits (sign-in, sign-up, two-step codes, password changes) are kept in MongoDB, so every instance counts the same attempts.
+Rate limits (sign-in, sign-up, two-step codes, password changes, support messages, new orders) are kept in MongoDB, so every instance counts the same attempts.
 
 ## Security
 
 - Sessions are signed JWTs in an **httpOnly, SameSite=Lax** cookie (secure in production) that name a server-side session, checked on every request: signing out, changing your password ("everywhere else") or an admin ends it at once. Nothing sensitive is kept in browser storage.
 - `middleware.ts` keeps each role in its own area, and every page and action also calls `requireUser()`, which re-reads the user so disabled accounts lose access immediately.
 - All input is validated with zod on the server. Every query is scoped to its owner, vendor or admin; other people's ids return "not found".
-- Passwords use bcrypt (cost 12). Sign-in is rate limited per network address and email, and per network address, and responds the same way for unknown emails. Limits are kept in the database, so every instance counts the same attempts.
+- Passwords use bcrypt (cost 12). Sign-in is rate limited per network address and email, per network address, and per account, and responds the same way for unknown emails. Limits are kept in the database, so every instance counts the same attempts.
 - Post-login redirects only go to same-site paths (`//host` and `/\host` tricks are rejected).
 - Uploads are size-limited and type-checked by their bytes, never by file name, and are served with a sandboxing CSP so they can never run as a page.
 - Security headers: `X-Frame-Options`, `frame-ancestors`/`base-uri`/`object-src`/`form-action` CSP, `Permissions-Policy`, `Referrer-Policy`, `nosniff`, and HSTS in production.

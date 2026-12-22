@@ -1,20 +1,22 @@
 import "server-only"
 import { Types } from "mongoose"
-import { Session, type SessionEndReason } from "../models"
+import { Session, type Role, type SessionEndReason } from "../models"
 import { AppError } from "./core"
 
-/** How long a session lasts (matches the cookie). */
+/** How long a session lasts at most (matches the cookie). */
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
+/** Admins sign in again each working day: their sessions reach every customer's data. */
+export const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000
 /** lastSeenAt is refreshed at most this often. */
 const TOUCH_EVERY_MS = 5 * 60 * 1000
 
 const isId = (value: string) => Types.ObjectId.isValid(value) && String(new Types.ObjectId(value)) === value
 
-/** Records a sign-in. `mfa`: a two-step code was entered for it. */
-export async function startSession(userId: string, userAgent: string | null, now = new Date(), { mfa = false } = {}) {
+/** Records a sign-in. `mfa`: a two-step code was entered for it. `role`: whose, as an admin's ends sooner. */
+export async function startSession(userId: string, userAgent: string | null, now = new Date(), { mfa = false, role }: { mfa?: boolean; role?: Role } = {}) {
   const session = await Session.create({
     user: userId,
-    expiresAt: new Date(now.getTime() + SESSION_TTL_MS),
+    expiresAt: new Date(now.getTime() + (role === "admin" ? ADMIN_SESSION_TTL_MS : SESSION_TTL_MS)),
     lastSeenAt: now,
     userAgent: userAgent?.slice(0, 200) || undefined,
     ...(mfa ? { mfaVerifiedAt: now, stepUpAt: now } : {}),

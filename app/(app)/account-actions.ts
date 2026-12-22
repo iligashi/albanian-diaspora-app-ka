@@ -3,16 +3,14 @@
 import { revalidatePath } from "next/cache"
 import { redirect } from "next/navigation"
 import { parseForm, runAction, type ActionState } from "@/lib/actions"
-import { hashPassword, verifyPassword } from "@/lib/auth/password"
 import { safeRedirectPath } from "@/lib/auth/redirect"
 import { requireUser } from "@/lib/auth/session"
-import { enforceRateLimit } from "@/lib/rate-limit"
 import { Notification, User } from "@/lib/models"
 import { AppError } from "@/lib/services/core"
 import { beginMfaSetup, confirmIdentity, confirmMfaSetup, disableMfa, regenerateRecoveryCodes } from "@/lib/services/mfa"
+import { changePassword, confirmCurrentPassword } from "@/lib/services/password"
 import { endOwnSession, endUserSessions } from "@/lib/services/sessions"
-import { idSchema, mfaCodeSchema } from "@/lib/validation"
-import { changePasswordSchema, profileSchema } from "@/lib/validation"
+import { changePasswordSchema, currentPasswordSchema, idSchema, mfaCodeSchema, profileSchema } from "@/lib/validation"
 
 export async function updateProfileAction(_: ActionState, formData: FormData): Promise<ActionState> {
   return runAction(async () => {
@@ -28,16 +26,8 @@ export async function changePasswordAction(_: ActionState, formData: FormData): 
   return runAction(async () => {
     const user = await requireUser()
     const input = parseForm(changePasswordSchema, formData)
-    // Someone holding a signed-in browser mustn't be able to guess the password from here.
-    await enforceRateLimit(`password-change:${user.id}`, 5, 15 * 60 * 1000, (minutes) => `Too many tries. Wait ${minutes} minutes and try again.`)
-    const record = await User.findById(user.id).select("+passwordHash")
-    if (!record || !(await verifyPassword(input.currentPassword, record.passwordHash))) {
-      throw new AppError("Your current password is incorrect.")
-    }
-    record.passwordHash = await hashPassword(input.newPassword)
-    await record.save()
     // Whoever knew the old password is signed out; this browser stays signed in.
-    const ended = await endUserSessions(user.id, "password_changed", { keep: user.sessionId })
+    const ended = await changePassword(user.id, user.sessionId, input.currentPassword, input.newPassword)
     revalidatePath("/settings")
     return { ok: true, message: ended ? "Password changed. You've been signed out on your other devices." : "Password changed" }
   })
@@ -77,10 +67,15 @@ export async function markAllNotificationsReadAction(): Promise<ActionState> {
 type SetupState = ActionState & { secret?: string; uri?: string; qr?: { size: number; path: string } }
 type CodesState = ActionState & { codes?: string[] }
 
-/** Starts setting up two-step sign-in: the secret to add to an authenticator app. */
-export async function beginMfaSetupAction(): Promise<SetupState> {
+/**
+ * Starts setting up two-step sign-in: the secret to add to an authenticator app. Takes the
+ * password, so whoever holds a signed-in browser can't tie the account to their own phone.
+ */
+export async function beginMfaSetupAction(_: SetupState, formData: FormData): Promise<SetupState> {
   return runAction<SetupState>(async () => {
     const user = await requireUser()
+    const { currentPassword } = parseForm(currentPasswordSchema, formData)
+    await confirmCurrentPassword(user.id, currentPassword)
     return { ok: true, ...(await beginMfaSetup(user.id)) }
   })
 }

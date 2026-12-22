@@ -70,7 +70,23 @@ Admin → Users → **Sign out everywhere** ends every session of that person at
 
 ### Someone is locked out by a rate limit
 
-Limits end on their own: 15 minutes for sign-in, codes and password changes, an hour for sign-ups. Windows are stored by a keyed hash, so a single one can't be looked up by email; if many people are locked out at once (e.g. behind one office network), clear the scope in the database: `db.ratelimits.deleteMany({ _id: /^login-ip:/ })`. Many lockouts from many addresses at once usually means an attack: leave them.
+Limits end on their own:
+
+| What | Limit | Scope in `ratelimits` |
+| --- | --- | --- |
+| Sign-in, one address and email | 8 in 15 minutes | `login` |
+| Sign-in, one address, any email | 40 in 15 minutes | `login-ip` |
+| Sign-in to one account, from browsers new to it | 50 in an hour | `login-account` |
+| Two-step codes, one person | 10 in 15 minutes | `mfa` |
+| Wrong two-step codes, one person | 50 in a day | `mfa-day` |
+| Current password in Settings (changing it, setting up two-step) | 5 in 15 minutes | `password-change` |
+| Sign-ups, one address | 5 in an hour | `register` |
+| Support messages, one address and one account | 5 in an hour each | `support-ip`, `support-user` |
+| New orders, one account (gifts, bills and bookings together) | 20 in an hour | `order` |
+
+An IPv6 address counts as its whole /64 network. Someone told "Many two-step codes were tried" who didn't try them has a leaked password: have them change it, which also clears the day's wrong codes (so does **Reset two-step**). A customer who really needs more than 20 orders an hour can wait, or an engineer can clear the `order` scope.
+
+Windows are stored by a keyed hash, so a single one can't be looked up by email; if many people are locked out at once (e.g. behind one office network), clear the scope in the database: `db.ratelimits.deleteMany({ _id: /^login-ip:/ })`. Many lockouts from many addresses at once usually means an attack: leave them.
 
 ### Lost phone (two-step sign-in)
 

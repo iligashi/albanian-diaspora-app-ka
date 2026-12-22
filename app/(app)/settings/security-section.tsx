@@ -1,6 +1,6 @@
 "use client"
 
-import { useActionState, useEffect, useId, useState, useTransition } from "react"
+import { useActionState, useEffect, useId, useState } from "react"
 import { toast } from "sonner"
 import { Field, FormError, SubmitButton, useActionFeedback } from "@/components/shared/form"
 import { Button } from "@/components/ui/button"
@@ -38,15 +38,8 @@ export function SecuritySection({ status }: { status: Status }) {
 }
 
 function Setup({ required, state, action }: { required: boolean; state: CodeState; action: (formData: FormData) => void }) {
-  const [pending, startTransition] = useTransition()
-  const [setup, setSetup] = useState<{ secret: string; uri: string; qr: QrData } | null>(null)
-
-  const begin = () =>
-    startTransition(async () => {
-      const res = await beginMfaSetupAction()
-      if (res.error || !res.secret || !res.uri || !res.qr) toast.error(res.error ?? "Couldn't start. Try again.")
-      else setSetup({ secret: res.secret, uri: res.uri, qr: res.qr })
-    })
+  const [begun, begin] = useActionState(beginMfaSetupAction, {})
+  const setup = begun.secret && begun.uri && begun.qr ? { secret: begun.secret, uri: begun.uri, qr: begun.qr } : null
 
   return (
     <div className="space-y-4 p-5 text-sm">
@@ -59,9 +52,13 @@ function Setup({ required, state, action }: { required: boolean; state: CodeStat
         Signing in will also ask for a code from an authenticator app on your phone (Google Authenticator, Microsoft Authenticator, 1Password and others), so your password alone isn&apos;t enough.
       </p>
       {!setup ? (
-        <Button onClick={begin} disabled={pending}>
-          Set up two-step sign-in
-        </Button>
+        <form action={begin} className="space-y-4" noValidate>
+          <FormError state={begun} />
+          <Field label="Your password" name="setupPassword" error={begun.fieldErrors?.currentPassword}>
+            <Input id="setupPassword" name="currentPassword" type="password" autoComplete="current-password" className="max-w-xs" />
+          </Field>
+          <SubmitButton pendingText="Checking…">Set up two-step sign-in</SubmitButton>
+        </form>
       ) : (
         <form action={action} className="space-y-4" noValidate>
           <ol className="list-decimal space-y-2 pl-5">

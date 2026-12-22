@@ -7,7 +7,7 @@
  * to support, and missed deadlines alert support without changing the order.
  * Run with `npm run test:integration`.
  */
-import { after, before, describe, it } from "node:test"
+import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import mongoose, { Types } from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
@@ -52,6 +52,11 @@ before(async () => {
   const flora = (await M.Vendor.findOne({ user: vendor.id }).lean())!
   productId = (await M.Product.findOne({ vendor: flora._id, active: true }).lean())!._id.toString()
   recipientId = (await M.Recipient.findOne({ owner: arben._id, city: { $in: flora.serviceCities } }).lean())!._id.toString()
+})
+
+// One customer places every order here, more than an hour allows.
+beforeEach(async () => {
+  await M.RateLimit.deleteMany({})
 })
 
 after(async () => {

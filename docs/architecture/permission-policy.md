@@ -43,7 +43,7 @@ Key:
 | `settleBillAction`, `refundBillAction` | – | – | ✓ (step-up) | bills |
 | `updateProfileAction`, `changePasswordAction`, `markAllNotificationsReadAction` | ✓ | ✓ | ✓ | |
 | `endSessionAction`, `endOtherSessionsAction` (your own sessions only) | ✓ | ✓ | ✓ | |
-| `beginMfaSetupAction`, `confirmMfaSetupAction`, `regenerateRecoveryCodesAction`, `disableMfaAction`, `confirmIdentityAction` (your own account only; all but the first need a code) | ✓ | ✓ | ✓ | |
+| `beginMfaSetupAction`, `confirmMfaSetupAction`, `regenerateRecoveryCodesAction`, `disableMfaAction`, `confirmIdentityAction` (your own account only; the first needs your current password, the others a code) | ✓ | ✓ | ✓ | |
 
 `login`, `verifyLoginCode` and `register` (`app/(auth)/actions.ts`) are for signed-out visitors. They are rate limited, and registration only creates customer or shop accounts. `verifyLoginCode` only acts on the account named by the short-lived challenge cookie the password step set.
 

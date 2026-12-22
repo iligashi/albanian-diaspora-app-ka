@@ -69,6 +69,26 @@ export async function verifyMfaChallenge(token: string | undefined): Promise<str
   }
 }
 
+/** Remembers which account last signed in on this browser, for the sign-in limits (app/(auth)/actions.ts). */
+export const DEVICE_COOKIE = "dc_device"
+export const DEVICE_MAX_AGE_SECONDS = 180 * 24 * 60 * 60
+const DEVICE_AUDIENCE = "known-device"
+
+export async function signDevice(userId: string) {
+  return new SignJWT({}).setProtectedHeader({ alg: "HS256" }).setSubject(userId).setAudience(DEVICE_AUDIENCE).setIssuedAt().setExpirationTime(`${DEVICE_MAX_AGE_SECONDS}s`).sign(secretKey())
+}
+
+/** Whose browser this is. It has no `sid`, so it never passes as a session, and its audience keeps it from passing as a two-step challenge. */
+export async function verifyDevice(token: string | undefined): Promise<string | null> {
+  if (!token) return null
+  try {
+    const { payload } = await jwtVerify(token, secretKey(), { algorithms: ["HS256"], audience: DEVICE_AUDIENCE })
+    return payload.sub ?? null
+  } catch {
+    return null
+  }
+}
+
 export function homeFor(role: Role) {
   if (role === "admin") return "/admin"
   if (role === "vendor") return "/vendor"

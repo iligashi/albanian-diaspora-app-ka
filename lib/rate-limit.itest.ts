@@ -77,4 +77,26 @@ describe("rate limits", () => {
     await limits.enforceRateLimit("register:x", 1, 60 * MINUTE, () => "unused", at(0))
     await assert.rejects(limits.enforceRateLimit("register:x", 1, 60 * MINUTE, (m) => `wait ${m} minutes`, at(30 * MINUTE + 1)), /^AppError: wait 30 minutes$/)
   })
+
+  it("a forgiven attempt doesn't count, and an ended window isn't brought back", async () => {
+    for (let i = 0; i < 6; i++) {
+      assert.equal((await limits.rateLimit("mfa-day:a", 2, 15 * MINUTE, at(0))).ok, true)
+      await limits.forgiveAttempt("mfa-day:a", at(0))
+    }
+    await limits.rateLimit("mfa-day:a", 2, 15 * MINUTE, at(0))
+    await limits.forgiveAttempt("mfa-day:a", at(16 * MINUTE))
+    assert.equal((await M.RateLimit.findOne().lean())!.count, 1)
+    await limits.forgiveAttempt("mfa-day:never-tried", at(0))
+    assert.equal(await M.RateLimit.countDocuments(), 1)
+  })
+
+  it("addresses in one IPv6 network count as one; IPv4 addresses count singly", () => {
+    const one = "2001:db8:1:2::/64"
+    for (const ip of ["2001:db8:1:2::1", "2001:0DB8:0001:0002:ffff:eeee:dddd:cccc", "2001:db8:1:2:3::"]) assert.equal(limits.networkOf(ip), one, ip)
+    assert.notEqual(limits.networkOf("2001:db8:1:3::1"), one)
+    assert.equal(limits.networkOf("::1"), "0:0:0:0::/64")
+    assert.equal(limits.networkOf("fe80::1%eth0"), "fe80:0:0:0::/64")
+    assert.equal(limits.networkOf("::ffff:203.0.113.7"), "203.0.113.7")
+    for (const ip of ["203.0.113.7", "local", "not:an:address"]) assert.equal(limits.networkOf(ip), ip)
+  })
 })
