@@ -1,4 +1,5 @@
 import { Types } from "mongoose"
+import { adminOrderHref } from "@/lib/admin-links"
 import { RECONCILIATION_LABELS } from "@/lib/domain/reconciliation"
 import { giftFulfilmentMachine, MIN_REASON_LENGTH } from "@/lib/domain/workflow"
 import { format, money } from "@/lib/domain/money"
@@ -60,7 +61,7 @@ export async function openProblems(now = new Date()): Promise<{ problems: Proble
       action: RECONCILIATION_LABELS[f.problem].action,
       details: [KIND_LABELS[f.kind]],
       reference: f.reference,
-      href: f.kind === "gift" ? `/admin/orders/${f.id}` : f.kind === "bill" ? "/admin/bills?view=history" : undefined,
+      href: f.href,
       at: f.createdAt,
       ...(f.problem === "paid_not_fulfilling" && { repair: { kind: "send_gift_to_shop" as const, orderId: f.id } }),
     })),
@@ -71,7 +72,7 @@ export async function openProblems(now = new Date()): Promise<{ problems: Proble
       action: "The provider never answered, so nobody knows whether money moved. Look the key up with the provider, then settle the order by hand.",
       details: [`${format(money(a.amountCents, currencyOf(a)))} by ${a.provider}`, `key ${a.idempotencyKey}`],
       reference: a.subjectReference,
-      href: a.subjectKind === "gift" ? `/admin/orders/${a.subjectId}` : undefined,
+      href: adminOrderHref(a.subjectKind, a.subjectId),
       at: a.createdAt,
     })),
     ...events.map((e): Problem => ({
@@ -92,7 +93,7 @@ export async function openProblems(now = new Date()): Promise<{ problems: Proble
       action: "A follow-up step (a notice, or moving an order on) failed every try and is no longer retried. Check the order and do the step by hand.",
       details: [o.type, ...(o.lastError ? [o.lastError.slice(0, 200)] : [])],
       reference: typeof (o.data as { reference?: unknown })?.reference === "string" ? (o.data as { reference: string }).reference : undefined,
-      href: o.aggregate?.type === "gift_order" ? `/admin/orders/${o.aggregate.id}` : undefined,
+      href: adminOrderHref(o.aggregate?.type === "gift_order" ? "gift" : o.aggregate?.type, o.aggregate?.id),
       at: o.createdAt,
     })),
   ]

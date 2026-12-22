@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { History } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
+import { adminOrderHref } from "@/lib/admin-links"
 import { requireUser } from "@/lib/auth/session"
 import { isValidObjectId } from "mongoose"
 import { Bill, Booking, GiftOrder, JobRun, User, Vendor, type AuditAction } from "@/lib/models"
@@ -22,6 +23,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "user.reset_mfa": "Reset two-step sign-in",
   "jobs.run": "Run plans and reminders",
   "gift.view": "View gift order",
+  "booking.view": "View booking",
   "users.list": "View users",
   "support.list": "View support messages",
   "support.done": "Mark support message done",
@@ -141,8 +143,8 @@ export default async function AdminAuditPage({ searchParams }: { searchParams: P
                       {e.target.id ? (
                         <span className="flex flex-col">
                           {names.get(e.target.id) && <span className="text-sm">{names.get(e.target.id)}</span>}
-                          {e.target.kind === "gift" ? (
-                            <Link href={`/admin/orders/${e.target.id}`} className="font-mono text-xs hover:underline">
+                          {adminOrderHref(e.target.kind, e.target.id) ? (
+                            <Link href={adminOrderHref(e.target.kind, e.target.id)!} className="font-mono text-xs hover:underline">
                               {e.target.id}
                             </Link>
                           ) : (

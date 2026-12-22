@@ -12,7 +12,7 @@ import {
 } from "../domain/deadlines"
 import type { PhotoConcern } from "../domain/photo-checks"
 import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus } from "../domain/workflow"
-import { GiftOrder, Media, Transaction, User, Vendor, type GiftOrderDoc } from "../models"
+import { Booking, GiftOrder, Media, Transaction, User, Vendor, type BookingDoc, type GiftOrderDoc } from "../models"
 import { recordView, type AuditActor } from "./audit"
 import { vendorNamesFor } from "../order-names"
 import { OPEN_GIFT } from "../queries"
@@ -167,17 +167,40 @@ export async function viewGiftOrder(viewer: AuditActor, id: string, ip?: string,
   return detail
 }
 
-/** Everything support needs on one order: people, money movements, and who did what. */
+/** The admin booking page: the same for a booking, also recorded as opened. */
+export async function viewBooking(viewer: AuditActor, id: string, ip?: string) {
+  const detail = await bookingDetail(id)
+  if (detail) await recordView({ actor: viewer, action: "booking.view", target: { kind: "booking", id }, ip })
+  return detail
+}
+
+/** Everything support needs on one gift order: people, money movements, and who did what. */
 export async function giftOrderDetail(id: string, now = new Date()) {
   if (!isValidObjectId(id)) return null
   const order = await GiftOrder.findById(id).lean<GiftOrderDoc & { createdAt: Date }>()
   if (!order) return null
+  const support = await orderSupport("gift", order)
+  const inactiveVendors = new Set(support.vendor && support.vendor.status !== "approved" ? [support.vendor._id.toString()] : [])
+  return { order, ...support, attention: attentionReason(order, inactiveVendors, now) }
+}
 
+/** The same for one booking. */
+export async function bookingDetail(id: string) {
+  if (!isValidObjectId(id)) return null
+  const order = await Booking.findById(id).lean<BookingDoc & { createdAt: Date }>()
+  return order && { order, ...(await orderSupport("booking", order)) }
+}
+
+type SupportedOrder = Pick<GiftOrderDoc | BookingDoc, "_id" | "customer" | "vendor" | "proofPhotos" | "events">
+export type OrderSupport = Awaited<ReturnType<typeof orderSupport>>
+
+/** What surrounds an order of either kind: its people, ledger entries, flagged photos, and events with the names of who acted. */
+async function orderSupport(kind: "gift" | "booking", order: SupportedOrder) {
   const actorIds = order.events.flatMap((e) => (e.by ? [e.by] : []))
   const [customer, vendor, transactions, actors, flaggedPhotos] = await Promise.all([
     User.findById(order.customer).select("firstName lastName email phone").lean(),
     Vendor.findById(order.vendor).select("businessName status phone user").lean(),
-    Transaction.find({ subjectKind: "gift", subjectId: order._id }).sort({ createdAt: 1 }).lean(),
+    Transaction.find({ subjectKind: kind, subjectId: order._id }).sort({ createdAt: 1 }).lean(),
     User.find({ _id: { $in: actorIds } }).select("firstName lastName").lean(),
     // Task 26: proof photos the upload checks flagged for support.
     Media.find({ _id: { $in: order.proofPhotos ?? [] }, "concerns.0": { $exists: true } })
@@ -185,15 +208,11 @@ export async function giftOrderDetail(id: string, now = new Date()) {
       .lean<Array<{ _id: Types.ObjectId; concerns: PhotoConcern[]; takenAt?: Date; similarTo?: { subjectKind: "gift" | "booking"; subjectId: Types.ObjectId } }>>(),
   ])
   const actorNames = new Map(actors.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]))
-  const inactiveVendors = new Set(vendor && vendor.status !== "approved" ? [vendor._id.toString()] : [])
-
   return {
-    order,
     customer,
     vendor,
     transactions,
     flaggedPhotos,
-    attention: attentionReason(order, inactiveVendors, now),
     events: order.events.map((e) => ({ ...e, by: undefined, actor: e.by ? `${e.actor} · ${actorNames.get(e.by.toString()) ?? "deleted user"}` : e.actor })),
   }
 }

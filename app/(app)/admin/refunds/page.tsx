@@ -3,6 +3,7 @@ import Link from "next/link"
 import { CheckCircle2 } from "lucide-react"
 import { EmptyState, PageHeader, StatusBadge } from "@/components/shared/primitives"
 import { TransitionButtons } from "@/components/shared/transition-buttons"
+import { adminOrderHref } from "@/lib/admin-links"
 import { requireUser } from "@/lib/auth/session"
 import { availableActions, MAX_REFUND_TRIES, refundMachine } from "@/lib/domain/workflow"
 import { openRefunds } from "@/lib/services/refunds"
@@ -36,8 +37,8 @@ export default async function AdminRefundsPage() {
               <div className="grid flex-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[1.2fr_1.6fr_auto]">
                 <div>
                   <p className="font-semibold">
-                    {r.kind === "gift" ? (
-                      <Link href={`/admin/orders/${r.id}`} className="hover:underline">
+                    {adminOrderHref(r.kind, r.id) ? (
+                      <Link href={adminOrderHref(r.kind, r.id)!} className="hover:underline">
                         {r.reference}
                       </Link>
                     ) : (

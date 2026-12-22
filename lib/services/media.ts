@@ -1,6 +1,7 @@
 import "server-only"
 import { Readable } from "node:stream"
 import mongoose, { Types } from "mongoose"
+import { adminOrderHref } from "../admin-links"
 import { hashDistance, PHOTO_CONCERN_LABELS, photoConcerns, SAME_PICTURE_MAX_DISTANCE, type PhotoConcern } from "../domain/photo-checks"
 import { GIFT_PROOF_STEPS, type Actor } from "../domain/workflow"
 import { Booking, GiftOrder, Media, Vendor, type BookingDoc, type GiftOrderDoc, type MediaDoc } from "../models"
@@ -160,7 +161,7 @@ export async function addProof(user: { id: string; role: Actor }, kind: "gift" |
       `Check a photo on ${order.reference}`,
       `${checks.concerns.map((c) => PHOTO_CONCERN_LABELS[c]).join(". ")}.`,
       `proof-concern:${media._id}`,
-      kind === "gift" ? `/admin/orders/${order._id}` : "/admin",
+      adminOrderHref(kind, order._id),
     )
   }
   const href = kind === "gift" ? `/gifts/orders/${order._id}` : `/services/bookings/${order._id}`

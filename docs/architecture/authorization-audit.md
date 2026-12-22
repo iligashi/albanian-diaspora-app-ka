@@ -65,7 +65,7 @@ All admin actions require `requireUser("admin")`.
 | `/vendor/orders/[id]`, `/vendor/bookings/[id]` | Query `{ _id, vendor: own shop }` → 404 |
 | `/wallet/[id]` | `memberWallet` → 404 |
 | `/gifts/[productId]`, `/services/[offeringId]` | Public catalogue: active item from an approved shop only |
-| `/admin/orders/[id]` | Admin only |
+| `/admin/orders/[id]`, `/admin/bookings/[id]` | Admin only; opening one is recorded in the audit log |
 
 ### Route handlers
 

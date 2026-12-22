@@ -679,6 +679,19 @@ describe("admins opening customers' personal data are recorded", () => {
       "a missing order isn't recorded as seen",
     )
   })
+
+  it("a booking, which shows them too", async () => {
+    const { viewBooking } = await import("./services/admin-orders")
+    const booking = (await M.Booking.findOne().lean())!
+    const from = await since()
+    const seen = (await viewBooking(viewer, booking._id.toString()))!
+    assert.equal(seen.order.reference, booking.reference)
+    assert.ok(seen.customer && seen.vendor)
+    assert.ok(seen.transactions.length > 0 && seen.transactions.every((t) => t.subjectId!.equals(booking._id)))
+    for (const missing of [FAKE_ID, "not-an-id"]) assert.equal(await viewBooking(viewer, missing), null)
+    const viewed = await M.AuditEvent.find({ seq: { $gt: from } }).lean()
+    assert.deepEqual(viewed.map((e) => [e.action, e.target.kind, e.target.id]), [["booking.view", "booking", booking._id.toString()]])
+  })
 })
 
 // ------------------------------------------------------------------ rate limits (DC-013)
