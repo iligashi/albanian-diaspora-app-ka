@@ -226,8 +226,11 @@ describe("the checkpoint the daily job holds the log against", () => {
   const recordRun = async (startedAt: string, entries: number) =>
     M.JobRun.create({ job: "daily", status: "ok", startedAt: new Date(startedAt), steps: [{ name: "auditLog", outcome: "ok", result: { entries, head: (await headAt(entries)).slice(0, 16) } }] })
 
-  it("overlapping runs: one that saw fewer entries but finishes last doesn't move it back", async () => {
-    await add(4)
+  /** A run that reads the log at 4 entries, held just before it moves the checkpoint while another finds 5 and `meanwhile` happens. */
+  const overlapped = async (meanwhile: () => Promise<unknown>) => {
+    await add(3)
+    await audit.checkAuditChain()
+    await add(1)
     const [stalled, release] = [gate(), gate()]
     const undo = stallFirstQuery(M.AuditCheckpoint, "updateOne", stalled.open, release.passed)
     try {
@@ -235,16 +238,65 @@ describe("the checkpoint the daily job holds the log against", () => {
       await Promise.race([stalled.passed, slow]) // if it never moves the checkpoint, fail below rather than hang
       await add(1)
       assert.equal((await audit.checkAuditChain()).entries, 5)
+      const five = [5, await headAt(5)]
+      await meanwhile()
       release.open()
-      assert.equal((await slow).entries, 4, "the slow run saw the log before the last entry")
+      const outcome = await slow.then(
+        (result) => result.entries,
+        (error: Error) => error.message,
+      )
+      const checkpoint = await saved()
+      assert.deepEqual([checkpoint?.entries, checkpoint?.head], five, "the checkpoint stays where the furthest run put it")
+      return outcome
     } finally {
       release.open()
       undo()
     }
-    const checkpoint = await saved()
-    assert.deepEqual([checkpoint?.entries, checkpoint?.head], [5, await headAt(5)])
+  }
+
+  it("overlapping runs: one that saw fewer entries but finishes last doesn't move it back", async () => {
+    assert.equal(await overlapped(async () => {}), 5, "the slow run checks again, against the newer checkpoint")
     await deleteAfter(4)
     await assert.rejects(audit.checkAuditChain(), /newest entries are gone: the log had 5, now it ends at 4/)
+  })
+
+  it("overlapping runs: entries deleted after the other run saw them fail the slow run too", async () => {
+    assert.match(String(await overlapped(() => deleteAfter(4))), /the log had 5, now it ends at 4/)
+  })
+
+  it("overlapping runs: a stale run can't move it past entries that were written over", async () => {
+    await add(3)
+    await audit.checkAuditChain()
+    await add(2)
+    // The first run has read the checkpoint at 3. Before it reads the log, another run moves
+    // the checkpoint to 5, then entry 5 is replaced and a sixth added.
+    const find = M.AuditEvent.find
+    let slowScan = true
+    M.AuditEvent.find = function (this: unknown, ...args: unknown[]) {
+      const query = (find as (...a: unknown[]) => ReturnType<typeof find>).apply(M.AuditEvent, args)
+      if (!slowScan) return query
+      slowScan = false
+      const cursor = async function* () {
+        await audit.checkAuditChain()
+        await deleteAfter(4)
+        await add(2)
+        yield* query.sort({ seq: 1 }).lean().cursor()
+      }
+      return { sort: () => ({ lean: () => ({ cursor }) }) }
+    } as unknown as typeof find
+    try {
+      await assert.rejects(audit.checkAuditChain(), /Entry 5 isn't the one recorded earlier/)
+    } finally {
+      M.AuditEvent.find = find
+    }
+    assert.equal((await saved())?.entries, 5)
+  })
+
+  it("first use by two runs at once: both pass and one checkpoint is kept", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 3)
+    await Promise.all([audit.checkAuditChain(), audit.checkAuditChain()])
+    assert.deepEqual((await M.AuditCheckpoint.find().lean()).map((c) => c.entries), [4])
   })
 
   it("first use: carries over the run that saw the most entries, not the one that started last", async () => {

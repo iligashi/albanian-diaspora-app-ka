@@ -219,19 +219,22 @@ function problemWith(e: Hashed & { hash: string }, lastSeq: number, prevHash: st
 const CHECKPOINT_ID = "auditLog"
 
 /**
- * Records how far an intact log goes, unless the checkpoint is already there or further.
- * The comparison and the write are one operation, so of overlapping checks the one that saw
- * the most entries wins, whichever finishes last.
+ * Moves the checkpoint on from `from` (undefined: there is none yet). False if it's no longer
+ * there, because an overlapping check moved it first: then the log has to be held against the
+ * new one before anything is recorded. So it only ever moves forward.
  */
-async function moveCheckpoint({ entries, head }: ChainAnchor) {
-  const behind = { _id: CHECKPOINT_ID, entries: { $lt: entries } }
-  const move = { $set: { entries, head, movedAt: new Date() } }
+async function moveCheckpoint(from: ChainAnchor | undefined, { entries, head }: ChainAnchor): Promise<boolean> {
+  const to = { entries, head, checkedAt: new Date() }
+  if (from) {
+    const { matchedCount } = await AuditCheckpoint.updateOne({ _id: CHECKPOINT_ID, entries: from.entries, head: from.head }, { $set: to })
+    return matchedCount === 1
+  }
   try {
-    await AuditCheckpoint.updateOne(behind, move, { upsert: true })
+    await AuditCheckpoint.create({ _id: CHECKPOINT_ID, ...to })
+    return true
   } catch (error) {
-    if (!isDuplicateKey(error)) throw error
-    // There is a checkpoint, so the upsert couldn't add one: it's as far or further, or another check has only just added it.
-    await AuditCheckpoint.updateOne(behind, move)
+    if (isDuplicateKey(error)) return false
+    throw error
   }
 }
 
@@ -258,7 +261,7 @@ async function checkpoint(): Promise<ChainAnchor | undefined> {
   const saved = await AuditCheckpoint.findById(CHECKPOINT_ID).lean()
   if (saved) return saved
   const earlier = await furthestJobRun()
-  if (earlier) await moveCheckpoint(earlier)
+  if (earlier && !(await moveCheckpoint(undefined, earlier))) return checkpoint()
   return earlier
 }
 
@@ -269,10 +272,14 @@ async function checkpoint(): Promise<ChainAnchor | undefined> {
  * (docs/operations/audit-log-verification.md).
  */
 export async function checkAuditChain() {
-  const check = await verifyAuditChain(await checkpoint())
-  if (!check.ok) throw new Error(`Audit log broken at entry ${check.brokenAt}: ${check.problem}`)
-  if (check.head) await moveCheckpoint({ entries: check.entries, head: check.head })
-  return { entries: check.entries, head: check.head?.slice(0, 16) ?? null }
+  // Goes round again only when an overlapping check moved the checkpoint meanwhile.
+  for (;;) {
+    const anchor = await checkpoint()
+    const check = await verifyAuditChain(anchor)
+    if (!check.ok) throw new Error(`Audit log broken at entry ${check.brokenAt}: ${check.problem}`)
+    const current = check.head ? await moveCheckpoint(anchor, { entries: check.entries, head: check.head }) : !(await AuditCheckpoint.exists({ _id: CHECKPOINT_ID }))
+    if (current) return { entries: check.entries, head: check.head?.slice(0, 16) ?? null }
+  }
 }
 
 /** Numbers of the "requested" entries that never got an outcome: the server stopped part way, or couldn't write it. */

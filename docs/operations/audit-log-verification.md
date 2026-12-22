@@ -21,7 +21,7 @@ The log shows what admins did through the app. Changes made straight to other co
 
 **Every run of the scheduled job** checks the whole chain, and compares it with a checkpoint. A problem fails the `auditLog` step, alerts every admin and shows on Admin → Audit log. This needs the scheduler set up ([production deployment](production-deployment.md), step 3): without it nothing is checked and no count is kept.
 
-The checkpoint is one document in `auditcheckpoints`: the highest count the job has found intact, and the head at that point. It only moves forward, and only after an intact check, so neither a failed check nor an overlapping run that saw fewer entries changes it. It doesn't expire, unlike the job's own records (`jobruns`, 90 days), so a long outage doesn't lose it. If it's missing, the job starts again from the highest count in the job records it still has. With none left, it takes the log as it finds it, so the copy kept outside still matters.
+The checkpoint is one document in `auditcheckpoints`: the highest count the job has found intact, and the head at that point. It only moves forward, and only after an intact check, so neither a failed check nor an overlapping run that saw fewer entries moves it back. If another run moves it during a check, that check starts again from the new one. It doesn't expire, unlike the job's own records (`jobruns`, 90 days), so a long outage doesn't lose it. If it's missing, the job starts again from the highest count in the job records it still has. With none left, it takes the log as it finds it, so the copy kept outside still matters.
 
 **Once a month, and before and after giving or removing someone's database access:**
 

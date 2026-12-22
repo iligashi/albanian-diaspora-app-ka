@@ -1151,7 +1151,8 @@ const auditCheckpointSchema = new Schema(
     entries: { type: Number, required: true, min: 1 },
     /** The hash of entry number `entries`, or its first 16 characters if carried over from a job run. */
     head: { type: String, required: true },
-    movedAt: { type: Date, required: true },
+    /** When a check last found the log intact. */
+    checkedAt: { type: Date, required: true },
   },
   { timestamps: false, versionKey: false },
 )
