@@ -189,7 +189,7 @@ async function loadActions(): Promise<Entry[]> {
     { name: "markAllNotificationsReadAction", gate: { roles: "any" }, call: () => account.markAllNotificationsReadAction() },
     { name: "endSessionAction", gate: { roles: "any" }, call: () => account.endSessionAction(FAKE_ID) },
     { name: "endOtherSessionsAction", gate: { roles: "any" }, call: () => account.endOtherSessionsAction() },
-    { name: "beginMfaSetupAction", gate: { roles: "any" }, call: () => account.beginMfaSetupAction() },
+    { name: "beginMfaSetupAction", gate: { roles: "any" }, call: () => account.beginMfaSetupAction({}, empty()) },
     { name: "confirmMfaSetupAction", gate: { roles: "any" }, call: () => account.confirmMfaSetupAction({}, empty()) },
     { name: "regenerateRecoveryCodesAction", gate: { roles: "any" }, call: () => account.regenerateRecoveryCodesAction({}, empty()) },
     { name: "disableMfaAction", gate: { roles: "any" }, call: () => account.disableMfaAction({}, empty()) },
@@ -718,6 +718,64 @@ describe("rate limits shared through the database", () => {
     form.set("password", "demo-pass-2026")
     assert.match((await auth.login({}, form)).error ?? "", /Too many attempts/)
     assert.equal(sessionToken, undefined, "not signed in, even with the right password")
+  })
+
+  it("one account tried from many addresses is stopped, but not on a browser its owner used before", async () => {
+    const auth = await import("../app/(auth)/actions")
+    const { rateLimit } = await import("./rate-limit")
+    const form = (email: string) => {
+      const f = new FormData()
+      f.set("email", email)
+      f.set("password", "demo-pass-2026")
+      return f
+    }
+    const exhaust = async (email: string) => {
+      for (let i = 0; i < 50; i++) await rateLimit(`login-account:${email}`, 50, 60 * 60_000)
+    }
+    const signIn = async (email: string) => {
+      sessionToken = undefined
+      const outcome = await outcomeOf(() => auth.login({}, form(email)))
+      return { outcome, signedIn: sessionToken !== undefined }
+    }
+    otherCookies.clear()
+    await exhaust("arben@demo.test")
+    assert.equal((await signIn("arben@demo.test")).signedIn, false, "right password, unknown browser")
+    await exhaust("nobody@demo.test")
+    assert.match((await auth.login({}, form("nobody@demo.test"))).error ?? "", /Too many attempts/, "an unknown email answers the same")
+
+    await M.RateLimit.deleteMany({})
+    assert.equal((await signIn("arben@demo.test")).signedIn, true)
+    await exhaust("arben@demo.test")
+    assert.equal((await signIn("arben@demo.test")).signedIn, true, "the owner's browser is spared")
+    // Another account's browser, and a cookie signed for something else, aren't.
+    otherCookies.set("dc_device", await token.signDevice(userIds.vendor))
+    assert.equal((await signIn("arben@demo.test")).signedIn, false)
+    otherCookies.set("dc_device", await token.signMfaChallenge(userIds.customer))
+    assert.equal((await signIn("arben@demo.test")).signedIn, false)
+    // Nor does it stand in for a session or a two-step challenge.
+    const device = await token.signDevice(userIds.customer)
+    assert.equal(await token.verifySession(device), null)
+    assert.equal(await token.verifyMfaChallenge(device), null)
+    otherCookies.clear()
+  })
+
+  it("setting up two-step sign-in needs the password, under the same limit", async () => {
+    const account = await import("../app/(app)/account-actions")
+    await signInAs("customer")
+    const form = (password: string) => {
+      const f = new FormData()
+      f.set("currentPassword", password)
+      return f
+    }
+    assert.ok((await account.beginMfaSetupAction({}, new FormData())).fieldErrors?.currentPassword)
+    for (let i = 0; i < 4; i++) {
+      const refused = await account.beginMfaSetupAction({}, form(`wrong-guess-${i}`))
+      assert.match(refused.error ?? "", /incorrect/)
+      assert.ok(!("secret" in refused), "no secret is given out")
+    }
+    const begun = await account.beginMfaSetupAction({}, form("demo-pass-2026"))
+    assert.ok("secret" in begun && begun.secret)
+    assert.match((await account.beginMfaSetupAction({}, form("demo-pass-2026"))).error ?? "", /Too many tries/)
   })
 
   it("guessing the current password in Settings is limited", async () => {

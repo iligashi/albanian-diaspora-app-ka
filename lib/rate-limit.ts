@@ -1,5 +1,6 @@
 import "server-only"
 import { createHmac, hkdfSync } from "node:crypto"
+import { isIPv6 } from "node:net"
 import { env } from "./env"
 import { RateLimit } from "./models"
 import { AppError } from "./services/core"
@@ -17,6 +18,21 @@ function storedId(key: string) {
   hashKey ??= Buffer.from(hkdfSync("sha256", env().SESSION_SECRET, "diaspora-connect-rate-limit", "rate-limit-key", 32))
   const [scope] = key.split(":")
   return `${scope}:${createHmac("sha256", hashKey).update(key).digest("base64url")}`
+}
+
+/**
+ * The address to count by. One IPv6 connection usually gets a whole /64 network, so counting
+ * single addresses would give whoever holds it a fresh limit for each of them.
+ */
+export function networkOf(ip: string) {
+  const mapped = /^::ffff:(\d+(?:\.\d+){3})$/i.exec(ip)
+  if (mapped) return mapped[1]
+  if (!isIPv6(ip)) return ip
+  const [head, tail] = ip.split("%")[0].split("::")
+  const before = head ? head.split(":") : []
+  const after = tail ? tail.split(":") : []
+  const groups = tail === undefined ? before : [...before, ...Array<string>(8 - before.length - after.length).fill("0"), ...after]
+  return `${groups.slice(0, 4).map((g) => parseInt(g, 16).toString(16)).join(":")}::/64`
 }
 
 export type RateLimitResult = { ok: boolean; retryAfterSeconds: number }
@@ -45,6 +61,16 @@ export async function rateLimit(key: string, limit: number, windowMs: number, no
       throw error
     }
   }
+}
+
+/** Gives an attempt back, for limits that only count failures: count first, then forgive what succeeded. */
+export async function forgiveAttempt(key: string, now = new Date()) {
+  await RateLimit.updateOne({ _id: storedId(key), count: { $gt: 0 }, resetAt: { $gt: now } }, { $inc: { count: -1 } })
+}
+
+/** Starts a limit afresh, once whoever used it up has been shut out. */
+export async function clearLimit(key: string) {
+  await RateLimit.deleteOne({ _id: storedId(key) })
 }
 
 /** Throws `tooMany(minutes)` as an AppError when over the limit. */

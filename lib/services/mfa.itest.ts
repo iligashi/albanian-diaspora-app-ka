@@ -143,6 +143,43 @@ describe("codes", () => {
     await assert.rejects(mfa.spendMfaCode(id, "111111"), /Too many codes/)
   })
 
+  it("wrong ones are limited per day too, right ones aren't, and the owner is warned once", async () => {
+    const { id, codes } = await enrolled()
+    const start = Date.UTC(2027, 0, 5, 0, 1)
+    const at = (window: number) => new Date(start + window * 16 * 60_000)
+    // A right code in between isn't counted against the day.
+    assert.equal(await mfa.spendMfaCode(id, codes[0], at(0)), "recovery")
+    for (let i = 0; i < 50; i++) await assert.rejects(mfa.spendMfaCode(id, "wrong-code-x", at(1 + Math.floor(i / 10))), /didn't work/, `try ${i}`)
+    await assert.rejects(mfa.spendMfaCode(id, codes[1], at(6)), /Too many wrong codes today/)
+    await assert.rejects(mfa.spendMfaCode(id, codes[1], at(7)), /Too many wrong codes today/)
+    assert.equal(await M.Notification.countDocuments({ user: id, title: "Many two-step codes were tried" }), 1)
+    assert.equal(await mfa.spendMfaCode(id, codes[1], new Date(start + 25 * 60 * 60_000)), "recovery", "the next day")
+  })
+
+  it("the day's wrong ones are cleared by a password change or an admin's reset", async () => {
+    const { hashPassword } = await import("../auth/password")
+    const { changePassword } = await import("./password")
+    const start = Date.now()
+    const useUpTheDay = async (id: string) => {
+      for (let i = 0; i < 50; i++) await assert.rejects(mfa.spendMfaCode(id, "wrong-code-x", new Date(start + (1 + Math.floor(i / 10)) * 16 * 60_000)), /didn't work/)
+    }
+    const at = new Date(start + 7 * 16 * 60_000)
+    const { id, sid, codes } = await enrolled()
+    await M.User.updateOne({ _id: id }, { $set: { passwordHash: await hashPassword("old-password-123") } })
+    await useUpTheDay(id)
+    await assert.rejects(mfa.spendMfaCode(id, codes[0], at), /Too many wrong codes today/)
+    await changePassword(id, sid, "old-password-123", "new-password-456")
+    assert.equal(await mfa.spendMfaCode(id, codes[0], at), "recovery")
+
+    const { id: locked } = await enrolled()
+    await useUpTheDay(locked)
+    await mfa.resetMfa(await newUser("admin"), locked)
+    const again = new Date(start + 8 * 16 * 60_000)
+    const { secret } = await mfa.beginMfaSetup(locked, again)
+    const fresh = await mfa.confirmMfaSetup(locked, await sessions.startSession(locked, null, again), codeAt(secret, again), again)
+    assert.equal(await mfa.spendMfaCode(locked, fresh[0], again), "recovery")
+  })
+
   it("aren't accepted for an account without two-step sign-in", async () => {
     await assert.rejects(mfa.spendMfaCode(await newUser(), "123456"), /isn't on/)
   })
@@ -205,4 +242,28 @@ describe("confirming it's you (step-up)", () => {
       assert.equal(mfa.adminMfaRequired(), false)
     }),
   )
+})
+
+describe("changes to how someone signs in are announced", () => {
+  const titles = async (user: string) => (await M.Notification.find({ user }).sort({ createdAt: 1 }).lean()).map((n) => n.title)
+
+  it("to the person: turned on, new codes, turned off", async () => {
+    const { id, sid, codes } = await enrolled()
+    const fresh = await mfa.regenerateRecoveryCodes(id, sid, codes[0])
+    await mfa.disableMfa(id, fresh[0])
+    const seen = await titles(id)
+    for (const title of ["Two-step sign-in was turned on", "New recovery codes were made", "Two-step sign-in was turned off"]) assert.ok(seen.includes(title), title)
+  })
+
+  it("to every admin, when an admin's two-step sign-in is reset or account disabled", async () => {
+    const [adminId, bystander] = [await newUser("admin"), await newUser("admin")]
+    const { id: target } = await enrolled("admin")
+    const { id: customer } = await enrolled()
+    await mfa.resetMfa(adminId, customer)
+    assert.deepEqual(await titles(bystander), [], "a customer's reset isn't their business")
+    await mfa.resetMfa(adminId, target)
+    const { setUserStatus } = await import("./admin")
+    await setUserStatus(adminId, target, "disabled")
+    assert.deepEqual((await titles(bystander)).sort(), ["An admin account was disabled", "An admin's two-step sign-in was reset"])
+  })
 })

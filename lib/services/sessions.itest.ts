@@ -114,3 +114,15 @@ describe("sessions", () => {
     assert.equal((await M.Session.findById(sid).lean())!.userAgent?.length, 200)
   })
 })
+
+describe("admin sessions", () => {
+  it("end after 12 hours; other people's last 7 days", async () => {
+    const start = new Date()
+    const later = (hours: number) => new Date(start.getTime() + hours * 60 * 60 * 1000)
+    const admins = await sessions.startSession(adminId, null, start, { role: "admin" })
+    const customers = await sessions.startSession(arben, null, start, { role: "customer" })
+    assert.ok(await sessions.isSessionOpen(admins, adminId, later(11)))
+    assert.equal(await sessions.isSessionOpen(admins, adminId, later(12)), false)
+    assert.ok(await sessions.isSessionOpen(customers, arben, later(6 * 24)))
+  })
+})

@@ -8,6 +8,7 @@ import { quoteBill, quoteBooking, quoteGift, quoteTotals } from "../domain/prici
 import { dayHasCome, kosovoDay } from "../domain/deadlines"
 import { requestHash } from "../domain/idempotency"
 import { Bill, Booking, BOOKING_SLOT_INDEX, GiftOrder, Offering, Product, Recipient, Vendor, Wallet, type BillDoc, type BookingDoc, type GiftOrderDoc, type RecipientDoc } from "../models"
+import { enforceRateLimit } from "../rate-limit"
 import { formatDate, humanize, makeReference } from "../utils"
 import type { billSchema, bookingSchema, giftOrderSchema, recipientSchema, reviewSchema } from "../validation"
 import {
@@ -49,6 +50,19 @@ async function assertWalletCovers(customerId: string, opts: OrderOptions, total:
   if (wallet && wallet.balanceCents < total.amount) {
     throw new AppError(`${wallet.name} has ${format(money(wallet.balanceCents, total.currency))}, and this costs ${format(total)}. Top it up or pay by card.`)
   }
+}
+
+/** Orders one account can place in an hour: well above what a family does, well below a script or stolen-card testing. */
+export const ORDERS_PER_HOUR = 20
+
+/**
+ * Checked just before an order is made: after a resubmitted checkout got its first order
+ * back, so a retry is never refused, and after mistakes in the form, which don't count.
+ * Plans don't count either.
+ */
+async function assertOrderPace(customerId: string, opts: OrderOptions) {
+  if (opts.planId) return
+  await enforceRateLimit(`order:${customerId}`, ORDERS_PER_HOUR, 60 * 60 * 1000, (minutes) => `You've placed a lot of orders in the last hour. Nothing was charged for this one. Try again in ${minutes} minutes, or contact support.`)
 }
 
 /** A checkout's key and the fingerprint of what it asked for, stored on the order it places. */
@@ -251,6 +265,7 @@ export async function payBill(customerId: string, input: Pick<z.infer<typeof bil
   const amount = money(input.amount, DEFAULT_CURRENCY)
   const price = quoteBill(amount)
   await assertWalletCovers(customerId, opts, price.total)
+  await assertOrderPace(customerId, opts)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   const placed = await createOrReplay(
@@ -307,6 +322,7 @@ export async function placeGiftOrder(customerId: string, input: Pick<z.infer<typ
   const unitPrice = money(product.priceCents, currencyOf(product))
   const price = quoteGift({ name: product.name, unitPrice }, input.quantity)
   await assertWalletCovers(customerId, opts, price.total)
+  await assertOrderPace(customerId, opts)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   const placed = await createOrReplay(
@@ -477,6 +493,7 @@ export async function requestBooking(customerId: string, input: Pick<z.infer<typ
 
   const price = quoteBooking({ title: offering.title, price: money(offering.priceCents, currencyOf(offering)) })
   await assertWalletCovers(customerId, opts, price.total)
+  await assertOrderPace(customerId, opts)
   // One id for placing the order: its first events and the charge share it.
   const correlationId = newCorrelationId()
   // Created before charging, so the slot is held while the payment runs. The unique

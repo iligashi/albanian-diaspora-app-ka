@@ -4,7 +4,7 @@ import { newEvent } from "../domain/outbox"
 import { describeWait, replyOverdueSince, SUPPORT_LIMIT, SUPPORT_RETENTION_MS, SUPPORT_TOPICS, type SupportView } from "../domain/support"
 import { log } from "../log"
 import { SupportMessage, User } from "../models"
-import { enforceRateLimit } from "../rate-limit"
+import { enforceRateLimit, networkOf } from "../rate-limit"
 import type { SupportMessageInput } from "../validation"
 import { recordView, type AuditActor } from "./audit"
 import { AppError, newCorrelationId, notify, notifyAdmins } from "./core"
@@ -24,7 +24,7 @@ import { dispatchSoon, relaySoon } from "./outbox-relay"
 const TOO_MANY = (minutes: number) => `You've sent several messages already. We'll reply to those first; you can write again in ${minutes} minutes.`
 
 export async function sendSupportMessage(input: SupportMessageInput, sender: { userId?: string; ip: string }) {
-  await enforceRateLimit(`support-ip:${sender.ip}`, SUPPORT_LIMIT.perIp, SUPPORT_LIMIT.windowMs, TOO_MANY)
+  await enforceRateLimit(`support-ip:${networkOf(sender.ip)}`, SUPPORT_LIMIT.perIp, SUPPORT_LIMIT.windowMs, TOO_MANY)
   let from: { user?: string; name: string; email: string }
   if (sender.userId) {
     await enforceRateLimit(`support-user:${sender.userId}`, SUPPORT_LIMIT.perAccount, SUPPORT_LIMIT.windowMs, TOO_MANY)

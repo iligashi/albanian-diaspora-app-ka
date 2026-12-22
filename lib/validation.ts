@@ -189,11 +189,13 @@ export const profileSchema = z.object({
 
 export const changePasswordSchema = z
   .object({
-    currentPassword: z.string().min(1, "Enter your current password"),
+    currentPassword: z.string().min(1, "Enter your current password").max(128),
     newPassword: password,
     confirmPassword: z.string(),
   })
   .refine((v) => v.newPassword === v.confirmPassword, { message: "Passwords don't match", path: ["confirmPassword"] })
+
+export const currentPasswordSchema = z.object({ currentPassword: z.string().min(1, "Enter your current password").max(128) })
 
 /** A code from an authenticator app (6 digits) or a recovery code (XXXXX-XXXXX); spaces allowed. */
 export const mfaCodeSchema = z.object({

@@ -5,7 +5,7 @@
  * checks made before a slow step are repeated in the write itself.
  * Run with `npm run test:integration`.
  */
-import { after, before, describe, it } from "node:test"
+import { after, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { testPhoto } from "./test-photos"
 import mongoose, { Types } from "mongoose"
@@ -49,6 +49,11 @@ before(async () => {
   arbenId = (await M.User.findOne({ email: "arben@demo.test" }).lean())!._id.toString()
   floraUserId = (await M.User.findOne({ email: "flora@demo.test" }).lean())!._id.toString()
   adminId = (await M.User.findOne({ role: "admin" }).lean())!._id.toString()
+})
+
+// One customer places every order here, more than an hour allows.
+beforeEach(async () => {
+  await M.RateLimit.deleteMany({})
 })
 
 after(async () => {

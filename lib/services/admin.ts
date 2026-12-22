@@ -111,10 +111,16 @@ export async function signOutEverywhere(admin: { id: string; sessionId: string }
 export async function setUserStatus(adminId: string, userId: string, status: "active" | "disabled") {
   if (adminId === userId) throw new AppError("You can't disable your own account.")
   // Conditional on actually changing it, so the record of who changed it and when isn't overwritten by a repeat.
-  const res = await User.updateOne({ _id: userId, status: { $ne: status } }, { $set: { status, statusChangedBy: adminId, statusChangedAt: new Date() } })
+  const now = new Date()
+  const target = await User.findOneAndUpdate({ _id: userId, status: { $ne: status } }, { $set: { status, statusChangedBy: adminId, statusChangedAt: now } }).select("role firstName lastName").lean()
   // Ending the sessions too means re-enabling the account later doesn't revive old cookies.
   if (status === "disabled") await endUserSessions(userId, "account_disabled")
-  if (res.matchedCount > 0) return
+  if (target) {
+    if (target.role === "admin") {
+      await notifyAdmins(`An admin account was ${status === "active" ? "re-enabled" : "disabled"}`, `${target.firstName} ${target.lastName}'s account. If you didn't expect this, look in the audit log for who did it.`, `admin-status:${userId}:${now.getTime()}`, "/admin/audit")
+    }
+    return
+  }
   if (!(await User.exists({ _id: userId }))) throw new AppError("User not found.")
   throw new ConflictError(`This account is already ${status}. Refresh to see its current status.`)
 }

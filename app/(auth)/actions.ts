@@ -6,12 +6,12 @@ import { parseForm, runAction, type ActionState } from "@/lib/actions"
 import { hashPassword, verifyAgainstDummy, verifyPassword } from "@/lib/auth/password"
 import { clientIp } from "@/lib/auth/client-ip"
 import { safeRedirectPath } from "@/lib/auth/redirect"
-import { createSession, destroySession } from "@/lib/auth/session"
+import { createSession, destroySession, isKnownDevice } from "@/lib/auth/session"
 import { homeFor, MFA_CHALLENGE_COOKIE, MFA_CHALLENGE_SECONDS, signMfaChallenge, verifyMfaChallenge } from "@/lib/auth/token"
 import { env } from "@/lib/env"
 import { isEnabled } from "@/lib/features"
 import { User } from "@/lib/models"
-import { enforceRateLimit } from "@/lib/rate-limit"
+import { enforceRateLimit, networkOf } from "@/lib/rate-limit"
 import { AppError } from "@/lib/services/core"
 import { spendMfaCode } from "@/lib/services/mfa"
 import { loginSchema, mfaCodeSchema, registerSchema } from "@/lib/validation"
@@ -20,13 +20,16 @@ export async function login(_: ActionState, formData: FormData): Promise<ActionS
   let destination = "/"
   const result = await runAction(async () => {
     const input = parseForm(loginSchema, formData)
-    const ip = await clientIp()
+    const ip = networkOf(await clientIp())
     const tooMany = (minutes: number) => `Too many attempts. Try again in ${minutes} minutes.`
     // One account from one address, and one address trying many accounts (credential stuffing).
     await enforceRateLimit(`login:${ip}:${input.email}`, 8, 15 * 60 * 1000, tooMany)
     await enforceRateLimit(`login-ip:${ip}`, 40, 15 * 60 * 1000, tooMany)
 
     const user = await User.findOne({ email: input.email }).select("+passwordHash")
+    // One account from many addresses. A browser its owner signed in on before isn't held to
+    // it, so someone guessing can't lock the owner out. Unknown emails count the same.
+    if (!user || !(await isKnownDevice(user._id.toString()))) await enforceRateLimit(`login-account:${input.email}`, 50, 60 * 60 * 1000, tooMany)
     const valid = user ? await verifyPassword(input.password, user.passwordHash) : await verifyAgainstDummy(input.password)
     if (!user || !valid) throw new AppError("That email and password don't match.")
     if (user.status !== "active") throw new AppError("This account has been disabled. Contact support.")
@@ -79,7 +82,7 @@ export async function register(_: ActionState, formData: FormData): Promise<Acti
   let destination = "/"
   const result = await runAction(async () => {
     const input = parseForm(registerSchema, formData)
-    await enforceRateLimit(`register:${await clientIp()}`, 5, 60 * 60 * 1000, () => "Too many sign-ups from this network. Try again later.")
+    await enforceRateLimit(`register:${networkOf(await clientIp())}`, 5, 60 * 60 * 1000, () => "Too many sign-ups from this network. Try again later.")
 
     if (await User.exists({ email: input.email })) {
       throw new AppError("An account with this email already exists. Try signing in.")

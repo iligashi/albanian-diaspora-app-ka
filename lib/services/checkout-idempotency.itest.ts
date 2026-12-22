@@ -3,7 +3,7 @@
  * sequential or at the same moment, places one order and charges once; reusing a key
  * for a different request is refused. Run with `npm run test:integration`.
  */
-import { after, afterEach, before, describe, it } from "node:test"
+import { after, afterEach, before, beforeEach, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import mongoose, { type Types } from "mongoose"
@@ -166,5 +166,42 @@ describe("checkout idempotency keys", () => {
     const b = await orders.payBill(arben, bill())
     assert.notEqual(a._id.toString(), b._id.toString())
     assert.equal((await M.Bill.findById(a._id).lean())!.idempotencyKey, undefined)
+  })
+})
+
+describe("how many orders an account can place in an hour", () => {
+  beforeEach(async () => {
+    await M.RateLimit.deleteMany({})
+  })
+  /** Uses up all but `left` of the hour's orders. */
+  const useUp = async (customer: string, left: number) => {
+    const { rateLimit } = await import("../rate-limit")
+    for (let i = 0; i < orders.ORDERS_PER_HOUR - left; i++) await rateLimit(`order:${customer}`, orders.ORDERS_PER_HOUR, 60 * 60_000)
+  }
+
+  it("gifts, bills and bookings count together; one over places nothing and charges nothing", async () => {
+    await useUp(arben, 2)
+    const key = newKey()
+    const placed = await orders.placeGiftOrder(arben, gift(), { idempotencyKey: key })
+    await orders.payBill(arben, bill(), { idempotencyKey: newKey() })
+    const attempts = await M.PaymentAttempt.countDocuments()
+    const booking = { offeringId, recipientId: mom, date: daysAhead(9), timeSlot: "08:00–10:00" as const, notes: undefined }
+    for (const refused of [
+      () => orders.placeGiftOrder(arben, gift(), { idempotencyKey: newKey() }),
+      () => orders.payBill(arben, bill(), { idempotencyKey: newKey() }),
+      () => orders.requestBooking(arben, booking, { idempotencyKey: newKey() }),
+    ])
+      await assert.rejects(refused(), /placed a lot of orders/)
+    assert.equal(await M.PaymentAttempt.countDocuments(), attempts)
+
+    // A resubmitted checkout still gets its order back, and a plan's own order isn't held up.
+    assert.equal((await orders.placeGiftOrder(arben, gift(), { idempotencyKey: key }))._id.toString(), placed._id.toString())
+    assert.equal((await orders.payBill(arben, bill(), { planId: new mongoose.Types.ObjectId() })).status, "paid")
+  })
+
+  it("mistakes in the form don't use it up", async () => {
+    await useUp(arben, 1)
+    for (let i = 0; i < 3; i++) await assert.rejects(orders.placeGiftOrder(arben, { ...gift(), recipientId: new mongoose.Types.ObjectId().toString() }), /saved family members/)
+    await assert.doesNotReject(orders.placeGiftOrder(arben, gift(), { idempotencyKey: newKey() }))
   })
 })
