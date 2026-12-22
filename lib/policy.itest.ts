@@ -660,7 +660,7 @@ describe("admins opening customers' personal data are recorded", () => {
   const viewer = { id: FAKE_ID, role: "admin" as const, firstName: "View", lastName: "Er" }
   const since = async () => (await M.AuditEvent.findOne().sort({ seq: -1 }).lean())?.seq ?? 0
 
-  it("the users list, with the search", async () => {
+  it("the users list, with whom a search found but not its text", async () => {
     const { findUsers } = await import("./services/admin")
     const from = await since()
     const { users } = await findUsers(viewer, "customer", "  arben ", "203.0.113.9")
@@ -668,7 +668,7 @@ describe("admins opening customers' personal data are recorded", () => {
     const viewed = await M.AuditEvent.find({ seq: { $gt: from } }).lean()
     assert.deepEqual(
       viewed.map((e) => [e.action, e.outcome, e.details, e.actor.ip]),
-      [["users.list", "viewed", { role: "customer", q: "arben", shown: 1 }, "203.0.113.9"]],
+      [["users.list", "viewed", { role: "customer", shown: 1, searched: true, found: [users[0]._id.toString()] }, "203.0.113.9"]],
     )
   })
 

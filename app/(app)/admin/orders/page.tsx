@@ -3,9 +3,11 @@ import Link from "next/link"
 import { Gift } from "lucide-react"
 import { SubNav } from "@/components/shared/filters"
 import { EmptyState, GiftStatusBadges, PageHeader } from "@/components/shared/primitives"
+import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { formatMoney } from "@/lib/money"
 import { findGiftOrders, GIFT_ORDER_VIEWS, type GiftOrderView } from "@/lib/services/admin-orders"
+import { recordView } from "@/lib/services/audit"
 import { DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
 import { formatDate, singleParam } from "@/lib/utils"
 import { AttentionBadge } from "./attention"
@@ -20,11 +22,12 @@ const EMPTY: Record<GiftOrderView, string> = {
 }
 
 export default async function AdminOrdersPage({ searchParams }: { searchParams: Promise<{ view?: string | string[]; q?: string | string[] }> }) {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const params = await searchParams
   const view: GiftOrderView = GIFT_ORDER_VIEWS.find((v) => v === params.view) ?? "attention"
   const q = singleParam(params.q)?.trim() || undefined
   const { orders, truncated } = await findGiftOrders({ view, q })
+  await recordView({ actor: admin, action: "orders.list", target: { kind: "list", id: "orders" }, details: { view, shown: orders.length, ...(q && { searched: true }) }, ip: await clientIp() })
   const href = (v: GiftOrderView) => `/admin/orders?view=${v}${q ? `&q=${encodeURIComponent(q)}` : ""}`
 
   return (
