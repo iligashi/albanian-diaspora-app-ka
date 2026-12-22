@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import mongoose from "mongoose"
 import { MongoMemoryServer } from "mongodb-memory-server"
+import { gate, stallFirstQuery } from "./test-gates"
 
 process.env.SESSION_SECRET ??= "integration-test-secret-integration-test-secret"
 process.env.MONGODB_URI ??= "mongodb://unused"
@@ -39,6 +40,7 @@ after(async () => {
 beforeEach(async () => {
   await raw().deleteMany({})
   await M.JobRun.deleteMany({})
+  await M.AuditCheckpoint.deleteMany({})
 })
 
 describe("the audit chain", () => {
@@ -210,6 +212,89 @@ describe("changes made straight to the database are caught", () => {
     await assert.doesNotReject(audit.checkAuditChain())
     await raw().updateOne({ seq: 1 }, { $set: { outcome: "succeeded" } })
     await assert.rejects(audit.checkAuditChain(), /Audit log broken at entry 1/)
+  })
+})
+
+describe("the checkpoint the daily job holds the log against", () => {
+  const add = async (count: number) => {
+    for (let i = 0; i < count; i++) await audit.recordAudit({ ...entry(), outcome: "viewed" })
+  }
+  const deleteAfter = (seq: number) => raw().deleteMany({ seq: { $gt: seq } })
+  const saved = () => M.AuditCheckpoint.findOne().lean()
+  const headAt = async (seq: number) => (await raw().findOne({ seq }))!.hash as string
+  /** A daily run from before the checkpoint existed, which found `entries` intact. */
+  const recordRun = async (startedAt: string, entries: number) =>
+    M.JobRun.create({ job: "daily", status: "ok", startedAt: new Date(startedAt), steps: [{ name: "auditLog", outcome: "ok", result: { entries, head: (await headAt(entries)).slice(0, 16) } }] })
+
+  it("overlapping runs: one that saw fewer entries but finishes last doesn't move it back", async () => {
+    await add(4)
+    const [stalled, release] = [gate(), gate()]
+    const undo = stallFirstQuery(M.AuditCheckpoint, "updateOne", stalled.open, release.passed)
+    try {
+      const slow = audit.checkAuditChain()
+      await Promise.race([stalled.passed, slow]) // if it never moves the checkpoint, fail below rather than hang
+      await add(1)
+      assert.equal((await audit.checkAuditChain()).entries, 5)
+      release.open()
+      assert.equal((await slow).entries, 4, "the slow run saw the log before the last entry")
+    } finally {
+      release.open()
+      undo()
+    }
+    const checkpoint = await saved()
+    assert.deepEqual([checkpoint?.entries, checkpoint?.head], [5, await headAt(5)])
+    await deleteAfter(4)
+    await assert.rejects(audit.checkAuditChain(), /newest entries are gone: the log had 5, now it ends at 4/)
+  })
+
+  it("first use: carries over the run that saw the most entries, not the one that started last", async () => {
+    await add(5)
+    await recordRun("2026-12-20T10:00:00Z", 5)
+    await recordRun("2026-12-20T10:01:00Z", 4)
+    await deleteAfter(4)
+    await assert.rejects(audit.checkAuditChain(), /the log had 5, now it ends at 4/)
+  })
+
+  it("first use: a carried-over baseline that no longer holds outlives the runs it came from", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 4)
+    await deleteAfter(2)
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+    await M.JobRun.deleteMany({})
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+  })
+
+  it("expired job runs: a shortened log is still caught", async () => {
+    await add(4)
+    await recordRun("2026-12-20T10:00:00Z", 4)
+    await audit.checkAuditChain()
+    await M.JobRun.deleteMany({}) // as the 90-day TTL index does
+    await deleteAfter(2)
+    await assert.rejects(audit.checkAuditChain(), /the log had 4, now it ends at 2/)
+    await add(3)
+    await assert.rejects(audit.checkAuditChain(), /Entry 4 isn't the one recorded earlier/, "nor can it be written over")
+  })
+
+  it("a failed check never moves it, even when the log is longer", async () => {
+    await add(4)
+    await audit.checkAuditChain()
+    const before = await saved()
+    await add(2)
+    await raw().updateOne({ seq: 5 }, { $set: { reason: "edited" } })
+    await assert.rejects(audit.checkAuditChain(), /broken at entry 5/)
+    assert.deepEqual(await saved(), before)
+    await deleteAfter(3)
+    await assert.rejects(audit.checkAuditChain(), /broken at entry 4/)
+    assert.deepEqual(await saved(), before)
+  })
+
+  it("an empty log has nothing to record, and passes until there has been one", async () => {
+    assert.deepEqual(await audit.checkAuditChain(), { entries: 0, head: null })
+    assert.equal(await saved(), null)
+    await add(1)
+    await audit.checkAuditChain()
+    await deleteAfter(0)
+    await assert.rejects(audit.checkAuditChain(), /the log had 1, now it ends at 0/)
   })
 })
 

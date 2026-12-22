@@ -1140,6 +1140,23 @@ auditEventSchema.pre("bulkWrite", () => {
 export type AuditEventDoc = InferSchemaType<typeof auditEventSchema> & { _id: Types.ObjectId }
 export const AuditEvent = model("AuditEvent", auditEventSchema)
 
+/**
+ * How far the audit log had got when it was last found intact: one document, which only
+ * moves forward (`moveCheckpoint` in lib/services/audit.ts). It's kept apart from the job
+ * runs because those expire. Never expires.
+ */
+const auditCheckpointSchema = new Schema(
+  {
+    _id: { type: String, required: true },
+    entries: { type: Number, required: true, min: 1 },
+    /** The hash of entry number `entries`, or its first 16 characters if carried over from a job run. */
+    head: { type: String, required: true },
+    movedAt: { type: Date, required: true },
+  },
+  { timestamps: false, versionKey: false },
+)
+export const AuditCheckpoint = model("AuditCheckpoint", auditCheckpointSchema)
+
 // ---------------------------------------------------------------- rate limits
 
 /**
