@@ -410,13 +410,14 @@ describe("vendor approval", () => {
     assert.equal((await listed(hoursFromNow(13)))?.attention, "not_accepted")
     assert.equal((await listed(inDays(5)))?.attention, "not_accepted")
     const row = (await adminOrders.findGiftOrders({ view: "all", q: ref })).orders[0]
-    assert.equal(row.deadline?.deadline, "acceptance")
-    assert.ok(row.deadline && Math.abs(row.deadline.by.getTime() - hoursFromNow(12).getTime()) < 60_000)
+    assert.equal(row.turn?.with, "shop")
+    assert.equal(row.turn?.task, "acceptance")
+    assert.ok(row.turn && Math.abs(row.turn.by.getTime() - hoursFromNow(12).getTime()) < 60_000)
 
     // A next-day delivery is flagged exactly at its own deadline, whichever rule sets it.
     const soon = await orders.placeGiftOrder(customerId, { productId: product!._id.toString(), quantity: 1, recipientId: recipientPrishtina, deliveryDate: inDays(1), message: undefined })
     const soonRow = (await adminOrders.findGiftOrders({ view: "all", q: soon.reference })).orders[0]
-    const at = (offsetMs: number) => new Date(soonRow.deadline!.by.getTime() + offsetMs)
+    const at = (offsetMs: number) => new Date(soonRow.turn!.by.getTime() + offsetMs)
     const soonListed = async (now: Date) => (await adminOrders.findGiftOrders({ view: "attention", now })).orders.some((o) => o.reference === soon.reference)
     assert.equal(await soonListed(at(-60_000)), false)
     assert.equal(await soonListed(at(60_000)), true)

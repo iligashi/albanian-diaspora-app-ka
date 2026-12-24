@@ -24,7 +24,7 @@ Admin notices appear **inside the app only**: nobody is emailed, texted or calle
 
 | Page | Holds |
 | --- | --- |
-| Admin → Gift orders, **Needs attention** | Late, stuck and reported deliveries |
+| Admin → Gift orders, **Needs attention** | Late, stuck and reported deliveries, also split into a queue for each |
 | Admin → Support messages | Messages from the help page, with those past their reply target marked |
 | Admin → Problems | Orders and payments that disagree, payments with no answer, failed background tasks |
 | Admin → Refunds | Refunds that haven't gone through |
@@ -71,6 +71,25 @@ What support and the shop do in each situation is in the [vendor operating proce
 | Several late or disputed orders at one shop | Support notices | Pause new orders: suspend the shop, with the reason | Same day | Always → owner |
 
 **Someone may be hurt or in danger** (threats, a hostile delivery, spoiled food that made someone ill): call the local emergency number first, then the owner at once. Everything else waits.
+
+### Who has an order, and by when
+
+Every paid gift order that isn't finished shows whose turn it is and a deadline, on Admin → Gift orders and on the order (`lib/domain/order-queues.ts`). While it's on track that's the shop, against its current step. Once something is wrong it's support: an admin takes the order (or is given it) by the first time below, and settles it by the second. Both count from when the problem began.
+
+| Queue | Holds | Taken within | Settled within |
+| --- | --- | --- | --- |
+| Not accepted | The shop missed its acceptance deadline | 2 hours, or at once on the delivery day | 24 hours |
+| Late | Not out for delivery, or not delivered, in time | 1 hour | 24 hours |
+| Problem reported | The shop or support reported a problem | 2 hours | 24 hours |
+| Stuck | Paid but never sent to the shop | 4 hours, or at once on the delivery day | 24 hours |
+| Stuck | The shop is suspended | 24 hours, or at once on the delivery day | 24 hours |
+| Stuck | Cancelled or rejected, and the refund hasn't gone through | 24 hours | 72 hours |
+
+For an order that isn't accepted, was never sent or has a suspended shop, both times also end at 16:00 (Kosovo time) on the delivery day, while the gift could still go out.
+
+- An overdue time is marked in red (Enforced). **Nobody is alerted about it**: the alerts are still the ones in the table above, sent when the problem begins. (Policy: check the queues)
+- Taking an order changes nothing for the shop or the customer, and any admin can still act on it. Whoever has it keeps it if it goes back on track. If their account is disabled, the order counts as nobody's.
+- Bookings have no queues yet: they're switched off for the pilot.
 
 **It becomes SEV2** when one fault stops several shops from working, or deadline alerts stop.
 

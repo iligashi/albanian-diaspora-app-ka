@@ -37,7 +37,7 @@ Key:
 | `saveProductAction`, `vendorGiftAction`, `uploadProofAction` | – | ✓ (approved only) | – | |
 | `saveOfferingAction`, `vendorBookingAction` | – | ✓ (approved only) | – | bookings |
 | `setVendorStatusAction`, `setUserStatusAction`, `adminGiftAction`, `signOutEverywhereAction`, `resetMfaAction` | – | – | ✓ (step-up) | |
-| `runPlansAction`, `assignSupportMessageAction`, `markSupportMessageAnsweredAction`, `markSupportMessageDoneAction`, `reopenSupportMessageAction`, `resolveProblemAction`, `sendGiftToShopAction` | – | – | ✓ (step-up) | |
+| `runPlansAction`, `assignGiftOrderAction`, `assignSupportMessageAction`, `markSupportMessageAnsweredAction`, `markSupportMessageDoneAction`, `reopenSupportMessageAction`, `resolveProblemAction`, `sendGiftToShopAction` | – | – | ✓ (step-up) | |
 | `adminBookingAction` | – | – | ✓ (step-up) | none: support can always refund existing bookings |
 | `retryRefundAction` | – | – | ✓ (step-up) | none: support can always retry a refund owed, whatever it was for |
 | `settleBillAction`, `refundBillAction` | – | – | ✓ (step-up) | bills |

@@ -13,6 +13,7 @@ import { formatMoney } from "@/lib/money"
 import { cardPayments } from "@/lib/payments"
 import { Bill, Booking, GiftOrder, Transaction, User, Vendor } from "@/lib/models"
 import { OPEN_BOOKING, OPEN_GIFT } from "@/lib/queries"
+import { giftQueueCounts } from "@/lib/services/admin-orders"
 import { jobHealth } from "@/lib/services/job-runs"
 import { openProblems } from "@/lib/services/problems"
 import { formatDateTime } from "@/lib/utils"
@@ -34,9 +35,9 @@ const JOB_STATE_TEXT: Record<JobState, string> = {
 }
 
 export default async function AdminHome() {
-  await requireUser("admin")
+  const admin = await requireUser("admin")
   const monthStart = startOfMonth(new Date())
-  const [problems, billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups, jobs] = await Promise.all([
+  const [problems, billsToSettle, pendingVendors, customers, openGifts, openBookings, volume, fees, signups, jobs, giftQueues] = await Promise.all([
     openProblems().then((p) => p.problems.length),
     Bill.countDocuments({ status: "paid" }),
     Vendor.countDocuments({ status: "pending" }),
@@ -61,6 +62,7 @@ export default async function AdminHome() {
     ]).then((parts) => parts.reduce((sum, p) => sum + (p[0]?.t ?? 0), 0)),
     User.countDocuments({ role: "customer", createdAt: { $gte: monthStart } }),
     jobHealth("daily", env().CRON_INTERVAL_MINUTES),
+    giftQueueCounts(admin.id),
   ])
   const cardMode = cardPayments()
   const payments = paymentCapabilities(cardMode, { wallets: isEnabled("wallets"), bills: isEnabled("bills") })
@@ -76,6 +78,13 @@ export default async function AdminHome() {
       />
 
       <div className="grid gap-4 md:grid-cols-2">
+        <Link href="/admin/orders" className={`flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40 ${giftQueues.attention > 0 ? "border-amber-300" : ""}`}>
+          <div>
+            <p className="text-sm text-muted-foreground">Gift orders that need support</p>
+            <p className="tabular mt-1 text-3xl font-semibold">{giftQueues.attention}</p>
+          </div>
+          <Gift className={`size-8 ${giftQueues.attention > 0 ? "text-amber-600" : "text-primary"}`} />
+        </Link>
         <Link href="/admin/problems" className={`flex items-center justify-between rounded-xl border bg-card p-5 hover:border-primary/40 ${problems > 0 ? "border-amber-300" : ""}`}>
           <div>
             <p className="text-sm text-muted-foreground">Problems to check</p>

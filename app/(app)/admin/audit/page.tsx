@@ -31,6 +31,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "vendors.list": "View vendors",
   "support.list": "View support messages",
   "support.assign": "Assign support message",
+  "gift.assign": "Assign gift order",
   "support.answer": "Mark support message answered",
   "support.done": "Mark support message done",
   "support.reopen": "Reopen support message",

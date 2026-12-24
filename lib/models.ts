@@ -396,6 +396,9 @@ const giftOrderSchema = new Schema(
         { _id: false },
       ),
     ],
+    /** The admin looking after it (lib/services/order-owners.ts); absent until someone takes it. Kept while the order is open, even once it's back with the shop. */
+    assignedTo: { type: Schema.Types.ObjectId, ref: "User" },
+    assignedAt: Date,
     /** The checkout's idempotency key (task 21): a resubmission of the same checkout returns this order. Absent on orders from before then and on plan orders. */
     idempotencyKey: { type: String, ...fixed },
     /** Fingerprint of what that checkout asked for (lib/domain/idempotency.ts), so the key can't be reused for a different order. */
@@ -412,6 +415,8 @@ const giftOrderSchema = new Schema(
 )
 /** The metrics page reads orders by when they were placed (lib/services/metrics.ts). */
 giftOrderSchema.index({ createdAt: 1 })
+/** An admin's own orders (/admin/orders?view=mine); most orders never have one. */
+giftOrderSchema.index({ assignedTo: 1 }, { sparse: true })
 oneOrderPerCheckout(giftOrderSchema)
 withOutbox(giftOrderSchema)
 withRefund(giftOrderSchema)
@@ -1035,6 +1040,7 @@ export const AUDIT_ACTIONS = [
   "bill.refund",
   "vendor.set_status",
   "gift.update",
+  "gift.assign",
   "booking.update",
   "refund.retry",
   "user.set_status",

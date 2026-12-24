@@ -12,6 +12,8 @@ import { Bill, Booking, GiftOrder, Transaction } from "./models"
 
 /** Gift orders the shop or support still has to finish. */
 export const OPEN_GIFT = { fulfilmentStatus: { $in: [...OPEN_FULFILMENT] } }
+/** Paid gift orders that aren't finished: open, never sent to the shop, or ended with the refund still owed. */
+export const UNSETTLED_GIFT = { paymentStatus: "paid" as const, fulfilmentStatus: { $ne: "delivered" as const } }
 export const OPEN_BOOKING = ["requested", "confirmed", "in_progress"] as const
 
 export type ActivityItem = {

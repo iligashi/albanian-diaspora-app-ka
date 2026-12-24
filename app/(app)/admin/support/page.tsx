@@ -1,11 +1,12 @@
 import type { Metadata } from "next"
-import Link from "next/link"
 import { Inbox } from "lucide-react"
+import { QueueTabs } from "@/components/shared/filters"
 import { EmptyState, PageHeader } from "@/components/shared/primitives"
 import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
 import { describeWait, isReplyOverdue, SUPPORT_REPLY_TARGET_HOURS, SUPPORT_TOPIC_LABELS, SUPPORT_VIEWS, type SupportTopic, type SupportView } from "@/lib/domain/support"
-import { listSupportMessages, supportCounts, supportOwners } from "@/lib/services/support"
+import { activeAdmins } from "@/lib/services/admins"
+import { listSupportMessages, supportCounts } from "@/lib/services/support"
 import { cn, formatDateTime, singleParam } from "@/lib/utils"
 import { OpenMessageActions, ReopenButton } from "./message-actions"
 
@@ -25,25 +26,16 @@ export default async function AdminSupportPage({ searchParams }: { searchParams:
   const admin = await requireUser("admin")
   const asked = singleParam((await searchParams).view)
   const view = SUPPORT_VIEWS.find((v) => v === asked) ?? "waiting"
-  const [messages, counts, admins] = await Promise.all([listSupportMessages(admin, view, await clientIp()), supportCounts(admin.id), supportOwners()])
+  const [messages, counts, admins] = await Promise.all([listSupportMessages(admin, view, await clientIp()), supportCounts(admin.id), activeAdmins()])
   const now = new Date()
 
   return (
     <>
       <PageHeader title="Support messages" description="Sent from the help page. Take a message, reply by email, mark it answered, then done once it's settled. Done messages are deleted after a year." />
-      <nav className="mb-5 flex flex-wrap gap-1 text-sm">
-        {SUPPORT_VIEWS.map((v) => (
-          <Link
-            key={v}
-            href={v === "waiting" ? "/admin/support" : `/admin/support?view=${v}`}
-            aria-current={v === view ? "page" : undefined}
-            className={cn("rounded-md px-3 py-1.5", v === view ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground")}
-          >
-            {VIEW_TEXT[v].label}
-            {v !== "done" && ` (${counts[v]})`}
-          </Link>
-        ))}
-      </nav>
+      <QueueTabs
+        current={view}
+        items={SUPPORT_VIEWS.map((v) => ({ value: v, href: v === "waiting" ? "/admin/support" : `/admin/support?view=${v}`, label: VIEW_TEXT[v].label, count: v === "done" ? undefined : counts[v] }))}
+      />
       {messages.length === 0 ? (
         <EmptyState icon={Inbox} title={VIEW_TEXT[view].emptyTitle} description={VIEW_TEXT[view].empty} />
       ) : (

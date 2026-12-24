@@ -15,6 +15,7 @@ import { audited, type AuditEntry } from "@/lib/services/audit"
 import { resetMfa } from "@/lib/services/mfa"
 import { retryRefund } from "@/lib/services/refunds"
 import { assignSupportMessage, markSupportMessageAnswered, markSupportMessageDone, reopenSupportMessage } from "@/lib/services/support"
+import { assignGiftOrder } from "@/lib/services/order-owners"
 import { resolveProblem, sendGiftToShop } from "@/lib/services/problems"
 import { updateBooking, updateGiftOrder } from "@/lib/services/orders"
 import { idSchema, settleBillSchema } from "@/lib/validation"
@@ -199,6 +200,23 @@ export async function assignSupportMessageAction(messageId: string, from: string
     )
     revalidatePath("/admin/support")
     return { ok: true, message: owner ? `${owner} has this message now.` : "Nobody has this message now." }
+  })
+}
+
+/** Gives a gift order to an admin to look after, or to nobody (null). `from` is the owner the page showed. */
+export async function assignGiftOrderAction(orderId: string, from: string | null, to: string | null): Promise<ActionState> {
+  return runAction(async () => {
+    const admin = await requireUser("admin")
+    const owner = await audited(
+      await entry(admin, "gift.assign", "gift", orderId),
+      () => {
+        requireStepUp(admin)
+        return assignGiftOrder(idSchema.parse(orderId), { from: ownerId.parse(from), to: ownerId.parse(to), by: admin.id })
+      },
+      (name) => ({ owner: name ?? "nobody" }),
+    )
+    revalidatePath("/admin", "layout")
+    return { ok: true, message: owner ? `${owner} has this order now.` : "Nobody has this order now." }
   })
 }
 

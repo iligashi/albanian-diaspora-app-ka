@@ -291,6 +291,7 @@ Every write that two people, two tabs or a person and a background job can make 
 - **`bookings.announce-released-hold`** (DC-009) tells the customer that a booking the scheduled job released wasn't placed, and alerts support when no payment was recorded. It acts only on `booking.payment_failed` events that `releaseAbandonedBookingHolds` marked `releasedHold` (a failure in checkout is shown to the customer there). Notices are keyed per booking, so retries send each once.
 - **`support.announce-message`** tells every admin about a message from `/help`, and a signed-in sender that it arrived, on `support_message.received`. The message is stored with its event, so a notice that fails is retried rather than shown to the sender as an error. Notices are keyed per message and admin.
 - **`support.announce-assignment`** tells an admin that another one gave them a support message, on `support_message.assigned`, written with the new owner. It's skipped if the message has moved on or is done. Keyed per event.
+- **`orders.announce-assignment`** does the same for a gift order, on `gift_order.assigned`. It's skipped if the order has a new owner or is finished.
 - **`wallet.reward-referral`** pays the referral reward a payment earns (6.5). A payment's events are handled right after its answer is stored (`dispatchSoon`), so the reward is paid at once while `orders.settle-payment` waits.
 - Other events have no consumers yet; they're marked done and kept 90 days (TTL on `completedAt`) as a record of what happened.
 

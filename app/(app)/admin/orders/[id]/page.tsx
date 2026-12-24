@@ -6,24 +6,24 @@ import { DetailList, GiftStatusBadges, PageHeader, Section, Timeline } from "@/c
 import { TransitionButtons } from "@/components/shared/transition-buttons"
 import { clientIp } from "@/lib/auth/client-ip"
 import { requireUser } from "@/lib/auth/session"
-import { currentDeadline, DEADLINE_LABELS, formatKosovoTime } from "@/lib/domain/deadlines"
 import { availableActions, giftFulfilmentMachine } from "@/lib/domain/workflow"
 import { viewGiftOrder } from "@/lib/services/admin-orders"
+import { activeAdmins } from "@/lib/services/admins"
 import { formatDate, formatDateTime, humanize } from "@/lib/utils"
 import { adminGiftAction } from "../../actions"
 import { businessLabel, FailedRefund, ItemsAndPayment, ProofSection, refundSummary } from "../../order-parts"
-import { AttentionBadge } from "../attention"
+import { OrderOwnerButtons } from "../../owner-buttons"
+import { AttentionBadge, TurnDeadline, TurnOwner } from "../attention"
 
 export const metadata: Metadata = { title: "Gift order" }
 
 export default async function AdminOrderPage({ params }: { params: Promise<{ id: string }> }) {
   const admin = await requireUser("admin")
   const { id } = await params
-  const detail = await viewGiftOrder(admin, id, await clientIp())
+  const [detail, admins] = await Promise.all([viewGiftOrder(admin, id, await clientIp()), activeAdmins()])
   if (!detail) notFound()
-  const { order, customer, vendor, transactions, flaggedPhotos, attention, events } = detail
+  const { order, customer, vendor, transactions, flaggedPhotos, attention, events, owner, turn } = detail
   const actions = order.fulfilmentStatus ? availableActions(giftFulfilmentMachine, order.fulfilmentStatus, "admin") : []
-  const deadline = currentDeadline(order)
 
   return (
     <>
@@ -40,6 +40,25 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
       />
       <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
         <div className="space-y-6">
+          {(turn || (owner && order.paymentStatus === "paid" && order.fulfilmentStatus !== "delivered")) && (
+            <Section title="Who has this order">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-5 text-sm">
+                <div className="space-y-1">
+                  <p>
+                    <TurnOwner turn={turn} owner={owner} me={admin.id} />
+                  </p>
+                  {turn && (
+                    <p className="text-muted-foreground">
+                      <TurnDeadline turn={turn} />
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <OrderOwnerButtons orderId={order._id.toString()} ownerId={owner?.id ?? null} me={admin.id} admins={admins} />
+                </div>
+              </div>
+            </Section>
+          )}
           {actions.length > 0 && (
             <Section title="Support actions">
               <div className="space-y-3 p-5">
@@ -70,7 +89,6 @@ export default async function AdminOrderPage({ params }: { params: Promise<{ id:
                 ["Payment", humanize(order.paymentStatus)],
                 ["Delivery step", order.fulfilmentStatus ? humanize(order.fulfilmentStatus) : order.paymentStatus === "paid" ? "Never started: the shop can't see it" : "Not started (not paid)"],
                 ["Refund", refundSummary(order)],
-                ["Next deadline", deadline ? `${DEADLINE_LABELS[deadline.deadline]} ${formatKosovoTime(deadline.by)}` : "None"],
                 [
                   "Support alerted",
                   order.escalations?.length ? order.escalations.map((e) => `${humanize(e.deadline)} deadline missed, ${formatDateTime(e.at)}`).join("; ") : "Not yet",

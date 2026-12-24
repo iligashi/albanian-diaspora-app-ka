@@ -1,6 +1,6 @@
 import { Types } from "mongoose"
 import { adminOrderHref } from "@/lib/admin-links"
-import { RECONCILIATION_LABELS } from "@/lib/domain/reconciliation"
+import { RECONCILIATION_LABELS, reconciliationKey } from "@/lib/domain/reconciliation"
 import { giftFulfilmentMachine, MIN_REASON_LENGTH } from "@/lib/domain/workflow"
 import { format, money } from "@/lib/domain/money"
 import { GiftOrder, OutboxEvent, PaymentAttempt, ProblemResolution, ProviderEvent, User, type GiftOrderDoc } from "@/lib/models"
@@ -55,7 +55,7 @@ export async function openProblems(now = new Date()): Promise<{ problems: Proble
 
   const problems: Problem[] = [
     ...ledger.map((f): Problem => ({
-      key: `reconcile:${f.problem}:${f.kind}:${f.id}`,
+      key: reconciliationKey(f),
       category: "ledger",
       title: RECONCILIATION_LABELS[f.problem].title,
       action: RECONCILIATION_LABELS[f.problem].action,
