@@ -4,41 +4,27 @@ import { isValidObjectId, type Types } from "mongoose"
 import {
   ACCEPT_BY_LOCAL_HOUR,
   ACCEPT_WITHIN_HOURS,
-  currentDeadline,
   DELIVER_BY_LOCAL_HOUR,
   DISPATCH_BY_LOCAL_HOUR,
   lastDeliveryDayPastCutoff,
-  missedDeadline,
 } from "../domain/deadlines"
+import { attentionReason, ORDER_QUEUES, QUEUE_OF, responsibility, type AttentionReason, type InactiveShop, type OrderQueue } from "../domain/order-queues"
 import type { PhotoConcern } from "../domain/photo-checks"
-import { OPEN_FULFILMENT, type FulfilmentStatus, type GiftPaymentStatus, type RefundStatus } from "../domain/workflow"
-import { Booking, GiftOrder, Media, Transaction, User, Vendor, type BookingDoc, type GiftOrderDoc } from "../models"
+import { reconciliationKey } from "../domain/reconciliation"
+import { Booking, GiftOrder, Media, ProblemResolution, Transaction, User, Vendor, type BookingDoc, type GiftOrderDoc } from "../models"
+import { peopleById } from "./admins"
 import { recordView, type AuditActor } from "./audit"
 import { vendorNamesFor } from "../order-names"
-import { OPEN_GIFT } from "../queries"
+import { OPEN_GIFT, UNSETTLED_GIFT } from "../queries"
 
-export const GIFT_ORDER_VIEWS = ["attention", "open", "all"] as const
+/** "attention" is every order in a queue; each queue is one kind of it (lib/domain/order-queues.ts). */
+export const GIFT_ORDER_VIEWS = ["attention", ...ORDER_QUEUES, "mine", "open", "all"] as const
 export type GiftOrderView = (typeof GIFT_ORDER_VIEWS)[number]
 
 const PAGE_SIZE = 100
 
-export type AttentionReason = "shop_suspended" | "exception" | "refund_failed" | "refund_pending" | "not_delivered" | "not_dispatched" | "not_accepted"
-
-type AttentionInput = {
-  paymentStatus: GiftPaymentStatus
-  fulfilmentStatus?: FulfilmentStatus | null
-  refundStatus?: RefundStatus | null
-  deliveryDate: Date
-  createdAt: Date
-  vendor: Types.ObjectId
-  events?: Array<{ status: string; at?: Date | null }>
-}
-
-const MISSED: Record<NonNullable<ReturnType<typeof missedDeadline>>, AttentionReason> = {
-  acceptance: "not_accepted",
-  dispatch: "not_dispatched",
-  delivery: "not_delivered",
-}
+/** Whether a view lists orders that need support, all of them or one queue. */
+const isAttentionView = (view: GiftOrderView): view is "attention" | OrderQueue => view === "attention" || (ORDER_QUEUES as readonly string[]).includes(view)
 
 /**
  * Cancelled or rejected, yet the money still counts as paid: the refund is still being
@@ -46,22 +32,13 @@ const MISSED: Record<NonNullable<ReturnType<typeof missedDeadline>>, AttentionRe
  * were tracked, which have no refund status.
  */
 const REFUND_PENDING = { fulfilmentStatus: { $in: ["rejected", "cancelled"] }, paymentStatus: "paid" }
+/** Paid, but its delivery never started, so the shop can't see it. `null` matches a missing field. */
+const NOT_SENT = { paymentStatus: "paid", fulfilmentStatus: null }
 
-/**
- * Why an order needs support, or null when it's on track. Checked in order of
- * urgency: a suspended shop can't act at all, a reported problem or a stuck refund
- * is already hurting the family, a missed deadline (lib/domain/deadlines.ts) is a warning.
- */
-export function attentionReason(order: AttentionInput, inactiveVendors: Set<string>, now: Date): AttentionReason | null {
-  const step = order.fulfilmentStatus
-  if (step && (step === "rejected" || step === "cancelled") && order.paymentStatus === "paid") {
-    return order.refundStatus === "refund_pending" ? "refund_pending" : "refund_failed"
-  }
-  if (!step || !(OPEN_FULFILMENT as readonly string[]).includes(step)) return null
-  if (inactiveVendors.has(order.vendor.toString())) return "shop_suspended"
-  if (step === "exception") return "exception"
-  const missed = missedDeadline(order, now)
-  return missed ? MISSED[missed] : null
+/** Shops that can't act on their orders, and since when. */
+async function inactiveShops() {
+  const vendors = await Vendor.find({ status: { $ne: "approved" } }).select("statusChangedAt").lean()
+  return new Map(vendors.map((v): [string, InactiveShop] => [v._id.toString(), { since: v.statusChangedAt }]))
 }
 
 /**
@@ -70,12 +47,13 @@ export function attentionReason(order: AttentionInput, inactiveVendors: Set<stri
  * creation, which is never after payment), never under-include; `attentionReason`
  * makes the exact call.
  */
-function attentionCandidates(inactiveVendorIds: Types.ObjectId[], now: Date) {
+function attentionCandidates(inactiveVendorIds: string[], now: Date): { $or: Record<string, unknown>[] } {
   return {
     $or: [
       { ...OPEN_GIFT, vendor: { $in: inactiveVendorIds } },
       { fulfilmentStatus: "exception" },
       REFUND_PENDING,
+      NOT_SENT,
       ...lateCandidates(now).$or,
     ],
   }
@@ -112,29 +90,63 @@ async function searchFilter(q: string | undefined) {
   return { reference: { $regex: reference.includes("-") ? `^${reference}` : `^GF-${reference}` } }
 }
 
-export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; now?: Date }) {
-  const now = opts.now ?? new Date()
-  const inactive = await Vendor.find({ status: { $ne: "approved" } }).select("_id").lean()
-  const inactiveVendors = new Set(inactive.map((v) => v._id.toString()))
+const LISTED = "reference paymentStatus fulfilmentStatus refundStatus customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at assignedTo"
+type ListedOrder = GiftOrderDoc & { createdAt: Date }
 
-  // Candidates for attentionReason. The exact rule is applied below, *before* the page
-  // limit, so false candidates can never push a flagged order off the page.
-  const filter: Record<string, unknown> = {
-    ...(await searchFilter(opts.q)),
-    ...(opts.view === "open" && OPEN_GIFT),
-    ...(opts.view === "attention" && attentionCandidates(inactive.map((v) => v._id), now)),
+/** Loads the orders matching `filter` that need support at `now`, each with the reason. Bounded by unfinished orders. */
+async function needingAttention(filter: Record<string, unknown>, shops: Map<string, InactiveShop>, now: Date) {
+  const candidates = await GiftOrder.find({ ...filter, ...attentionCandidates([...shops.keys()], now) }).select(LISTED).lean<ListedOrder[]>()
+  // Support can settle a "never sent" order another way and mark it handled on the Problems page; it's no longer waiting then.
+  const handled = await handledUnsent(candidates)
+  return candidates.flatMap((order) => {
+    const reason = handled.has(order._id.toString()) ? null : attentionReason(order, shops.get(order.vendor.toString()), now)
+    return reason ? [{ order, reason }] : []
+  })
+}
+
+/** Ids of the paid orders that never reached their shop which support already marked handled. */
+async function handledUnsent(orders: Array<Pick<GiftOrderDoc, "_id" | "fulfilmentStatus">>) {
+  const byKey = new Map(orders.filter((o) => !o.fulfilmentStatus).map((o) => [reconciliationKey({ problem: "paid_not_fulfilling", kind: "gift", id: o._id.toString() }), o._id.toString()]))
+  if (byKey.size === 0) return new Set<string>()
+  const resolved = await ProblemResolution.find({ key: { $in: [...byKey.keys()] } }).select("key").lean()
+  return new Set(resolved.map((r) => byKey.get(r.key)!))
+}
+
+/** How many orders each queue holds, and how many of the viewer's own aren't finished. */
+export async function giftQueueCounts(adminId: string, now = new Date()) {
+  const [waiting, mine] = await Promise.all([inactiveShops().then((shops) => needingAttention({}, shops, now)), GiftOrder.countDocuments({ assignedTo: adminId, ...UNSETTLED_GIFT })])
+  const counts: Record<"attention" | OrderQueue | "mine", number> = { attention: waiting.length, unaccepted: 0, overdue: 0, reported: 0, failed: 0, mine }
+  for (const { reason } of waiting) counts[QUEUE_OF[reason]]++
+  return counts
+}
+
+export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; viewerId?: string; now?: Date }) {
+  const now = opts.now ?? new Date()
+  const { view } = opts
+  const shops = await inactiveShops()
+  const search = await searchFilter(opts.q)
+
+  let matching: Array<{ order: ListedOrder; reason: AttentionReason | null }>
+  if (isAttentionView(view)) {
+    // Filtered in full and only then paged, so a false candidate can't push a flagged order off the page.
+    matching = (await needingAttention(search, shops, now)).filter((r) => view === "attention" || QUEUE_OF[r.reason] === view)
+  } else {
+    const filter = { ...search, ...(view === "open" && OPEN_GIFT), ...(view === "mine" && { assignedTo: opts.viewerId ?? null, ...UNSETTLED_GIFT }) }
+    // One more than a page, to know whether there are more.
+    const orders = await GiftOrder.find(filter).sort(view === "all" ? { createdAt: -1 } : { deliveryDate: 1 }).limit(PAGE_SIZE + 1).select(LISTED).lean<ListedOrder[]>()
+    const handled = await handledUnsent(orders)
+    matching = orders.map((order) => ({ order, reason: handled.has(order._id.toString()) ? null : attentionReason(order, shops.get(order.vendor.toString()), now) }))
   }
 
-  // The attention view is bounded by open orders, so it is filtered in full and then
-  // paged; the other views page in the database.
-  const query = GiftOrder.find(filter)
-    .sort(opts.view === "all" ? { createdAt: -1 } : { deliveryDate: 1 })
-    .select("reference paymentStatus fulfilmentStatus refundStatus customer vendor vendorName recipient.fullName recipient.city deliveryDate totalCents createdAt events.status events.at")
-  const orders = await (opts.view === "attention" ? query : query.limit(PAGE_SIZE)).lean()
-  const matching = orders
-    .map((o) => ({ order: o, attention: attentionReason(o, inactiveVendors, now) }))
-    .filter((r) => opts.view !== "attention" || r.attention)
-  const rows = matching.slice(0, PAGE_SIZE)
+  const person = await peopleById(matching.map((r) => r.order.assignedTo))
+  const all = matching.map(({ order, reason }) => {
+    const owner = person(order.assignedTo)
+    const turn = reason || order.fulfilmentStatus ? responsibility(order, { inactiveShop: shops.get(order.vendor.toString()), taken: owner?.active ?? false, now }) : null
+    return { order, reason, owner, turn }
+  })
+  // Queues are worked through by what's due first.
+  if (isAttentionView(view)) all.sort((a, b) => (a.turn?.by.getTime() ?? 0) - (b.turn?.by.getTime() ?? 0))
+  const rows = all.slice(0, PAGE_SIZE)
 
   const [customers, shopName] = await Promise.all([
     User.find({ _id: { $in: rows.map((r) => r.order.customer) } }).select("firstName lastName").lean(),
@@ -143,7 +155,7 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
   const customerNames = new Map(customers.map((u) => [u._id.toString(), `${u.firstName} ${u.lastName}`]))
 
   return {
-    orders: rows.map(({ order: o, attention }) => ({
+    orders: rows.map(({ order: o, reason, owner, turn }) => ({
       id: o._id.toString(),
       reference: o.reference,
       paymentStatus: o.paymentStatus,
@@ -153,10 +165,11 @@ export async function findGiftOrders(opts: { view: GiftOrderView; q?: string; no
       recipient: `${o.recipient.fullName}, ${o.recipient.city}`,
       deliveryDate: o.deliveryDate,
       totalCents: o.totalCents,
-      attention,
-      deadline: currentDeadline(o),
+      attention: reason,
+      owner,
+      turn,
     })),
-    truncated: matching.length > PAGE_SIZE || (opts.view !== "attention" && orders.length === PAGE_SIZE),
+    truncated: all.length > PAGE_SIZE,
   }
 }
 
@@ -179,9 +192,17 @@ export async function giftOrderDetail(id: string, now = new Date()) {
   if (!isValidObjectId(id)) return null
   const order = await GiftOrder.findById(id).lean<GiftOrderDoc & { createdAt: Date }>()
   if (!order) return null
-  const support = await orderSupport("gift", order)
-  const inactiveVendors = new Set(support.vendor && support.vendor.status !== "approved" ? [support.vendor._id.toString()] : [])
-  return { order, ...support, attention: attentionReason(order, inactiveVendors, now) }
+  const [support, person, handled] = await Promise.all([orderSupport("gift", order), peopleById([order.assignedTo]), handledUnsent([order])])
+  const inactiveShop: InactiveShop | undefined = support.vendor && support.vendor.status !== "approved" ? { since: support.vendor.statusChangedAt } : undefined
+  const owner = person(order.assignedTo)
+  const settled = handled.size > 0
+  return {
+    order,
+    ...support,
+    owner,
+    attention: settled ? null : attentionReason(order, inactiveShop, now),
+    turn: settled ? null : responsibility(order, { inactiveShop, taken: owner?.active ?? false, now }),
+  }
 }
 
 /** The same for one booking. */
@@ -199,7 +220,7 @@ async function orderSupport(kind: "gift" | "booking", order: SupportedOrder) {
   const actorIds = order.events.flatMap((e) => (e.by ? [e.by] : []))
   const [customer, vendor, transactions, actors, flaggedPhotos] = await Promise.all([
     User.findById(order.customer).select("firstName lastName email phone").lean(),
-    Vendor.findById(order.vendor).select("businessName status phone user").lean(),
+    Vendor.findById(order.vendor).select("businessName status statusChangedAt phone user").lean(),
     Transaction.find({ subjectKind: kind, subjectId: order._id }).sort({ createdAt: 1 }).lean(),
     User.find({ _id: { $in: actorIds } }).select("firstName lastName").lean(),
     // Task 26: proof photos the upload checks flagged for support.

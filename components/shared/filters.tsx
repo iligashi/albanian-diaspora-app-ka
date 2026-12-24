@@ -61,3 +61,22 @@ export function SubNav({ items, current }: { items: Array<{ href: string; label:
     </nav>
   )
 }
+
+/** Links between queues, each with how many it holds. Wraps, so many queues still fit a phone. */
+export function QueueTabs({ items, current }: { items: Array<{ value: string; href: string; label: string; count?: number }>; current: string }) {
+  return (
+    <nav className="mb-5 flex flex-wrap gap-1 text-sm">
+      {items.map((i) => (
+        <Link
+          key={i.value}
+          href={i.href}
+          aria-current={i.value === current ? "page" : undefined}
+          className={cn("rounded-md px-3 py-1.5", i.value === current ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground")}
+        >
+          {i.label}
+          {i.count !== undefined && ` (${i.count})`}
+        </Link>
+      ))}
+    </nav>
+  )
+}

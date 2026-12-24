@@ -175,6 +175,7 @@ async function loadActions(): Promise<Entry[]> {
     // Not behind any switch either: a refund owed for a bill or booking must stay retryable after its feature is turned off.
     { name: "retryRefundAction", gate: { roles: A }, call: () => adminActions.retryRefundAction("gift", FAKE_ID, "refund_pending", "Policy test") },
     { name: "runPlansAction", gate: { roles: A }, call: () => adminActions.runPlansAction() },
+    { name: "assignGiftOrderAction", gate: { roles: A }, call: () => adminActions.assignGiftOrderAction(FAKE_ID, null, null) },
     { name: "assignSupportMessageAction", gate: { roles: A }, call: () => adminActions.assignSupportMessageAction(FAKE_ID, null, null) },
     { name: "markSupportMessageAnsweredAction", gate: { roles: A }, call: () => adminActions.markSupportMessageAnsweredAction(FAKE_ID) },
     { name: "reopenSupportMessageAction", gate: { roles: A }, call: () => adminActions.reopenSupportMessageAction(FAKE_ID) },
@@ -515,6 +516,7 @@ describe("two-step sign-in", () => {
         ["signOutEverywhereAction", () => adminActions.signOutEverywhereAction(FAKE_ID)],
         ["resetMfaAction", () => adminActions.resetMfaAction(FAKE_ID)],
         ["runPlansAction", () => adminActions.runPlansAction()],
+        ["assignGiftOrderAction", () => adminActions.assignGiftOrderAction(FAKE_ID, null, null)],
         ["assignSupportMessageAction", () => adminActions.assignSupportMessageAction(FAKE_ID, null, null)],
         ["markSupportMessageAnsweredAction", () => adminActions.markSupportMessageAnsweredAction(FAKE_ID)],
         ["reopenSupportMessageAction", () => adminActions.reopenSupportMessageAction(FAKE_ID)],

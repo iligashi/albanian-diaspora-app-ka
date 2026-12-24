@@ -93,8 +93,8 @@
 | Path | Purpose | Data access and scope | Target module |
 |---|---|---|---|
 | `/admin` | Platform overview, run plans | all | support / operations |
-| `/admin/orders` | Gift order search, late/stuck flags, support cancel with refund | all | gift orders |
-| `/admin/orders/[id]` | One gift order: people, money movements, proof, timeline with user names | all | gift orders |
+| `/admin/orders` | Gift order search, and queues of orders that need support (not accepted, late, problem reported, stuck, mine) with who has each and by when | all | gift orders |
+| `/admin/orders/[id]` | One gift order: who has it and by when, people, money movements, proof, timeline with user names | all | gift orders |
 | `/admin/bookings/[id]` | One booking: people, money movements, report from the visit, timeline with user names; cancel with refund, retry a failed refund. Reached from Problems, Refunds, Vendors and the audit log | all | bookings |
 | `/admin/bills` | Bills to settle, and history | all | *bills (deferred)* |
 | `/admin/problems` | Orders that disagree with the ledger, payments with no answer, provider notices and background tasks to check; mark handled, or send a stuck gift to the shop | all | problems |

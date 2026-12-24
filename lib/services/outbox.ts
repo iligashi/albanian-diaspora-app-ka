@@ -7,6 +7,7 @@ import { ConflictError, notifyAdmins } from "./core"
 import { announceReleasedHold } from "./booking-holds"
 import { announcePaidOrder, settleBillPayment, settleBookingPayment, settleGiftPayment, type PaymentOutcome } from "./orders"
 import { refundKindOf, REFUND_REQUESTED, tryRefund } from "./refunds"
+import { announceOrderAssignment } from "./order-owners"
 import { announceAssignment, announceSupportMessage } from "./support"
 import { rewardReferral } from "./wallet"
 import { relayAllOutboxes } from "./outbox-relay"
@@ -156,7 +157,18 @@ const announceAssignments: Consumer = {
   },
 }
 
-const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds, announceSupportMessages, announceAssignments]
+/** Tells an admin that another one gave them a gift order (lib/services/order-owners.ts). */
+const announceOrderAssignments: Consumer = {
+  name: "orders.announce-assignment",
+  types: ["gift_order.assigned"],
+  async handle(event) {
+    const { to } = event.data as { to: string }
+    await announceOrderAssignment(event.aggregate!.id, to, event._id)
+    return "done"
+  },
+}
+
+const CONSUMERS: readonly Consumer[] = [settleOrderOnPayment, announcePaidOrders, rewardReferrals, settleRefunds, announceReleasedHolds, announceSupportMessages, announceAssignments, announceOrderAssignments]
 
 function consumersOf(type: string) {
   return CONSUMERS.filter((c) => c.types.includes(type))

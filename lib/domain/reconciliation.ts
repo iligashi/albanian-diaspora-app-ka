@@ -51,6 +51,11 @@ export const RECONCILIATION_LABELS: Record<ReconciliationProblem, { title: strin
   },
 }
 
+/** What support's "handled" note on the Problems page is recorded against. */
+export function reconciliationKey(found: { problem: ReconciliationProblem; kind: string; id: string }) {
+  return `reconcile:${found.problem}:${found.kind}:${found.id}`
+}
+
 /** An order as the checks see it, with its successful ledger entries. */
 export type LedgerView = {
   kind: "gift" | "booking" | "bill"

@@ -6,6 +6,7 @@ import { log } from "../log"
 import { SupportMessage, User } from "../models"
 import { enforceRateLimit, networkOf } from "../rate-limit"
 import type { SupportMessageInput } from "../validation"
+import { activeAdminName, peopleById } from "./admins"
 import { recordView, type AuditActor } from "./audit"
 import { AppError, newCorrelationId, notify, notifyAdmins } from "./core"
 import { dispatchSoon, relaySoon } from "./outbox-relay"
@@ -110,8 +111,6 @@ const queueFilter = (view: SupportView, adminId: string) =>
     done: { status: "done" as const },
   })[view]
 
-type Person = { _id: Types.ObjectId; firstName: string; lastName: string; role: string; status: string }
-
 /**
  * One queue for /admin/support: open messages oldest first, done ones latest first, with
  * who took, answered and closed each. Looking is recorded: messages hold personal details.
@@ -121,10 +120,7 @@ export async function listSupportMessages(viewer: AuditActor, view: SupportView,
     .sort(view === "done" ? { doneAt: -1 } : { createdAt: 1 })
     .limit(LIST_LIMIT)
     .lean()
-  const ids = messages.flatMap((m) => [m.assignedTo, m.respondedBy, m.doneBy]).filter((id) => id != null)
-  const people = await User.find({ _id: { $in: ids } }).select("firstName lastName role status").lean<Person[]>()
-  const byId = new Map(people.map((p) => [p._id.toString(), { id: p._id.toString(), name: `${p.firstName} ${p.lastName}`, active: p.role === "admin" && p.status === "active" }]))
-  const person = (id?: Types.ObjectId | null) => (id ? (byId.get(id.toString()) ?? { id: id.toString(), name: "A removed account", active: false }) : undefined)
+  const person = await peopleById(messages.flatMap((m) => [m.assignedTo, m.respondedBy, m.doneBy]))
   await recordView({ actor: viewer, action: "support.list", target: { kind: "list", id: "support" }, details: { view, shown: messages.length }, ip })
   return messages.map((m) => ({ ...m, owner: person(m.assignedTo), responder: person(m.respondedBy), closer: person(m.doneBy) }))
 }
@@ -136,12 +132,6 @@ export async function supportCounts(adminId: string) {
   return { waiting, answered, mine }
 }
 
-/** Admins a message can be given to. */
-export async function supportOwners() {
-  const admins = await User.find({ role: "admin", status: "active" }).select("firstName lastName").sort({ firstName: 1, lastName: 1 }).lean()
-  return admins.map((a) => ({ id: a._id.toString(), name: `${a.firstName} ${a.lastName}` }))
-}
-
 const CHANGED = "This message changed since you opened the page. Reload to see where it stands."
 
 /**
@@ -150,7 +140,7 @@ const CHANGED = "This message changed since you opened the page. Reload to see w
  * themselves is told, through the outbox. Returns the new owner's name.
  */
 export async function assignSupportMessage(id: string, { from, to, by }: { from: string | null; to: string | null; by: string }, now = new Date()) {
-  const owner = to ? await User.findOne({ _id: to, role: "admin", status: "active" }).select("firstName lastName").lean() : null
+  const owner = to ? await activeAdminName(to) : null
   if (to && !owner) throw new AppError("Choose an admin with an active account.")
   const assigned = newEvent({ type: "support_message.assigned", producer: "support", aggregate: { type: "support_message", id }, correlationId: newCorrelationId(), data: { to } })
   const tell = to !== null && to !== by && to !== from
@@ -164,7 +154,7 @@ export async function assignSupportMessage(id: string, { from, to, by }: { from:
     await relaySoon(SupportMessage, id)
     await dispatchSoon(SupportMessage, id)
   }
-  return owner ? `${owner.firstName} ${owner.lastName}` : null
+  return owner
 }
 
 /** Records the first reply, once. Whoever replied to a message nobody had taken becomes its owner. */

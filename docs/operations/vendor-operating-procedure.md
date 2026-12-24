@@ -156,7 +156,7 @@ Until settlement is built, the "Earned this month" figure on the vendor overview
 
 ## 7. Support's daily routine
 
-1. Open `/admin/orders` (**Needs attention**). For each flagged order:
+1. Open `/admin/orders` (**Needs attention**, most urgent first). Take each flagged order, or give it to someone, so it has an owner ([times](escalation-plan.md#who-has-an-order-and-by-when)). Then, for each:
    - **Not accepted in time:** call the shop. If they can't take it, cancel with a reason.
    - **Past delivery date:** call the shop, then update the customer.
    - **Shop suspended:** follow §5.
